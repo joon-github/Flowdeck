@@ -1,0 +1,160 @@
+import {
+  ChevronDown, ChevronUp, Columns2, Copy, FileCode2, FileDiff, List, Minus, PanelTopClose, Plus,
+} from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { api, errorMessage } from '../../services/tauri/client'
+import type { DiffKind, GitDiff, GitViewProps } from '../../services/tauri/types'
+import { copyText } from '../source-control/clipboard'
+import './diff.css'
+
+export type DiffMode = 'split' | 'inline'
+const DiffEditor = lazy(() => import('./DiffEditor'))
+const modeSetting = 'git-workspace.diff-mode'
+const previewLimit = 64 * 1024
+
+const kindLabels: Record<DiffKind, string> = {
+  staged: 'Staged',
+  unstaged: 'Working Tree',
+  untracked: 'Untracked',
+  conflict: 'Merge Conflict',
+}
+
+type DiffResponse = { key: string; path: string; data: GitDiff; error?: never } | { key: string; path: string; data?: never; error: string }
+
+function initialMode(): DiffMode {
+  return localStorage.getItem(modeSetting) === 'inline' ? 'inline' : 'split'
+}
+
+function changeCount(patch: string) {
+  let inHunk = false
+  let added = 0
+  let removed = 0
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('diff --git ')) inHunk = false
+    if (line.startsWith('@@ ')) inHunk = true
+    if (inHunk && line.startsWith('+')) added++
+    if (inHunk && line.startsWith('-')) removed++
+  }
+  return { added, removed }
+}
+
+export function DiffPanel(props: GitViewProps & { onHide?: () => void }) {
+  const { repository, status, selection, busy, onOperation, onError, onHide } = props
+  const [mode, setMode] = useState<DiffMode>(initialMode)
+  const [response, setResponse] = useState<DiffResponse | null>(null)
+  const [retry, setRetry] = useState(0)
+  const editor = useRef<{ navigate: (direction: -1 | 1) => void }>(null)
+  const path = selection?.path ?? null
+  const originalPath = selection?.originalPath ?? null
+  const kind = selection?.kind
+  const key = path && kind ? JSON.stringify([repository.id, path, originalPath, kind, retry]) : null
+
+  useEffect(() => {
+    if (!key || path === null || !kind) return
+    let active = true
+    void api.diff(repository.id, { path, originalPath, kind }).then((data) => {
+      if (active) setResponse({ key, path, data })
+    }).catch((error) => {
+      if (active) setResponse({ key, path, error: errorMessage(error) })
+    })
+    return () => { active = false }
+  }, [key, path, originalPath, kind, repository.id, status?.revision])
+
+  const data = key && response?.key === key ? response.data : undefined
+  const error = key && response?.key === key ? response.error : undefined
+  const editorData = selection && response?.data && !response.data.binary && !response.data.tooLarge && response.data.before !== response.data.after
+    ? response.data
+    : null
+  const textDiff = data && data === editorData
+  const count = useMemo(() => data && !data.tooLarge ? changeCount(data.patch) : null, [data])
+  const staged = kind === 'staged'
+  const stageLabel = staged ? 'Unstage file' : 'Stage file'
+  const canStage = Boolean(selection && data && !busy && (data.patch || data.before !== data.after || data.binary || data.tooLarge))
+  const fileName = path?.slice(path.lastIndexOf('/') + 1) ?? ''
+  const directory = path?.slice(0, Math.max(path.lastIndexOf('/'), 0)) ?? ''
+  const patchPreview = data?.patch.slice(0, previewLimit)
+
+  function changeMode(next: DiffMode) {
+    setMode(next)
+    localStorage.setItem(modeSetting, next)
+  }
+
+  async function copyDiff() {
+    if (!data) return
+    await copyText(data.patch || data.after || data.before)
+  }
+
+  return (
+    <section className="gw-diff" aria-label="Diff viewer">
+      <header className="gw-diff__header">
+        <div className="gw-diff__file">
+          <FileCode2 size={15} aria-hidden />
+          <div className="gw-diff__path" title={path ?? undefined}>
+            {directory && <span className="gw-diff__folder">{directory}/</span>}
+            <strong>{fileName || 'Diff'}</strong>
+          </div>
+          {kind && <span className="gw-diff__kind" data-kind={kind}>{kindLabels[kind]}</span>}
+          {count && (count.added > 0 || count.removed > 0) && (
+            <span className="gw-diff__count" aria-label={`${count.added} added, ${count.removed} removed`}>
+              <span data-change="added">+{count.added}</span>
+              <span data-change="removed">−{count.removed}</span>
+            </span>
+          )}
+        </div>
+        <div className="gw-diff__tools" role="group" aria-label="Diff actions">
+          {selection && (
+            <>
+              <button type="button" className="gw-git-icon" aria-label="Previous change" title="Previous change" disabled={!textDiff} onClick={() => editor.current?.navigate(-1)}><ChevronUp size={15} /></button>
+              <button type="button" className="gw-git-icon" aria-label="Next change" title="Next change" disabled={!textDiff} onClick={() => editor.current?.navigate(1)}><ChevronDown size={15} /></button>
+              <span className="gw-diff__divider" />
+              <button type="button" className="gw-git-icon" aria-label="Side-by-side diff" title="Side-by-side diff" aria-pressed={mode === 'split'} onClick={() => changeMode('split')}><Columns2 size={14} /></button>
+              <button type="button" className="gw-git-icon" aria-label="Inline diff" title="Inline diff" aria-pressed={mode === 'inline'} onClick={() => changeMode('inline')}><List size={15} /></button>
+              <span className="gw-diff__divider" />
+              <button type="button" className="gw-git-icon" aria-label="Copy diff" title="Copy diff" disabled={!data || (!data.patch && !data.after && !data.before)} onClick={() => void copyDiff().catch((error) => onError(errorMessage(error)))}><Copy size={14} /></button>
+              <button type="button" className="gw-git-icon" aria-label={stageLabel} title={stageLabel} disabled={!canStage} onClick={() => void onOperation({ type: staged ? 'unstage' : 'stage', path: selection.path, originalPath })}>
+                {staged ? <Minus size={16} /> : <Plus size={16} />}
+              </button>
+            </>
+          )}
+          {onHide && <button type="button" className="gw-git-icon" aria-label="Hide diff" title="Hide diff" onClick={onHide}><PanelTopClose size={15} /></button>}
+        </div>
+      </header>
+      {originalPath && <div className="gw-diff__renamed">Renamed from <code>{originalPath}</code></div>}
+      {Boolean(textDiff && mode === 'split') && (
+        <div className="gw-diff__sides"><span>Before</span><span>After</span></div>
+      )}
+      <div className="gw-diff__body">
+        {editorData && (
+          <div className="gw-diff__editor-slot" hidden={!textDiff}>
+            <Suspense fallback={<p className="gw-diff__notice" role="status">Opening diff viewer…</p>}>
+              <DiffEditor ref={editor} data={editorData} path={response?.path ?? ''} mode={mode} />
+            </Suspense>
+          </div>
+        )}
+        {!selection && (
+          <div className="gw-diff__empty">
+            <FileDiff size={31} strokeWidth={1.2} aria-hidden />
+            <p>Select a changed file to review its diff.</p>
+          </div>
+        )}
+        {selection && !data && !error && <p className="gw-diff__notice" role="status">Reading diff…</p>}
+        {error && (
+          <div className="gw-diff__notice" role="alert">
+            <span>{error}</span>
+            <button type="button" onClick={() => setRetry((value) => value + 1)}>Try again</button>
+          </div>
+        )}
+        {data?.binary && <p className="gw-diff__notice">Binary file. Git does not provide a text diff.</p>}
+        {data?.tooLarge && !data.binary && (
+          <div className="gw-diff__preview">
+            <p className="gw-diff__notice">{patchPreview ? 'Limited preview for a large diff' : 'This diff exceeds the display limit.'}</p>
+            {patchPreview && <pre>{patchPreview}</pre>}
+          </div>
+        )}
+        {data && !data.binary && !data.tooLarge && data.before === data.after && (
+          patchPreview ? <pre className="gw-diff__patch">{patchPreview}</pre> : <p className="gw-diff__notice">No content changes.</p>
+        )}
+      </div>
+    </section>
+  )
+}

@@ -1,0 +1,343 @@
+.gw-source {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  background: var(--surface);
+}
+
+.gw-source__heading {
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex: none;
+  height: 42px;
+  justify-content: space-between;
+  padding: 0 11px 0 16px;
+}
+
+.gw-source__heading h2 {
+  font-size: 12px;
+  font-weight: 650;
+  margin: 0;
+}
+
+.gw-git-icon {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 24px;
+  justify-content: center;
+  padding: 0;
+  width: 24px;
+}
+
+.gw-git-icon:hover:enabled {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.gw-git-icon:disabled {
+  cursor: default;
+  opacity: .43;
+}
+
+.gw-source__commit {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 12px 11px;
+}
+
+.gw-source__commit textarea {
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  min-height: 62px;
+  max-height: 180px;
+  padding: 8px;
+  resize: vertical;
+  width: 100%;
+}
+
+.gw-source__commit textarea::placeholder {
+  color: var(--muted);
+}
+
+.gw-source__commit-buttons {
+  background: var(--accent);
+  border-radius: 4px;
+  color: var(--canvas);
+  display: grid;
+  font-size: 12px;
+  font-weight: 650;
+  grid-template-columns: 1fr auto;
+  min-height: 29px;
+}
+
+.gw-source__commit-primary,
+.gw-source__commit-menu {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  padding: 4px 8px;
+}
+
+.gw-source__commit-primary:disabled,
+.gw-source__commit-menu:disabled {
+  cursor: default;
+  opacity: .7;
+}
+
+.gw-source__commit-buttons:has(.gw-source__commit-primary:disabled) {
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.gw-source__commit-primary:hover:enabled,
+.gw-source__commit-menu:hover:enabled {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.gw-source__commit-menu {
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+  padding-inline: 7px;
+}
+
+.gw-source__hint {
+  color: var(--warning);
+  font-size: 11px;
+  margin: 0;
+}
+
+.gw-changes__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.gw-changes__virtual {
+  min-width: 0;
+  position: relative;
+}
+
+.gw-changes__row {
+  inset: 0 0 auto;
+  position: absolute;
+}
+
+.gw-changes__group {
+  align-items: center;
+  background: var(--raised);
+  border-block: 1px solid var(--line);
+  color: var(--text);
+  display: flex;
+  height: 100%;
+  padding-right: 8px;
+}
+
+.gw-changes__group-toggle,
+.gw-changes__select {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.gw-changes__group-toggle {
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 0 8px;
+}
+
+.gw-changes__count {
+  background: var(--canvas);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  margin-left: 2px;
+  padding: 0 5px;
+}
+
+.gw-changes__file {
+  align-items: center;
+  border-inline-start: 2px solid transparent;
+  color: var(--text);
+  display: flex;
+  font-size: 12px;
+  height: 100%;
+  min-width: 0;
+  padding-right: 5px;
+  position: relative;
+}
+
+.gw-changes__file:hover,
+.gw-changes__file:focus-within {
+  background: var(--hover);
+}
+
+.gw-changes__file[data-selected] {
+  background: var(--selection);
+  border-inline-start-color: var(--accent);
+}
+
+.gw-changes__select {
+  padding-inline: 15px 0;
+}
+
+.gw-changes__file:hover .gw-changes__select,
+.gw-changes__file:focus-within .gw-changes__select,
+.gw-changes__file:has(button[data-state='open']) .gw-changes__select {
+  padding-inline-end: 48px;
+}
+
+.gw-changes__file-icon {
+  color: var(--muted);
+  flex: none;
+}
+
+.gw-changes__filename,
+.gw-changes__directory {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gw-changes__filename {
+  flex: 0 1 auto;
+}
+
+.gw-changes__directory {
+  color: var(--muted);
+  flex: 1 2 auto;
+  font-size: 10.5px;
+}
+
+.gw-changes__file-actions {
+  align-items: center;
+  display: flex;
+  inset-inline-end: 23px;
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+}
+
+.gw-changes__file:hover .gw-changes__file-actions,
+.gw-changes__file:focus-within .gw-changes__file-actions,
+.gw-changes__file:has(button[data-state='open']) .gw-changes__file-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.gw-changes__flag {
+  color: var(--warning);
+  flex: 0 0 18px;
+  font-size: 11px;
+  font-weight: 650;
+  text-align: center;
+}
+
+.gw-changes__flag[data-code='A'],
+.gw-changes__flag[data-code='U'] {
+  color: var(--positive);
+}
+
+.gw-changes__flag[data-code='D'],
+.gw-changes__flag[data-code='!'] {
+  color: var(--negative);
+}
+
+.gw-changes__flag[data-code='R'] {
+  color: var(--accent);
+}
+
+.gw-changes__empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 17px 16px;
+}
+
+.gw-git-menu {
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  box-shadow: 0 6px 22px rgb(0 0 0 / .17);
+  color: var(--text);
+  font-size: 12px;
+  max-height: min(65vh, var(--radix-dropdown-menu-content-available-height, 65vh));
+  max-width: calc(100vw - 12px);
+  min-width: 172px;
+  overflow: auto;
+  padding: 4px;
+  z-index: 70;
+}
+
+.gw-git-item {
+  align-items: center;
+  border-radius: 3px;
+  cursor: default;
+  display: flex;
+  gap: 8px;
+  min-height: 27px;
+  outline: none;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.gw-git-item[data-highlighted] {
+  background: var(--selection);
+  color: var(--text);
+}
+
+.gw-git-item[data-disabled] {
+  color: var(--muted);
+  opacity: .52;
+}
+
+.gw-git-item--danger {
+  color: var(--negative);
+}
+
+.gw-git-menu-line {
+  background: var(--line);
+  height: 1px;
+  margin-block: 4px;
+}
+
+.gw-git-spinning {
+  animation: gw-git-spin 1.15s linear infinite;
+}
+
+@keyframes gw-git-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gw-git-spinning { animation: none; }
+}

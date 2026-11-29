@@ -1,0 +1,290 @@
+.gw-status__button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  font: inherit;
+  font-size: 11px;
+  gap: 5px;
+  height: 100%;
+  justify-content: center;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+
+.gw-status__button:hover:enabled,
+.gw-status__button[data-state='open'] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.gw-status__button:disabled {
+  cursor: default;
+  opacity: .46;
+}
+
+.gw-status__branch {
+  color: var(--text);
+  max-width: min(35vw, 255px);
+}
+
+.gw-status__branch svg {
+  color: var(--accent);
+  flex: none;
+}
+
+.gw-status__branch-text,
+.gw-status__upstream {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gw-status__menu {
+  padding-inline: 6px;
+}
+
+.gw-status__changes,
+.gw-status__busy,
+.gw-status__conflicts {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  flex: none;
+  font-size: 11px;
+  gap: 5px;
+  padding-inline: 7px;
+}
+
+.gw-status__conflicts {
+  color: var(--negative);
+}
+
+.gw-status__upstream {
+  color: var(--muted);
+  font-size: 11px;
+  max-width: 160px;
+  padding-inline: 6px;
+}
+
+.gw-status__spacer {
+  flex: 1;
+}
+
+.gw-branches {
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  box-shadow: 0 6px 22px rgb(0 0 0 / .17);
+  color: var(--text);
+  font-size: 12px;
+  overflow: hidden;
+  width: min(330px, calc(100vw - 24px));
+  z-index: 70;
+}
+
+.gw-branches__search {
+  align-items: center;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--muted);
+  display: flex;
+  gap: 7px;
+  margin: 7px 7px 4px;
+  padding: 0 8px;
+}
+
+.gw-branches__search:focus-within {
+  border-color: var(--accent);
+}
+
+.gw-branches__search input {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  min-width: 0;
+  outline: none;
+  padding-block: 7px;
+  width: 100%;
+}
+
+.gw-branches__new,
+.gw-branches__switch {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  gap: 7px;
+  min-height: 30px;
+  min-width: 0;
+  padding: 0 8px;
+  text-align: left;
+}
+
+.gw-branches__new {
+  color: var(--accent);
+  margin-inline: 4px;
+  width: calc(100% - 8px);
+}
+
+.gw-branches__switch {
+  flex: 1;
+}
+
+.gw-branches__new:hover:enabled,
+.gw-branches__row:hover,
+.gw-branches__row:focus-within {
+  background: var(--hover);
+}
+
+.gw-branches__switch[aria-current] {
+  color: var(--accent);
+  cursor: default;
+}
+
+.gw-branches__switch svg {
+  flex: none;
+}
+
+.gw-branches__switch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gw-branches__list {
+  max-height: min(300px, calc(var(--radix-popover-content-available-height, 360px) - 75px));
+  overflow: auto;
+  padding: 0 4px 4px;
+  scrollbar-width: thin;
+}
+
+.gw-branches__list h3,
+.gw-branches__list p {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  margin: 0;
+  padding: 8px 8px 4px;
+}
+
+.gw-branches__row,
+.gw-branches__row-actions {
+  align-items: center;
+  display: flex;
+}
+
+.gw-branches__row-actions {
+  opacity: 0;
+}
+
+.gw-branches__row:hover .gw-branches__row-actions,
+.gw-branches__row:focus-within .gw-branches__row-actions {
+  opacity: 1;
+}
+
+.gw-git-dialog-overlay {
+  background: rgb(0 0 0 / .48);
+  inset: 0;
+  position: fixed;
+  z-index: 79;
+}
+
+.gw-git-dialog {
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / .22);
+  color: var(--text);
+  font-size: 12px;
+  inset: 50% auto auto 50%;
+  padding: 15px 16px;
+  position: fixed;
+  transform: translate(-50%, -50%);
+  width: min(385px, calc(100vw - 26px));
+  z-index: 80;
+}
+
+.gw-git-dialog__heading {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.gw-git-dialog h2 {
+  font-size: 14px;
+  font-weight: 650;
+  margin: 0;
+}
+
+.gw-git-dialog p {
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 6px 0 13px;
+  overflow-wrap: anywhere;
+}
+
+.gw-git-dialog form,
+.gw-git-dialog label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gw-git-dialog form {
+  gap: 10px;
+}
+
+.gw-git-dialog input,
+.gw-git-dialog select {
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--text);
+  font: inherit;
+  padding: 7px 8px;
+  width: 100%;
+}
+
+.gw-git-dialog__footer {
+  display: flex;
+  gap: 6px;
+  justify-content: end;
+  margin-top: 3px;
+}
+
+.gw-git-dialog__footer button {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  margin: 0;
+  padding: 6px 9px;
+}
+
+.gw-git-dialog__footer button[type='submit']:enabled {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--canvas);
+  font-weight: 650;
+}
+
+.gw-git-dialog__footer button:disabled {
+  cursor: default;
+  opacity: .43;
+}
+
+@media (max-width: 620px) {
+  .gw-status__upstream,
+  .gw-status__conflicts { display: none; }
+}

@@ -1,0 +1,42 @@
+.history-list, .history-diff {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  background: var(--surface);
+}
+.history-list { background: var(--sidebar); }
+.history-list header, .history-diff header {
+  display: flex;
+  align-items: center;
+  background: var(--surface);
+  flex: 0 0 35px;
+  gap: 8px;
+  padding: 0 10px;
+  color: var(--text);
+  border-bottom: 1px solid var(--line);
+  font-weight: 650;
+}
+.history-list ul, .history-diff-body { min-height: 0; overflow: auto; }
+.history-list p, .history-diff p { padding: 12px; color: var(--muted); }
+.history-list li button {
+  display: grid;
+  width: 100%;
+  gap: 3px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.history-list li button:hover, .history-list li button[aria-pressed="true"] { background: var(--selection); }
+.history-list li button > span { font-size: 11px; color: var(--muted); }
+.history-refs { display: flex; flex-wrap: wrap; gap: 4px; }
+.history-refs span { padding: 0 4px; background: var(--raised); color: var(--accent); }
+.history-diff header select { max-width: 68%; min-width: 0; color: var(--muted); }
+.history-diff-body { flex: 1; position: relative; }
+.history-diff-body pre { padding: 9px; }
+
+.history-diff-body .gw-diff__editor {
+  height: 100%;
+  padding-bottom: 1px;
+}
