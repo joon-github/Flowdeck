@@ -1,0 +1,209 @@
+.workspace-dialog.settings-dialog {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(650px, calc(100vw - 28px));
+  height: min(760px, calc(100dvh - 32px));
+  max-height: none;
+  overflow: hidden;
+  padding: 0;
+  border-radius: 9px;
+}
+
+.settings-header {
+  display: grid;
+  gap: 9px;
+  padding: 14px 22px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.settings-dialog .settings-header h2 {
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 680;
+}
+
+.settings-header .icon-button {
+  width: 32px;
+  height: 32px;
+  color: var(--text);
+}
+
+.settings-scope { min-width: 0; }
+.settings-scope legend {
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 620;
+}
+
+.settings-scope-options {
+  display: flex;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+}
+
+.settings-scope-options label {
+  display: flex;
+  min-width: 0;
+  min-height: 30px;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.settings-scope-options label:hover { background: var(--hover); }
+.settings-scope-options label:has(> input:checked) {
+  border-color: var(--accent);
+  background: var(--selection);
+}
+.settings-scope-options label:has(> input:focus-visible) { outline: 2px solid var(--accent); }
+.settings-scope-options span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.settings-dialog .settings-scope-options input[type="radio"],
+.settings-dialog input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.settings-body {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 18px;
+  padding: 18px 22px 22px;
+  background: var(--canvas);
+}
+
+.settings-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-section { min-width: 0; }
+.settings-section + .settings-section { margin-block-start: 25px; }
+
+.settings-section > h3,
+.settings-section > legend {
+  margin-bottom: 9px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 680;
+}
+
+.settings-dialog p.settings-help {
+  margin: -4px 0 9px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-fields {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.settings-fields > * + *,
+.settings-subgroup .setting-line + .setting-line { border-top: 1px solid var(--line); }
+.settings-load-state { padding: 12px; color: var(--muted); }
+
+.settings-dialog .setting-line {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.settings-dialog .settings-fields :is(input:not([type="checkbox"]), textarea, select) {
+  min-height: 32px;
+}
+
+.setting-line > :is(select, input:not([type="checkbox"])) { width: min(52%, 245px); }
+.setting-line > input[type="number"] { width: 84px; }
+
+.settings-cli-agent { padding: 9px 12px; }
+.settings-cli-heading {
+  display: flex;
+  min-height: 29px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+.settings-cli-heading h4 { font-weight: 650; }
+
+.settings-dialog .settings-cli-heading label,
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--text);
+}
+
+.settings-cli-fields {
+  display: grid;
+  gap: 9px;
+  margin-top: 8px;
+  padding: 10px 0 3px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-dialog .settings-cli-fields label,
+.settings-instructions {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  color: var(--text);
+}
+
+.settings-instructions { padding: 10px 12px 12px; }
+.settings-fields textarea { width: 100%; resize: vertical; }
+.settings-subgroup { min-width: 0; padding: 2px 12px 9px; margin-block-start: 8px; }
+.settings-subgroup legend { color: var(--text); font-weight: 650; }
+.settings-subgroup .setting-line { padding-inline: 0; }
+
+.settings-order { list-style: decimal; padding-left: 25px; }
+.settings-order li::marker { color: var(--muted); }
+.settings-order li + li { border-top: 1px solid var(--line); }
+.settings-order-row, .settings-order-controls, .settings-checkbox-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.settings-order-row { justify-content: space-between; min-height: 36px; }
+.settings-order-controls .icon-button { color: var(--text); background: var(--raised); }
+.settings-order-controls .icon-button:not(:disabled):hover { background: var(--hover); }
+.settings-checkbox-group { flex-wrap: wrap; gap: 8px 16px; padding-block: 6px; }
+
+.settings-actions {
+  display: flex;
+  min-height: 35px;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  margin-top: 9px;
+}
+.settings-actions [role="status"] { margin-inline-end: auto; overflow-wrap: anywhere; }
+.settings-actions .primary-button { min-height: 35px; }
+
+@media (max-width: 500px) {
+  .settings-header, .settings-body { padding-inline: 12px; }
+}

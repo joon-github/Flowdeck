@@ -49,96 +49,104 @@ export function CommitAiSettings({ repository, project }: { repository?: Reposit
   }
 
   return (
-    <fieldset className="commit-ai-settings">
+    <fieldset className="settings-section">
       <legend>커밋 메시지</legend>
-      {rootPath !== undefined && (
-        <label className="setting-line">이 프로젝트에서 재정의
-          <input type="checkbox" checked={enabled} onChange={(event) => {
-            setEnabled(event.target.checked)
-            setSaved(false)
-          }} />
-        </label>
-      )}
-      {active && (
-        <>
-          <label className="setting-line">AI 기능
-            <input type="checkbox" checked={draft.enabled} onChange={(event) => update({ enabled: event.target.checked })} />
+      <div className="settings-fields">
+        {rootPath !== undefined && (
+          <label className="setting-line">이 프로젝트에서 재정의
+            <input type="checkbox" checked={enabled} onChange={(event) => {
+              setEnabled(event.target.checked)
+              setSaved(false)
+            }} />
           </label>
-          <label className="setting-line">기본 Agent
-            <select value={draft.provider} onChange={(event) => update({ provider: event.target.value as CommitAiSettings['provider'] })}>
-              <option value="auto">Auto</option>
-              {commitProviders.map((provider) => (
-                <option key={provider} value={provider} disabled={!draft.allowed.includes(provider)}>{providerLabel[provider]}</option>
-              ))}
-            </select>
-          </label>
-          {draft.provider === 'auto' && (
-            <fieldset className="commit-ai-priority">
-              <legend>Auto 우선순위</legend>
-              <ol aria-label="Auto 우선순위">
-                {draft.order.map((provider, index) => (
-                  <li key={provider}>
-                    <div className="commit-ai-priority-row">
-                      <span>{providerLabel[provider]}</span>
-                      <div>
-                        <IconButton label={`${providerLabel[provider]} 우선순위 올리기`} disabled={index === 0} onClick={() => move(index, -1)}>
-                          <ChevronUp size={14} />
-                        </IconButton>
-                        <IconButton label={`${providerLabel[provider]} 우선순위 내리기`} disabled={index === draft.order.length - 1} onClick={() => move(index, 1)}>
-                          <ChevronDown size={14} />
-                        </IconButton>
-                      </div>
-                    </div>
-                  </li>
+        )}
+        {active && (
+          <>
+            <label className="setting-line">AI 기능
+              <input type="checkbox" checked={draft.enabled} onChange={(event) => update({ enabled: event.target.checked })} />
+            </label>
+            <label className="setting-line">기본 Agent
+              <select value={draft.provider} onChange={(event) => update({ provider: event.target.value as CommitAiSettings['provider'] })}>
+                <option value="auto">Auto</option>
+                {commitProviders.map((provider) => (
+                  <option key={provider} value={provider} disabled={!draft.allowed.includes(provider)}>{providerLabel[provider]}</option>
                 ))}
-              </ol>
-              <label className="setting-line">자동 Fallback
-                <input type="checkbox" checked={draft.fallback} onChange={(event) => update({ fallback: event.target.checked })} />
-              </label>
+              </select>
+            </label>
+            {draft.provider === 'auto' && (
+              <fieldset className="settings-subgroup">
+                <legend>Auto 우선순위</legend>
+                <ol className="settings-order" aria-label="Auto 우선순위">
+                  {draft.order.map((provider, index) => (
+                    <li key={provider}>
+                      <div className="settings-order-row">
+                        <span>{providerLabel[provider]}</span>
+                        <div className="settings-order-controls">
+                          <IconButton label={`${providerLabel[provider]} 우선순위 올리기`} disabled={index === 0} onClick={() => move(index, -1)}>
+                            <ChevronUp size={14} />
+                          </IconButton>
+                          <IconButton label={`${providerLabel[provider]} 우선순위 내리기`} disabled={index === draft.order.length - 1} onClick={() => move(index, 1)}>
+                            <ChevronDown size={14} />
+                          </IconButton>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+                <label className="setting-line">자동 Fallback
+                  <input type="checkbox" checked={draft.fallback} onChange={(event) => update({ fallback: event.target.checked })} />
+                </label>
+              </fieldset>
+            )}
+            <fieldset className="settings-subgroup">
+              <legend>허용 Agent</legend>
+              <div className="settings-checkbox-group">
+                {commitProviders.map((provider) => (
+                  <label key={provider} className="settings-check">
+                    <input type="checkbox" checked={draft.allowed.includes(provider)} onChange={(event) => allow(provider, event.target.checked)} />
+                    {providerLabel[provider]}
+                  </label>
+                ))}
+              </div>
             </fieldset>
-          )}
-          <fieldset className="agent-scope">
-            <legend>허용 Agent</legend>
             {commitProviders.map((provider) => (
-              <label key={provider}>
-                <input type="checkbox" checked={draft.allowed.includes(provider)} onChange={(event) => allow(provider, event.target.checked)} />
-                {providerLabel[provider]}
+              <label key={provider} className="setting-line">{providerLabel[provider]} 모델
+                <input value={draft.models[provider] ?? ''} placeholder="CLI 기본 모델" onChange={(event) => update({ models: { ...draft.models, [provider]: event.target.value.trim() } })} />
               </label>
             ))}
-          </fieldset>
-          {commitProviders.map((provider) => (
-            <label key={provider} className="setting-line">{providerLabel[provider]} 모델
-              <input value={draft.models[provider] ?? ''} placeholder="CLI 기본 모델" onChange={(event) => update({ models: { ...draft.models, [provider]: event.target.value.trim() } })} />
+            <label className="setting-line">메시지 언어
+              <select value={draft.language} onChange={(event) => update({ language: event.target.value as CommitAiSettings['language'] })}>
+                <option value="history">기존 커밋 이력에 맞춤</option>
+                <option value="ko">한국어</option>
+                <option value="en">영어</option>
+                <option value="custom">사용자 지정 언어</option>
+              </select>
             </label>
-          ))}
-          <label className="setting-line">메시지 언어
-            <select value={draft.language} onChange={(event) => update({ language: event.target.value as CommitAiSettings['language'] })}>
-              <option value="history">기존 커밋 이력에 맞춤</option>
-              <option value="ko">한국어</option>
-              <option value="en">영어</option>
-              <option value="custom">사용자 지정 언어</option>
-            </select>
-          </label>
-          {draft.language === 'custom' && (
-            <label className="setting-line">사용자 지정 언어
-              <input value={draft.customLanguage} onChange={(event) => update({ customLanguage: event.target.value })} />
+            {draft.language === 'custom' && (
+              <label className="setting-line">사용자 지정 언어
+                <input value={draft.customLanguage} onChange={(event) => update({ customLanguage: event.target.value })} />
+              </label>
+            )}
+            <label className="setting-line">메시지 형식
+              <select value={draft.style} onChange={(event) => update({ style: event.target.value as CommitAiSettings['style'] })}>
+                <option value="history">기존 커밋 이력에 맞춤</option>
+                <option value="conventional">Conventional Commits</option>
+                <option value="simple">Simple</option>
+                <option value="custom">Custom Instructions</option>
+              </select>
             </label>
-          )}
-          <label className="setting-line">메시지 형식
-            <select value={draft.style} onChange={(event) => update({ style: event.target.value as CommitAiSettings['style'] })}>
-              <option value="history">기존 커밋 이력에 맞춤</option>
-              <option value="conventional">Conventional Commits</option>
-              <option value="simple">Simple</option>
-              <option value="custom">Custom Instructions</option>
-            </select>
-          </label>
-          <label className="commit-ai-instructions">추가 지시
-            <textarea rows={3} value={draft.customInstructions} onChange={(event) => update({ customInstructions: event.target.value })} />
-          </label>
-        </>
+            <label className="settings-instructions">추가 지시
+              <textarea rows={3} value={draft.customInstructions} onChange={(event) => update({ customInstructions: event.target.value })} />
+            </label>
+          </>
+        )}
+      </div>
+      {(active || override || saved) && (
+        <div className="settings-actions">
+          {saved && <span role="status" className="positive">커밋 메시지 설정을 저장했습니다.</span>}
+          {(active || override) && <button type="button" className="primary-button" onClick={save}>커밋 메시지 설정 저장</button>}
+        </div>
       )}
-      {(active || override) && <button type="button" className="primary-button" onClick={save}>커밋 메시지 설정 저장</button>}
-      {saved && <p role="status" className="positive">커밋 메시지 설정을 저장했습니다.</p>}
     </fieldset>
   )
 }

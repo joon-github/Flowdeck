@@ -276,6 +276,70 @@ it('resumes a restored paused task in its Auto Agent tab without a new prompt', 
   expect(ipc.startTerminal).not.toHaveBeenCalled()
 })
 
+it('reviews a changed worktree beside the composer and retries the saved turn', async () => {
+  const paused: ManagedTask = {
+    ...task, status: 'paused', hasPrompt: true, activeAgent: null,
+  }
+  const blocked = {
+    ...paused, status: 'awaiting_user', revision: 3,
+    message: '브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.',
+    anchor: { branch: 'main', head: '111111111111' },
+    worktreeReview: { branch: 'feature', head: '222222222222' },
+  }
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [paused]
+    if (command === 'failover_resume') return args.launch.confirmWorktree
+      ? { ...task, revision: 4 } : { ...paused, status: 'switching_agent', revision: 2 }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  const input = panel.getByRole('textbox', { name: '프롬프트' })
+  await user.type(input, '추가로 테스트해줘')
+  await user.click(panel.getByRole('button', { name: '작업 이어서 진행' }))
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', expect.objectContaining({
+    launch: expect.objectContaining({ confirmWorktree: false }), followup: '추가로 테스트해줘',
+  }))
+  act(() => ipc.listeners.get('task:updated')?.({ payload: blocked }))
+  const review = within(panel.getByRole('region', { name: '변경된 브랜치 및 HEAD' }))
+  expect(review.getByText('main · 11111111')).toBeTruthy()
+  expect(review.getByText('feature · 22222222')).toBeTruthy()
+  await user.click(input)
+  await user.keyboard('{Enter}')
+  expect(ipc.invoke.mock.calls.filter(([command]) => command === 'failover_resume')).toHaveLength(1)
+  await user.click(panel.getByRole('button', { name: '변경 확인 후 재개' }))
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', expect.objectContaining({
+    launch: expect.objectContaining({ confirmWorktree: true }), followup: '',
+  }))
+})
+
+it('requests the current branch and HEAD before confirming an older restored worktree warning', async () => {
+  const restored: ManagedTask = {
+    ...task, status: 'awaiting_user', hasPrompt: true, activeAgent: null,
+    message: '브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.',
+  }
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [restored]
+    if (command === 'failover_resume') return {
+      ...restored, revision: 2, worktreeReview: { branch: 'feature', head: '333333333333' },
+    }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  await user.click(await screen.findByRole('button', { name: '변경 내용 확인' }))
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', expect.objectContaining({
+    launch: expect.objectContaining({ confirmWorktree: false }), followup: '',
+  }))
+  expect(await screen.findByText('feature · 33333333')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '변경 확인 후 재개' })).toHaveProperty('disabled', false)
+})
+
 it('shows why enabled agents cannot receive context from Claude', async () => {
   const restricted = { ...settings, transfers: settings.transfers.map((rule) => ({ ...rule, allowed: false })) }
   const paused: ManagedTask = {
@@ -295,13 +359,14 @@ it('shows why enabled agents cannot receive context from Claude', async () => {
   try {
     render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
       onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+    const controls = await screen.findByRole('button', { name: '작업 관리' })
+    expect(screen.queryByRole('combobox', { name: 'Agent 선택' })).toBeNull()
+    expect(screen.getByRole('button', { name: '작업 이어서 진행' })).toBeTruthy()
+    await user.click(controls)
     const select = within(await screen.findByRole('combobox', { name: 'Agent 선택' }))
     expect(select.getByRole('option', { name: 'Claude Code' })).toHaveProperty('disabled', false)
     expect(select.getByRole('option', { name: 'Codex · 전달 허용 필요' })).toHaveProperty('disabled', true)
     expect(select.getByRole('option', { name: 'Cursor Agent · 전달 허용 필요' })).toHaveProperty('disabled', true)
-    await user.click(screen.getByRole('button', { name: '컨텍스트 전달 설정 열기' }))
-    expect(openSettings).toHaveBeenCalledOnce()
-    expect(ipc.ask).not.toHaveBeenCalled()
     act(() => setFailoverSettings({
       ...restricted,
       transfers: restricted.transfers.map((rule) => rule.source === 'claude' && rule.target === 'codex'
@@ -309,6 +374,9 @@ it('shows why enabled agents cannot receive context from Claude', async () => {
     }))
     expect(select.getByRole('option', { name: 'Codex' })).toHaveProperty('disabled', false)
     expect(select.getByRole('option', { name: 'Cursor Agent · 전달 허용 필요' })).toHaveProperty('disabled', true)
+    await user.click(screen.getByRole('button', { name: '컨텍스트 전달 설정 열기' }))
+    expect(openSettings).toHaveBeenCalledOnce()
+    expect(ipc.ask).not.toHaveBeenCalled()
   } finally {
     window.removeEventListener('gitworkspace-open-settings', openSettings)
   }

@@ -155,9 +155,36 @@ fn task(root: &Path) -> Task {
         updated_at: now,
         revision: 1,
         anchor: None,
+        worktree_review: None,
         process_group: None,
         context_requires_review: false,
     }
+}
+
+#[test]
+fn worktree_confirmation_applies_to_the_head_that_was_shown() {
+    let mut task = task(Path::new("/fixture"));
+    let previous = Anchor {
+        git_dir: "/fixture/.git".into(),
+        branch: Some("main".into()),
+        head: Some("previous".into()),
+    };
+    let shown = Anchor {
+        branch: Some("feature".into()),
+        head: Some("shown".into()),
+        ..previous.clone()
+    };
+    let moved_again = Anchor {
+        head: Some("new-head".into()),
+        ..shown.clone()
+    };
+    task.anchor = Some(previous.clone());
+    assert!(!task.needs_worktree_review(&previous, false));
+    assert!(task.needs_worktree_review(&shown, true));
+    task.worktree_review = Some(shown.clone());
+    assert!(task.needs_worktree_review(&shown, false));
+    assert!(!task.needs_worktree_review(&shown, true));
+    assert!(task.needs_worktree_review(&moved_again, true));
 }
 
 #[test]

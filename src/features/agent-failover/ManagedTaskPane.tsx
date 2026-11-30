@@ -2,7 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { useEffect, useRef, useState } from 'react'
 import { failoverApi, providers } from '../../services/tauri/failover'
-import type { AgentUsage, FailoverSettings, ManagedTask, Provider } from '../../services/tauri/failover'
+import type { AgentUsage, FailoverSettings, ManagedTask, Provider, WorktreeRef } from '../../services/tauri/failover'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { interactiveResume, providerLabel, runningTask, taskLabel, usageLabel } from './model'
 import { saveFailoverSettings, setTaskPrompt, useApprovals, useTaskOutput, useTaskPrompt } from './useManagedTasks'
@@ -18,7 +18,13 @@ interface Props {
 }
 
 const transferRequired = '전달 허용 필요'
+const worktreeChangedMessage = '브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.'
 const openAgentSettings = () => window.dispatchEvent(new Event('gitworkspace-open-settings'))
+
+function worktreeLabel(ref: WorktreeRef) {
+  const branch = ref.branch ?? (ref.head ? '분리된 HEAD' : '브랜치 없음')
+  return `${branch} · ${ref.head?.slice(0, 8) ?? '커밋 없음'}`
+}
 
 export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onInteractive, onError }: Props) {
   const { id, repositoryId } = task
@@ -28,15 +34,18 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
   const [selection, setSelection] = useState<Provider | ''>('')
   const followup = useTaskPrompt(id)
   const [confirmContext, setConfirmContext] = useState(false)
-  const [confirmWorktree, setConfirmWorktree] = useState(false)
   const [context, setContext] = useState<string | null>(null)
   const running = runningTask(task)
   const finished = task.status === 'cancelled'
   const ready = task.status === 'idle' || task.status === 'completed'
-  const paused = task.status === 'paused'
   const waiting = !ready && !running && !finished
-  const canSend = (ready || paused) && !pending && (!task.contextRequiresReview || confirmContext) &&
-    (Boolean(followup.trim()) || (paused && task.hasPrompt !== false))
+  const reviewingWorktree = waiting && task.worktreeReview != null
+  const needsWorktreeReview = reviewingWorktree ||
+    (task.status === 'awaiting_user' && task.message === worktreeChangedMessage)
+  const canSend = (ready || waiting) && !pending && (!task.contextRequiresReview || confirmContext) &&
+    (Boolean(followup.trim()) || (waiting && task.hasPrompt !== false))
+  const submitLabel = needsWorktreeReview ? (reviewingWorktree ? '변경 확인 후 재개' : '변경 내용 확인')
+    : waiting ? '작업 이어서 진행' : running ? '작업 진행 중' : '보내기'
   const outputView = useRef<HTMLDivElement>(null)
   const followOutput = useRef(true)
 
@@ -76,12 +85,11 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
       return
     }
     remember(await failoverApi.resume(repositoryId, id, {
-      provider: target || undefined, confirmContext, confirmWorktree,
+      provider: target || undefined, confirmContext, confirmWorktree: reviewingWorktree,
     }, followup))
     setTaskPrompt(id, '', followup)
     setSelection('')
     setConfirmContext(false)
-    setConfirmWorktree(false)
   })
 
   return (
@@ -119,7 +127,7 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
       <div className="gw-terminal-managed-body" ref={outputView} onScroll={({ currentTarget }) => {
         followOutput.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight <= 24
       }}>
-        {task.message && <p className="gw-terminal-managed-message" role="status">{task.message}</p>}
+        {task.message && !needsWorktreeReview && <p className="gw-terminal-managed-message" role="status">{task.message}</p>}
         {interactive && (
           <div className="gw-terminal-managed-controls">
             <button type="button" disabled={pending} onClick={() => void act(() =>
@@ -142,8 +150,8 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
                 </select>
               </label>
               {needsTransfer && <button type="button" onClick={openAgentSettings}>컨텍스트 전달 설정 열기</button>}
-              {!ready && !paused && <button type="button" disabled={pending || (running && (!target || task.status !== 'running')) || (task.contextRequiresReview && !confirmContext)}
-                onClick={() => void move()}>{running ? '전환' : '수동으로 재개'}</button>}
+              {running && <button type="button" disabled={pending || !target || task.status !== 'running' || (task.contextRequiresReview && !confirmContext)}
+                onClick={() => void move()}>전환</button>}
               {!running && <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.refresh(repositoryId))}>사용량 다시 확인</button>}
               <button type="button" disabled={pending} onClick={() => void act(async () => {
                 if (await ask('진행 중인 작업을 취소할까요? 인계 기록은 보관합니다.', { title: 'Auto Agent 취소', kind: 'warning' })) {
@@ -153,11 +161,10 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
             </div>
           </details>
         )}
-        {(waiting || (ready && task.contextRequiresReview)) && (
-          <details className="gw-terminal-managed-resume" open={task.contextRequiresReview || undefined}>
+        {!finished && !running && task.contextRequiresReview && (
+          <details className="gw-terminal-managed-resume" open>
             <summary>재개 옵션</summary>
-            <label><input type="checkbox" checked={confirmWorktree} onChange={(event) => setConfirmWorktree(event.target.checked)} /> 변경된 브랜치 및 HEAD 확인</label>
-            {task.contextRequiresReview && <label><input type="checkbox" checked={confirmContext} onChange={(event) => setConfirmContext(event.target.checked)} /> 민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다</label>}
+            <label><input type="checkbox" checked={confirmContext} onChange={(event) => setConfirmContext(event.target.checked)} /> 민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다</label>
           </details>
         )}
         {task.attempts.length > 0 && (
@@ -209,20 +216,29 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
           ))}
         </section>
       )}
+      {needsWorktreeReview && (
+        <section className="gw-terminal-worktree-review" aria-label="변경된 브랜치 및 HEAD">
+          <p role="status">{worktreeChangedMessage}</p>
+          <dl>
+            {task.anchor && <><dt>이전</dt><dd title={task.anchor.head ?? undefined}>{worktreeLabel(task.anchor)}</dd></>}
+            {task.worktreeReview && <><dt>현재</dt><dd title={task.worktreeReview.head ?? undefined}>{worktreeLabel(task.worktreeReview)}</dd></>}
+          </dl>
+        </section>
+      )}
       {!finished && (
         <form className="gw-terminal-managed-prompt" onSubmit={(event) => {
           event.preventDefault()
           if (canSend) void move()
         }}>
           <textarea aria-label="프롬프트" autoFocus rows={Math.min(5, followup.split('\n').length)} maxLength={12000} value={followup}
-            placeholder={paused ? '추가 지시가 있으면 입력하세요' : waiting ? '프롬프트를 작성하고 작업을 재개하세요' : '프롬프트를 입력하세요'}
+            placeholder={waiting ? '추가 지시가 있으면 입력하세요' : '프롬프트를 입력하세요'}
             onChange={(event) => setTaskPrompt(id, event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
               event.preventDefault()
-              if (canSend) event.currentTarget.form?.requestSubmit()
+              if (canSend && !needsWorktreeReview) event.currentTarget.form?.requestSubmit()
             }} />
-          <button type="submit" disabled={!canSend}>{paused ? '작업 이어서 진행' : '보내기'}</button>
+          <button type="submit" disabled={!canSend}>{submitLabel}</button>
         </form>
       )}
       <Dialog.Root open={context !== null} onOpenChange={(open) => { if (!open) setContext(null) }}>

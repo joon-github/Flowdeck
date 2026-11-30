@@ -285,6 +285,7 @@ impl Manager {
                 updated_at: now,
                 revision: 1,
                 anchor: None,
+                worktree_review: None,
                 process_group: None,
                 context_requires_review: false,
             };

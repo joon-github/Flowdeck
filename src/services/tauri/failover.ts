@@ -49,6 +49,11 @@ export interface Attempt {
   usage: AgentUsage | null
 }
 
+export interface WorktreeRef {
+  branch: string | null
+  head: string | null
+}
+
 export interface ManagedTask {
   id: string
   repositoryId: string
@@ -64,6 +69,8 @@ export interface ManagedTask {
   createdAt: number
   updatedAt: number
   revision: number
+  anchor?: WorktreeRef | null
+  worktreeReview?: WorktreeRef
   contextRequiresReview: boolean
 }
 

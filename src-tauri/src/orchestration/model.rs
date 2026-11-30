@@ -277,6 +277,8 @@ pub struct Task {
     pub updated_at: u64,
     pub revision: u64,
     pub anchor: Option<Anchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_review: Option<Anchor>,
     pub process_group: Option<u32>,
     #[serde(default)]
     pub context_requires_review: bool,
@@ -287,6 +289,11 @@ fn existing_prompt() -> bool {
 }
 
 impl Task {
+    pub fn needs_worktree_review(&self, current: &Anchor, confirmed: bool) -> bool {
+        self.anchor.as_ref().is_some_and(|previous| previous != current)
+            && (!confirmed || self.worktree_review.as_ref() != Some(current))
+    }
+
     pub fn current_attempts(&self) -> impl Iterator<Item = &Attempt> {
         self.attempts
             .iter()

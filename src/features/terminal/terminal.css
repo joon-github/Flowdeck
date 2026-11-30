@@ -375,6 +375,22 @@
   overflow: auto;
 }
 
+.gw-terminal-worktree-review {
+  padding: 7px 9px;
+  border-inline-start: 2px solid var(--warning);
+  background: var(--gw-terminal-chrome);
+  overflow-wrap: anywhere;
+}
+
+.gw-terminal-worktree-review dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 8px;
+  margin-top: 4px;
+}
+
+.gw-terminal-worktree-review dt { color: var(--gw-terminal-muted); }
+
 .gw-terminal-managed-prompt {
   display: flex;
   align-items: flex-end;

@@ -80,14 +80,10 @@ impl Manager {
             let repository = workspace.repository(&task.repository_id)?;
             let mut git_operation = Some(repository.operation.lock().await);
             let (git_snapshot, anchor) = snapshot(&workspace, &task, &path).await?;
-            if task
-                .anchor
-                .as_ref()
-                .is_some_and(|previous| previous != &anchor)
-                && !launch.confirm_worktree
-            {
+            if task.needs_worktree_review(&anchor, launch.confirm_worktree) {
                 self.change(app, &task, |entry| {
                     entry.status = TaskStatus::AwaitingUser;
+                    entry.worktree_review = Some(anchor);
                     entry.message = Some(
                         "브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.".into(),
                     );
@@ -181,6 +177,7 @@ impl Manager {
                         entry.status = TaskStatus::Running;
                         entry.process_group = Some(group);
                         entry.anchor = Some(anchor.clone());
+                        entry.worktree_review = None;
                         entry.context_requires_review = false;
                         entry.message = None;
                         entry.failover_count += usize::from(switching);

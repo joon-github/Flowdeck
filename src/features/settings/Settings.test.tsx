@@ -16,6 +16,21 @@ afterEach(() => {
   useWorkspace.setState(useWorkspace.getInitialState());
 });
 
+it('keeps the title, close button, and Agent scope outside the scrolling settings body', async () => {
+  const user = userEvent.setup();
+  render(<Settings repository={repository} />);
+  await user.click(screen.getByRole('button', { name: '설정' }));
+  const dialog = within(screen.getByRole('dialog', { name: '설정' }));
+  const body = dialog.getByRole('region', { name: '설정 본문' });
+  const heading = dialog.getByRole('heading', { name: '설정' });
+  const header = heading.closest('header');
+  expect(header?.contains(dialog.getByRole('button', { name: '설정 닫기' }))).toBe(true);
+  expect(header?.contains(dialog.getByRole('radio', { name: 'Demo 프로젝트' }))).toBe(true);
+  expect(body.contains(heading)).toBe(false);
+  expect(within(body).getByRole('combobox', { name: '테마' })).toBeTruthy();
+  expect(within(body).getByRole('heading', { name: 'Agent CLI' })).toBeTruthy();
+});
+
 it('edits a project Agent override without changing global defaults', async () => {
   const user = userEvent.setup();
   useWorkspace.getState().initialize([repository], { agentCommands: { codex: { command: 'global-codex', args: ['--global'] } } });
