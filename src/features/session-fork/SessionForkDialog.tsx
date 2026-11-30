@@ -118,8 +118,7 @@ export function SessionForkDialog(props: Props) {
               return (
                 <label key={kind}>
                   <input type="radio" name={`fork-agent-${props.session.id}`} checked={target === kind} disabled={!installed(kind)} onChange={() => setTarget(kind)} />
-                  {forkLabel[kind]}
-                  <span> {kindNative ? '동일 Agent 세션 분기' : '컨텍스트 기반 분기'}{!installed(kind) && ' · 설치 안 됨'}</span>
+                  <span>{forkLabel[kind]} {kindNative ? '동일 Agent 세션 분기' : '컨텍스트 기반 분기'}{!installed(kind) && ' · 설치 안 됨'}</span>
                 </label>
               )
             })}

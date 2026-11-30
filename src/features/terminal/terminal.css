@@ -238,6 +238,16 @@
 .gw-terminal-dialog-note { margin: 0 0 16px; color: var(--muted, #a1b4c7); }
 .gw-terminal-dialog form, .gw-terminal-dialog label { display: grid; gap: 8px; }
 .gw-terminal-dialog form { gap: 13px; }
+.gw-terminal-dialog fieldset {
+  display: grid;
+  gap: 6px;
+}
+.gw-terminal-dialog label:has(> input:is([type="radio"], [type="checkbox"])) {
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  gap: 8px;
+}
 .gw-terminal-dialog input, .gw-terminal-dialog textarea {
   width: 100%;
   border: 1px solid var(--line, #354555);
@@ -246,6 +256,14 @@
   color: inherit;
   padding: 7px;
   font: inherit;
+}
+.gw-terminal-dialog input:is([type="radio"], [type="checkbox"]) {
+  width: auto;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 .gw-terminal-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .gw-terminal-dialog-actions button {

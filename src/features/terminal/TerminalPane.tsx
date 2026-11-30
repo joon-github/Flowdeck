@@ -2,6 +2,7 @@ import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useLayoutEffect, useRef } from 'react'
 import { terminalApi } from './terminal-api'
 import type { TerminalSession } from './terminal-api'
+import { attachHangulIme } from './hangul-ime'
 import { getTerminalEmulator } from './terminal-runtime'
 
 interface Props {
@@ -23,6 +24,7 @@ export function TerminalPane({ session, focused, onFocus }: Props) {
     const { terminal, fit } = emulator
     if (terminal.element) place.appendChild(terminal.element)
     else terminal.open(place)
+    const detachIme = attachHangulIme(terminal)
     terminal.options.cursorBlink = active.current
     let frame = 0
     let dimensions = ''
@@ -96,6 +98,7 @@ export function TerminalPane({ session, focused, onFocus }: Props) {
     terminal.attachCustomKeyEventHandler(keyListener)
     refit()
     return () => {
+      detachIme()
       window.cancelAnimationFrame(frame)
       resizeObserver.disconnect()
       themeObserver.disconnect()
