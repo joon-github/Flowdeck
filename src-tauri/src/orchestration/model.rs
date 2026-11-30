@@ -1,0 +1,324 @@
+use crate::{context::AgentProvider as Provider, repository::timestamp};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, path::PathBuf};
+
+pub const PROVIDERS: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Cursor];
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    Automatic,
+    #[default]
+    Confirm,
+    Notify,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transfer {
+    pub source: Provider,
+    pub target: Provider,
+    pub allowed: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub enabled: bool,
+    pub priority: [Provider; 3],
+    pub enabled_providers: Vec<Provider>,
+    pub mode: Mode,
+    pub allow_unknown: bool,
+    pub transfers: Vec<Transfer>,
+    pub projects: HashMap<String, bool>,
+    pub retention_days: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            priority: PROVIDERS,
+            enabled_providers: PROVIDERS.to_vec(),
+            mode: Mode::Confirm,
+            allow_unknown: true,
+            transfers: PROVIDERS
+                .into_iter()
+                .flat_map(|source| {
+                    PROVIDERS
+                        .into_iter()
+                        .filter(move |target| source != *target)
+                        .map(move |target| Transfer {
+                            source,
+                            target,
+                            allowed: false,
+                        })
+                })
+                .collect(),
+            projects: HashMap::new(),
+            retention_days: 30,
+        }
+    }
+}
+
+impl Settings {
+    pub fn enabled_for(&self, repository_id: &str) -> bool {
+        self.enabled && self.projects.get(repository_id).copied().unwrap_or(true)
+    }
+
+    pub fn allows(&self, source: Provider, target: Provider) -> bool {
+        source == target
+            || self
+                .transfers
+                .iter()
+                .any(|rule| rule.source == source && rule.target == target && rule.allowed)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !PROVIDERS.iter().all(|provider| {
+            self.priority
+                .iter()
+                .filter(|entry| *entry == provider)
+                .count()
+                == 1
+        }) || self.enabled_providers.len() > 3
+            || self.transfers.len() != 6
+            || !Settings::default().transfers.iter().all(|direction| {
+                self.transfers
+                    .iter()
+                    .filter(|rule| {
+                        rule.source == direction.source && rule.target == direction.target
+                    })
+                    .count()
+                    == 1
+            })
+            || self.projects.len() > 512
+            || !(1..=365).contains(&self.retention_days)
+        {
+            return Err("Auto Agent 설정의 범위가 올바르지 않습니다.".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageState {
+    Available,
+    Exhausted,
+    SuspectedLimit,
+    TemporarilyLimited,
+    Unknown,
+    AuthenticationRequired,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    Verified,
+    Inferred,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    OfficialApi,
+    StructuredEvent,
+    TerminalOutput,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitScope {
+    Account,
+    Model,
+    Session,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub provider: Provider,
+    pub account_scope_id: Option<String>,
+    pub authenticated: Option<bool>,
+    pub model_id: Option<String>,
+    pub limit_scope: LimitScope,
+    pub state: UsageState,
+    pub confidence: Confidence,
+    pub source: Source,
+    pub used_percent: Option<f64>,
+    pub remaining_percent: Option<f64>,
+    pub reset_at: Option<u64>,
+    pub reason: Option<String>,
+    pub updated_at: u64,
+}
+
+impl Usage {
+    pub fn new(
+        provider: Provider,
+        state: UsageState,
+        confidence: Confidence,
+        source: Source,
+    ) -> Self {
+        Self {
+            provider,
+            state,
+            confidence,
+            source,
+            account_scope_id: None,
+            authenticated: None,
+            model_id: None,
+            limit_scope: LimitScope::Unknown,
+            used_percent: None,
+            remaining_percent: None,
+            reset_at: None,
+            reason: None,
+            updated_at: timestamp(),
+        }
+    }
+}
+
+pub fn choose<'a>(
+    settings: &Settings,
+    usage: &'a [Usage],
+    source: Option<Provider>,
+    visited: &[Provider],
+    requested: Option<Provider>,
+) -> Option<&'a Usage> {
+    settings
+        .priority
+        .iter()
+        .filter_map(|provider| {
+            if requested.is_some_and(|requested| requested != *provider)
+                || !settings.enabled_providers.contains(provider)
+                || (requested.is_none()
+                    && (source == Some(*provider) || visited.contains(provider)))
+                || source.is_some_and(|source| !settings.allows(source, *provider))
+                || visited
+                    .iter()
+                    .any(|previous| !settings.allows(*previous, *provider))
+            {
+                return None;
+            }
+            usage.iter().find(|status| {
+                status.provider == *provider
+                    && match status.state {
+                        UsageState::Available => true,
+                        UsageState::Unknown => settings.allow_unknown || requested.is_some(),
+                        _ => false,
+                    }
+            })
+        })
+        .next()
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Idle,
+    Running,
+    AwaitingUser,
+    LimitDetected,
+    StoppingAgent,
+    PreparingContext,
+    SwitchingAgent,
+    Paused,
+    WaitingForQuota,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Anchor {
+    pub git_dir: PathBuf,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attempt {
+    pub id: String,
+    #[serde(default)]
+    pub turn: u32,
+    pub provider: Provider,
+    pub session_id: Option<String>,
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+    pub outcome: Option<TaskStatus>,
+    pub handoff_id: Option<String>,
+    pub usage: Option<Usage>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub repository_id: String,
+    pub worktree_path: PathBuf,
+    pub title: String,
+    pub status: TaskStatus,
+    pub active_agent: Option<Provider>,
+    pub attempts: Vec<Attempt>,
+    #[serde(default)]
+    pub turn: u32,
+    #[serde(default = "existing_prompt")]
+    pub has_prompt: bool,
+    pub failover_count: usize,
+    pub auto_failover_enabled: bool,
+    pub message: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub revision: u64,
+    pub anchor: Option<Anchor>,
+    pub process_group: Option<u32>,
+    #[serde(default)]
+    pub context_requires_review: bool,
+}
+
+fn existing_prompt() -> bool {
+    true
+}
+
+impl Task {
+    pub fn current_attempts(&self) -> impl Iterator<Item = &Attempt> {
+        self.attempts
+            .iter()
+            .rev()
+            .take_while(|attempt| attempt.turn == self.turn)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Launch {
+    pub provider: Option<Provider>,
+    pub confirm_worktree: bool,
+    pub confirm_context: bool,
+    #[serde(skip)]
+    pub manual: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    KeepRunning,
+    Pause,
+    Cancel,
+    Switch(Provider),
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputEvent {
+    pub repository_id: String,
+    pub task_id: String,
+    pub attempt_id: String,
+    pub text: String,
+    pub user: bool,
+}

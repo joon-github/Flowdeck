@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { latestStatus, projectLayout, useWorkspace } from './workspace';
+import { isSidebarToggle, latestStatus, nextSidebar, projectLayout, useWorkspace } from './workspace';
 import type { GitStatus, Repository } from '../services/tauri/types';
 
 const baseline: GitStatus = {
@@ -16,6 +16,16 @@ describe('workspace state', () => {
   it('loads a complete layout from a partial older saved layout', () => {
     expect(projectLayout({ sidebar: false }).sidebar).toBe(false);
     expect(projectLayout({ sidebar: false }).terminal).toBe(true);
+  });
+
+  it('folds the open left panel with Command+B and opens it again', () => {
+    const shortcut = { key: 'b', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false };
+    expect(isSidebarToggle(shortcut)).toBe(true);
+    expect(isSidebarToggle({ ...shortcut, key: 'B', metaKey: false, ctrlKey: true })).toBe(true);
+    expect(isSidebarToggle({ ...shortcut, shiftKey: true })).toBe(false);
+    expect(isSidebarToggle({ ...shortcut, repeat: true })).toBe(false);
+    expect(nextSidebar(true)).toEqual({ sidebar: false });
+    expect(nextSidebar(false)).toEqual({ sidebar: true, expanded: false });
   });
 });
 

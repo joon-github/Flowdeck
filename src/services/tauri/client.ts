@@ -28,7 +28,7 @@ export const api = {
     invoke<void>('git_worktree_open', { repositoryId, path }),
   worktreeRemove: (repositoryId: string, path: string) =>
     invoke<void>('git_worktree_remove', { repositoryId, path }),
-  history: (repositoryId: string) => invoke<Commit[]>('git_history', { repositoryId }),
+  history: (repositoryId: string, graph = false) => invoke<Commit[]>('git_history', { repositoryId, graph }),
   historyFiles: (repositoryId: string, hash: string) => invoke<HistoryFile[]>('git_history_files', { repositoryId, hash }),
   historyDiff: (repositoryId: string, hash: string, file: HistoryFile) =>
     invoke<GitDiff>('git_history_diff', { repositoryId, hash, path: file.path, originalPath: file.originalPath }),

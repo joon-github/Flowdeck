@@ -4,16 +4,21 @@ mod process;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use command::agent_executable;
 pub use command::{AgentDetection, CommandConfiguration, TerminalKind, detect_agents};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use portable_pty::{PtySize, native_pty_system};
+#[cfg(unix)]
+pub(crate) use process::session_members;
 use process::{Process, open_reader};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
@@ -60,6 +65,8 @@ pub enum TerminalEvent {
 struct SessionEntry {
     info: TerminalSession,
     process: Option<Arc<Process>>,
+    #[cfg(unix)]
+    leader: Option<libc::pid_t>,
 }
 
 type Sessions = Mutex<HashMap<String, SessionEntry>>;
@@ -67,6 +74,8 @@ type Sessions = Mutex<HashMap<String, SessionEntry>>;
 #[derive(Default)]
 pub struct TerminalManager {
     sessions: Arc<Sessions>,
+    #[cfg(unix)]
+    retiring_agents: Mutex<Vec<(PathBuf, libc::pid_t)>>,
 }
 
 impl TerminalManager {
@@ -156,6 +165,8 @@ impl TerminalManager {
             info.id.clone(),
             SessionEntry {
                 info: info.clone(),
+                #[cfg(unix)]
+                leader: process.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()),
                 process: Some(process),
             },
         );
@@ -206,7 +217,11 @@ impl TerminalManager {
         {
             return Err("이 프로젝트에서 해당 터미널을 찾을 수 없습니다.".into());
         }
-        let process = sessions.remove(session_id).and_then(|entry| entry.process);
+        let entry = sessions
+            .remove(session_id)
+            .expect("validated terminal session");
+        self.remember_retiring_agent(&entry);
+        let process = entry.process;
         drop(sessions);
         if let Some(process) = process {
             process.terminate();
@@ -224,6 +239,53 @@ impl TerminalManager {
             .filter(|entry| entry.info.repository_id == repository_id)
             .map(|entry| entry.info.clone())
             .collect()
+    }
+
+    pub fn has_agent_in(&self, cwd: &Path) -> bool {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if sessions.values().any(|entry| {
+            if !entry.info.kind.is_agent() || Path::new(&entry.info.cwd) != cwd {
+                return false;
+            }
+            if entry.process.is_some() {
+                return true;
+            }
+            #[cfg(unix)]
+            if entry.leader.is_some_and(agent_session_alive) {
+                return true;
+            }
+            false
+        }) {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            let mut retiring = self
+                .retiring_agents
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            retiring.retain(|(_, leader)| agent_session_alive(*leader));
+            retiring.iter().any(|(root, _)| root == cwd)
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
+    fn remember_retiring_agent(&self, _entry: &SessionEntry) {
+        #[cfg(unix)]
+        if let Some(leader) = _entry.leader.filter(|_| _entry.info.kind.is_agent()) {
+            let mut retiring = self
+                .retiring_agents
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            retiring.retain(|(_, leader)| agent_session_alive(*leader));
+            if agent_session_alive(leader) {
+                retiring.push((PathBuf::from(&_entry.info.cwd), leader));
+            }
+        }
     }
 
     pub fn has_running(&self) -> bool {
@@ -252,6 +314,7 @@ impl TerminalManager {
             if !matches(entry) {
                 return true;
             }
+            self.remember_retiring_agent(entry);
             processes.extend(entry.process.take());
             false
         });
@@ -274,6 +337,11 @@ impl TerminalManager {
             .and_then(|entry| entry.process.clone())
             .ok_or_else(|| "실행 중인 터미널을 찾을 수 없습니다.".into())
     }
+}
+
+#[cfg(unix)]
+fn agent_session_alive(leader: libc::pid_t) -> bool {
+    session_members(leader).is_none_or(|members| !members.is_empty())
 }
 
 impl Drop for TerminalManager {

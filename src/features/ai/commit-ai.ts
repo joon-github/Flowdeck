@@ -23,8 +23,9 @@ export const defaultCommitAi: CommitAiSettings = {
   accepted: false,
 }
 
-export function resolveCommitAi(preferences: Preferences, rootPath: string): CommitAiSettings {
-  return merge(merge(defaultCommitAi, preferences.commitAi), preferences.projectCommitAi?.[rootPath])
+export function resolveCommitAi(preferences: Preferences, rootPath?: string): CommitAiSettings {
+  const global = merge(defaultCommitAi, preferences.commitAi)
+  return rootPath === undefined ? global : merge(global, preferences.projectCommitAi?.[rootPath])
 }
 
 function merge(base: CommitAiSettings, patch?: Partial<CommitAiSettings>): CommitAiSettings {

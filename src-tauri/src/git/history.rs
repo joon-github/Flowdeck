@@ -13,6 +13,7 @@ pub struct Commit {
     pub date: String,
     pub message: String,
     pub refs: Vec<String>,
+    pub parents: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -24,26 +25,36 @@ pub struct HistoryFile {
     pub status: char,
 }
 
-pub async fn history(root: &Path, path_env: &OsStr, limit: usize) -> Result<Vec<Commit>, String> {
-    if super::status(root, path_env, "", 0).await?.is_unborn {
+pub async fn history(
+    root: &Path,
+    path_env: &OsStr,
+    limit: usize,
+    graph: bool,
+) -> Result<Vec<Commit>, String> {
+    let unborn = super::status(root, path_env, "", 0).await?.is_unborn;
+    if unborn && !graph {
         return Ok(Vec::new());
     }
     let count = limit.clamp(1, 200).to_string();
-    let bytes = git(
-        root,
-        path_env,
-        [
-            "log",
-            "-n",
-            &count,
-            "-z",
-            "--decorate=short",
-            "--format=%H%x00%an%x00%aI%x00%s%x00%D",
-            "HEAD",
-            "--",
-        ],
-    )
-    .await?;
+    let mut arguments = vec![
+        "log",
+        "-n",
+        &count,
+        "-z",
+        "--decorate=short",
+        "--no-show-signature",
+        "--no-notes",
+        "--no-color",
+        "--format=%H%x00%an%x00%aI%x00%s%x00%D%x00%P",
+    ];
+    if graph {
+        arguments.extend(["--topo-order", "--branches", "--remotes", "--tags"]);
+    }
+    if !unborn {
+        arguments.push("HEAD");
+    }
+    arguments.push("--");
+    let bytes = git(root, path_env, arguments).await?;
     let text = String::from_utf8_lossy(&bytes);
     let mut fields = text.split('\0');
     let mut commits = Vec::new();
@@ -52,11 +63,13 @@ pub async fn history(root: &Path, path_env: &OsStr, limit: usize) -> Result<Vec<
         let date = fields.next().ok_or("Missing commit date")?;
         let message = fields.next().ok_or("Missing commit message")?;
         let refs = fields.next().ok_or("Missing commit refs")?;
+        let parents = fields.next().ok_or("Missing commit parents")?;
         commits.push(Commit {
             hash: hash.into(),
             author: author.into(),
             date: date.into(),
             message: message.into(),
+            parents: parents.split_ascii_whitespace().map(str::to_owned).collect(),
             refs: refs
                 .split(", ")
                 .filter(|value| !value.is_empty())

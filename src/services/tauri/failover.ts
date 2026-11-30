@@ -1,0 +1,116 @@
+import { invoke } from '@tauri-apps/api/core'
+
+export const providers = ['claude', 'codex', 'cursor'] as const
+export type Provider = typeof providers[number]
+export type UsageState = 'available' | 'exhausted' | 'suspected_limit' | 'temporarily_limited' | 'unknown' | 'authentication_required' | 'unavailable'
+export type TaskStatus = 'idle' | 'running' | 'awaiting_user' | 'limit_detected' | 'stopping_agent' | 'preparing_context' | 'switching_agent' | 'paused' | 'waiting_for_quota' | 'completed' | 'cancelled' | 'failed'
+
+export interface Transfer {
+  source: Provider
+  target: Provider
+  allowed: boolean
+}
+
+export interface FailoverSettings {
+  enabled: boolean
+  priority: Provider[]
+  enabledProviders: Provider[]
+  mode: 'automatic' | 'confirm' | 'notify'
+  allowUnknown: boolean
+  transfers: Transfer[]
+  projects: Record<string, boolean>
+  retentionDays: number
+}
+
+export interface AgentUsage {
+  provider: Provider
+  accountScopeId: string | null
+  authenticated: boolean | null
+  modelId: string | null
+  limitScope: 'account' | 'model' | 'session' | 'unknown'
+  state: UsageState
+  confidence: 'verified' | 'inferred' | 'unknown'
+  source: 'official_api' | 'structured_event' | 'terminal_output' | 'manual'
+  usedPercent: number | null
+  remainingPercent: number | null
+  resetAt: number | null
+  reason: string | null
+  updatedAt: number
+}
+
+export interface Attempt {
+  id: string
+  provider: Provider
+  sessionId: string | null
+  startedAt: number
+  endedAt: number | null
+  outcome: TaskStatus | null
+  handoffId: string | null
+  usage: AgentUsage | null
+}
+
+export interface ManagedTask {
+  id: string
+  repositoryId: string
+  worktreePath: string
+  title: string
+  status: TaskStatus
+  activeAgent: Provider | null
+  attempts: Attempt[]
+  hasPrompt?: boolean
+  failoverCount: number
+  autoFailoverEnabled: boolean
+  message: string | null
+  createdAt: number
+  updatedAt: number
+  revision: number
+  contextRequiresReview: boolean
+}
+
+export interface TaskOutput {
+  taskId: string
+  repositoryId: string
+  attemptId: string
+  text: string
+  user?: boolean
+}
+
+export interface ApprovalRequest {
+  id: string
+  taskId: string
+  repositoryId: string
+  provider: Provider
+  action: string
+  detail: string
+  canAllow: boolean
+}
+
+export interface ApprovalList {
+  revision: number
+  requests: ApprovalRequest[]
+}
+
+export interface Launch {
+  provider?: Provider
+  confirmWorktree?: boolean
+  confirmContext?: boolean
+}
+
+export const failoverApi = {
+  settings: () => invoke<FailoverSettings>('failover_get_settings'),
+  saveSettings: (settings: FailoverSettings, confirmed: boolean) => invoke<void>('failover_update_settings', { settings, confirmed }),
+  status: () => invoke<AgentUsage[]>('failover_get_agent_status'),
+  refresh: (repositoryId: string) => invoke<AgentUsage[]>('failover_refresh_agent_status', { repositoryId }),
+  list: (repositoryId: string) => invoke<ManagedTask[]>('failover_list_tasks', { repositoryId }),
+  approvals: (repositoryId: string) => invoke<ApprovalList>('failover_list_approvals', { repositoryId }),
+  answerApproval: (repositoryId: string, taskId: string, approvalId: string, allow: boolean) =>
+    invoke<void>('failover_answer_approval', { repositoryId, taskId, approvalId, allow }),
+  create: (repositoryId: string, prompt: string | null = null) => invoke<ManagedTask>('failover_create_task', { repositoryId, prompt }),
+  resume: (repositoryId: string, taskId: string, launch: Launch, followup: string) => invoke<ManagedTask>('failover_resume', { repositoryId, taskId, launch, followup }),
+  setAutomation: (repositoryId: string, taskId: string, enabled: boolean) => invoke<void>('failover_set_task_automation', { repositoryId, taskId, enabled }),
+  pause: (repositoryId: string, taskId: string) => invoke<void>('failover_pause', { repositoryId, taskId }),
+  cancel: (repositoryId: string, taskId: string) => invoke<void>('failover_cancel', { repositoryId, taskId }),
+  switchAgent: (repositoryId: string, taskId: string, provider: Provider) => invoke<void>('failover_switch_agent', { repositoryId, taskId, provider }),
+  readContext: (repositoryId: string, taskId: string, handoffId: string) => invoke<string>('failover_read_context', { repositoryId, taskId, handoffId }),
+  deleteTask: (repositoryId: string, taskId: string) => invoke<void>('failover_delete_task', { repositoryId, taskId, confirmed: true }),
+}

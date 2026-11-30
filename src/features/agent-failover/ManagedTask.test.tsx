@@ -1,0 +1,273 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it, vi } from 'vitest'
+import { TerminalPanel } from '../terminal/TerminalPanel'
+import { FailoverSettings } from './FailoverSettings'
+import { clearManagedWorkspace } from './useManagedTasks'
+import { providers } from '../../services/tauri/failover'
+import type { FailoverSettings as Settings, ManagedTask } from '../../services/tauri/failover'
+
+const ipc = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  ask: vi.fn(),
+  startTerminal: vi.fn(),
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+}))
+
+vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@tauri-apps/api/core')>(),
+  invoke: ipc.invoke,
+}))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (topic: string, receive: (event: { payload: unknown }) => void) => {
+    ipc.listeners.set(topic, receive)
+    return () => ipc.listeners.delete(topic)
+  },
+}))
+vi.mock('../terminal/terminal-runtime', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../terminal/terminal-runtime')>(),
+  startTerminal: ipc.startTerminal,
+}))
+vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: ipc.ask }))
+
+const repositoryId = 'managed-fixture'
+const settings: Settings = {
+  enabled: true,
+  priority: [...providers],
+  enabledProviders: [...providers],
+  transfers: providers.flatMap((source) => providers.filter((target) => target !== source)
+    .map((target) => ({ source, target, allowed: true }))),
+  mode: 'confirm',
+  allowUnknown: true,
+  projects: {},
+  retentionDays: 30,
+}
+
+const task: ManagedTask = {
+  id: 'fixture-task',
+  repositoryId,
+  title: '수정 요청',
+  worktreePath: '/temporary/worktree',
+  status: 'running',
+  activeAgent: 'claude',
+  attempts: [],
+  failoverCount: 0,
+  autoFailoverEnabled: true,
+  message: null,
+  createdAt: 1,
+  updatedAt: 1,
+  revision: 1,
+  contextRequiresReview: false,
+}
+
+const idleTask: ManagedTask = { ...task, status: 'idle', activeAgent: null, hasPrompt: false }
+
+afterEach(() => {
+  cleanup()
+  clearManagedWorkspace(repositoryId)
+  ipc.invoke.mockReset()
+  ipc.ask.mockReset()
+  ipc.startTerminal.mockReset()
+})
+
+it('opens one managed terminal tab and keeps its identity across provider changes', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_create_task') return idleTask
+    if (command === 'failover_resume') return { ...task, revision: 2 }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_get_settings'))
+  await user.click(screen.getByRole('button', { name: '터미널 및 에이전트 실행 메뉴' }))
+  await user.click(await screen.findByRole('menuitem', { name: /Auto Agent.*Claude Code/ }))
+  const tab = await screen.findByRole('tab', { name: 'Auto Agent' })
+  const panel = within(await screen.findByRole('tabpanel'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_create_task', { repositoryId, prompt: null })
+  await user.type(panel.getByRole('textbox', { name: '프롬프트' }), '수정 요청{Enter}')
+
+  const first = await screen.findByRole('tab', { name: 'Auto · Claude Code' })
+  expect(first.id).toBe(tab.id)
+  act(() => {
+    const onUpdate = ipc.listeners.get('task:updated')
+    onUpdate?.({ payload: { ...task, activeAgent: 'codex', revision: 3, failoverCount: 1 } })
+    onUpdate?.({ payload: task })
+  })
+  const second = await screen.findByRole('tab', { name: 'Auto · Codex' })
+  expect(second.id).toBe(first.id)
+  expect(screen.getAllByRole('tab')).toHaveLength(1)
+})
+
+it('asks for consent before enabling automatic transfer and saves keyboard priority changes', async () => {
+  ipc.invoke.mockImplementation(async (command) => command === 'failover_get_settings' ? { ...settings, enabled: false } : undefined)
+  const user = userEvent.setup()
+  render(<FailoverSettings />)
+  await user.click(await screen.findByRole('checkbox', { name: 'Auto Agent 사용' }))
+  await user.selectOptions(screen.getByRole('combobox', { name: '전환 방식' }), 'automatic')
+  await user.click(screen.getByRole('button', { name: 'Codex 위로' }))
+  ipc.ask.mockResolvedValueOnce(false)
+  await user.click(screen.getByRole('button', { name: 'Auto Agent 설정 저장' }))
+  expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_update_settings')).toBe(false)
+
+  ipc.ask.mockResolvedValueOnce(true)
+  await user.click(screen.getByRole('button', { name: 'Auto Agent 설정 저장' }))
+  await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_update_settings', {
+    confirmed: true,
+    settings: expect.objectContaining({ enabled: true, mode: 'automatic', priority: ['codex', 'claude', 'cursor'] }),
+  }))
+})
+
+it('opens the launcher on first use and only starts after consent and a task request', async () => {
+  const disabled = { ...settings, enabled: false, transfers: settings.transfers.map((rule) => ({ ...rule, allowed: false })) }
+  ipc.ask.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return disabled
+    if (command === 'failover_create_task') return idleTask
+    if (command === 'failover_resume') return { ...task, revision: 2 }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  await user.click(screen.getByRole('button', { name: '터미널 및 에이전트 실행 메뉴' }))
+  await user.click(await screen.findByRole('menuitem', { name: /^Auto Agent/ }))
+  const launcher = within(await screen.findByRole('dialog', { name: 'Auto Agent 시작' }))
+  const enable = await launcher.findByRole('button', { name: 'Auto Agent 사용 설정' })
+  await user.click(enable)
+  await waitFor(() => expect(enable).toHaveProperty('disabled', false))
+  expect(launcher.queryByRole('textbox', { name: '작업 요청' })).toBeNull()
+  expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_update_settings')).toBe(false)
+
+  await user.click(enable)
+  const panel = within(await screen.findByRole('tabpanel'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_update_settings', {
+    confirmed: true, settings: { ...disabled, enabled: true },
+  })
+  expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_resume')).toBe(false)
+  await user.type(panel.getByRole('textbox', { name: '프롬프트' }), '작업을 시작해')
+  await user.click(panel.getByRole('button', { name: '보내기' }))
+  expect(await screen.findByRole('tab', { name: 'Auto · Claude Code' })).toBeTruthy()
+})
+
+it('explains a project opt-out and only changes that project when enabled in the launcher', async () => {
+  const disabled = { ...settings, projects: { [repositoryId]: false, other: false } }
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return disabled
+    if (command === 'failover_create_task') return idleTask
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  await user.click(screen.getByRole('button', { name: '터미널 및 에이전트 실행 메뉴' }))
+  await user.click(await screen.findByRole('menuitem', { name: /^Auto Agent/ }))
+  const launcher = within(await screen.findByRole('dialog', { name: 'Auto Agent 시작' }))
+  await user.click(await launcher.findByRole('button', { name: '이 프로젝트에서 허용' }))
+  await screen.findByRole('textbox', { name: '프롬프트' })
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_update_settings', {
+    confirmed: false, settings: { ...disabled, projects: { [repositoryId]: true, other: false } },
+  })
+  expect(ipc.ask).not.toHaveBeenCalled()
+})
+
+it('keeps settings lookup errors in the launcher and lets the user retry', async () => {
+  let unavailable = true
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_create_task') return idleTask
+    if (command !== 'failover_get_settings') return []
+    if (unavailable) throw new Error('설정 저장소에 연결할 수 없습니다.')
+    return settings
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  await user.click(screen.getByRole('button', { name: '터미널 및 에이전트 실행 메뉴' }))
+  await user.click(await screen.findByRole('menuitem', { name: /^Auto Agent/ }))
+  const launcher = within(await screen.findByRole('dialog', { name: 'Auto Agent 시작' }))
+  expect((await launcher.findByRole('alert')).textContent).toContain('설정 저장소에 연결할 수 없습니다.')
+  unavailable = false
+  await user.click(launcher.getByRole('button', { name: '다시 확인' }))
+  await screen.findByRole('textbox', { name: '프롬프트' })
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('sends a reply in the same task tab after the previous turn has completed', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [{ ...task, status: 'completed', activeAgent: null }]
+    if (command === 'failover_resume') return { ...task, revision: 2 }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  const input = panel.getByRole('textbox', { name: '프롬프트' })
+  await user.type(input, '그 다음엔?')
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
+  expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_resume')).toBe(false)
+  await user.keyboard('{Enter}')
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', expect.objectContaining({
+    repositoryId, taskId: task.id, followup: '그 다음엔?',
+  }))
+  expect(screen.getAllByRole('tab')).toHaveLength(1)
+})
+
+it('continues an approval-blocked task in the native CLI with the exact session and worktree', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [{
+      ...task, status: 'awaiting_user', activeAgent: null, message: 'Agent가 승인을 요구했습니다.',
+      attempts: [{
+        id: 'attempt', provider: 'claude', sessionId: 'recorded-session', startedAt: 1, endedAt: 2,
+        outcome: 'awaiting_user', handoffId: null, usage: null,
+      }],
+    }]
+    return []
+  })
+  ipc.startTerminal.mockResolvedValue('interactive-terminal')
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  await user.click(await screen.findByRole('button', { name: '대화형 터미널에서 이어가기' }))
+  expect(ipc.startTerminal).toHaveBeenCalledWith(repositoryId, 'claude', {
+    command: '', args: ['--resume', 'recorded-session'],
+  }, false, task.worktreePath)
+  expect(ipc.ask).not.toHaveBeenCalled()
+})
+
+it('shows the exact pending operation and sends only the decision the user picks', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [task]
+    if (command === 'failover_list_approvals') return { revision: 0, requests: [] }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  await screen.findByRole('tabpanel')
+  const entry = {
+    id: 'approval-one', repositoryId, taskId: task.id, provider: 'codex',
+    action: '명령 실행', detail: 'git push origin io', canAllow: true,
+  }
+  act(() => ipc.listeners.get('task:approvals')?.({ payload: [repositoryId, { revision: 2, requests: [entry] }] }))
+  const approval = within(await screen.findByRole('region', { name: '권한 승인 요청' }))
+  expect(approval.getByText('git push origin io')).toBeTruthy()
+  expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_answer_approval')).toBe(false)
+
+  await user.click(approval.getByRole('button', { name: '한 번 허용' }))
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_answer_approval', {
+    repositoryId, taskId: task.id, approvalId: entry.id, allow: true,
+  })
+  act(() => {
+    const listener = ipc.listeners.get('task:approvals')
+    listener?.({ payload: [repositoryId, { revision: 3, requests: [] }] })
+    listener?.({ payload: [repositoryId, { revision: 2, requests: [entry] }] })
+  })
+  expect(screen.queryByRole('region', { name: '권한 승인 요청' })).toBeNull()
+})

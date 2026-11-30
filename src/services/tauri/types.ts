@@ -138,6 +138,7 @@ export interface Commit {
   date: string;
   message: string;
   refs: string[];
+  parents: string[];
 }
 
 export interface HistoryFile {

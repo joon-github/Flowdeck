@@ -10,7 +10,7 @@ import { Settings } from '../features/settings/Settings';
 import { IconButton } from '../components/ui/IconButton';
 import { api, errorMessage } from '../services/tauri/client';
 import type { ConflictResolution, DiffKind, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
-import { projectState, useWorkspace } from '../stores/workspace';
+import { isSidebarToggle, nextSidebar, projectState, useWorkspace } from '../stores/workspace';
 
 const TerminalPanel = lazy(() => import('../features/terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })));
 
@@ -124,6 +124,17 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
   const diff = !layout.expanded && layout.diff;
   const sidebar = !layout.expanded && layout.sidebar;
   const center = diff || terminal;
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (!isSidebarToggle(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      editLayout(id, nextSidebar(sidebar));
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [editLayout, id, sidebar]);
 
   const hideDiff = () => editLayout(id, { diff: false });
   const diffContent = activity === 'history'

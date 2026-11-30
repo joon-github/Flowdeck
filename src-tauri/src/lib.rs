@@ -2,6 +2,7 @@ mod ai;
 mod commands;
 mod context;
 mod git;
+mod orchestration;
 mod repository;
 mod session;
 mod settings;
@@ -10,8 +11,9 @@ mod terminal;
 mod watcher;
 
 use commands::{
-    ai as ai_commands, context as context_commands, git as git_commands,
-    repository as repository_commands, session as session_commands, terminal as terminal_commands,
+    ai as ai_commands, context as context_commands, failover as failover_commands,
+    git as git_commands, repository as repository_commands, session as session_commands,
+    terminal as terminal_commands,
 };
 use state::Workspace;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +67,17 @@ pub fn run() {
                 approved: AtomicBool::new(false),
             });
             app.manage(Workspace::new());
+            match app
+                .path()
+                .app_data_dir()
+                .map_err(|error| error.to_string())
+                .and_then(|path| orchestration::Manager::open(path.join("auto-agent")))
+            {
+                Ok(manager) => {
+                    app.manage(manager);
+                }
+                Err(error) => tracing::error!(%error, "auto agent journal"),
+            }
             if let Err(error) = repository_commands::restore(app.handle()) {
                 tracing::error!(%error, "workspace restore");
             }
@@ -97,6 +110,21 @@ pub fn run() {
             git_commands::git_history_diff,
             settings::settings_load,
             settings::settings_save,
+            failover_commands::failover_get_settings,
+            failover_commands::failover_update_settings,
+            failover_commands::failover_get_agent_status,
+            failover_commands::failover_refresh_agent_status,
+            failover_commands::failover_list_tasks,
+            failover_commands::failover_list_approvals,
+            failover_commands::failover_answer_approval,
+            failover_commands::failover_create_task,
+            failover_commands::failover_resume,
+            failover_commands::failover_pause,
+            failover_commands::failover_set_task_automation,
+            failover_commands::failover_cancel,
+            failover_commands::failover_switch_agent,
+            failover_commands::failover_read_context,
+            failover_commands::failover_delete_task,
             terminal_commands::terminal_create,
             terminal_commands::terminal_write,
             terminal_commands::terminal_resize,
@@ -111,7 +139,6 @@ pub fn run() {
             context_commands::context_delete_handoff,
             ai_commands::ai_generate_commit_message,
             ai_commands::ai_cancel_commit_message,
-            ai_commands::ai_clear_cooldown,
             session_commands::session_fork_capabilities,
             session_commands::session_plan_fork,
             session_commands::session_attach_fork,
@@ -122,16 +149,21 @@ pub fn run() {
         .expect("could not build GitWorkspace");
     app.run(|handle, event| {
         let workspace = handle.state::<Workspace>();
+        let managed = handle.try_state::<orchestration::Manager>();
+        let running = || {
+            workspace.terminals.has_running()
+                || managed.as_ref().is_some_and(|state| state.has_running())
+        };
         match event {
             RunEvent::WindowEvent {
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
-            } if workspace.terminals.has_running() => {
+            } if running() => {
                 api.prevent_close();
                 confirm_terminal_exit(handle);
             }
             RunEvent::ExitRequested { api, .. }
-                if workspace.terminals.has_running()
+                if running()
                     && !handle
                         .state::<ExitConfirmation>()
                         .approved
@@ -141,6 +173,9 @@ pub fn run() {
                 confirm_terminal_exit(handle);
             }
             RunEvent::Exit => {
+                if let Some(manager) = managed {
+                    manager.shutdown();
+                }
                 ai::shutdown();
                 workspace.terminals.close_all();
             }

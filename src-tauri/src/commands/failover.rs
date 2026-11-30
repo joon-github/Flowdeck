@@ -1,0 +1,186 @@
+use crate::{
+    context::AgentProvider,
+    orchestration::{Launch, Manager, Settings, Stop, Task, Usage},
+    state::Workspace,
+};
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+pub fn failover_get_settings(manager: State<'_, Manager>) -> Settings {
+    manager.settings()
+}
+
+#[tauri::command]
+pub fn failover_update_settings(
+    manager: State<'_, Manager>,
+    settings: Settings,
+    confirmed: bool,
+) -> Result<(), String> {
+    manager.update_settings(settings, confirmed)
+}
+
+#[tauri::command]
+pub fn failover_get_agent_status(manager: State<'_, Manager>) -> Vec<Usage> {
+    manager.status()
+}
+
+#[tauri::command]
+pub async fn failover_refresh_agent_status(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+) -> Result<Vec<Usage>, String> {
+    let repo = state.repository(&repository_id)?.snapshot();
+    manager
+        .refresh(&app, &repo.root_path, state.path_env(), true)
+        .await
+}
+
+#[tauri::command]
+pub fn failover_list_tasks(
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+) -> Result<Vec<Task>, String> {
+    state.repository(&repository_id)?;
+    Ok(manager.tasks(&repository_id))
+}
+
+#[tauri::command]
+pub async fn failover_create_task(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    prompt: Option<String>,
+) -> Result<Task, String> {
+    let _registration = state.registration.lock().await;
+    let repo = state.repository(&repository_id)?.snapshot();
+    if prompt.is_some() && state.terminals.has_agent_in(&repo.root_path) {
+        return Err("같은 Worktree에서 실행 중인 Agent 터미널을 먼저 닫으세요.".into());
+    }
+    if prompt.is_some() && manager.reserves(&repo.root_path) {
+        return Err("이 Worktree에서 실행 중인 Auto Agent 작업을 먼저 일시 중지하세요.".into());
+    }
+    let task = manager.create(&app, repo.id, repo.root_path, prompt.as_deref())?;
+    if prompt.is_some() {
+        manager.start(&app, &task.repository_id, &task.id, Launch::default(), None)
+    } else {
+        Ok(task)
+    }
+}
+
+#[tauri::command]
+pub async fn failover_resume(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    launch: Launch,
+    followup: Option<String>,
+) -> Result<Task, String> {
+    let _registration = state.registration.lock().await;
+    let repo = state.repository(&repository_id)?.snapshot();
+    if state.terminals.has_agent_in(&repo.root_path) {
+        return Err("같은 Worktree에서 실행 중인 Agent 터미널을 먼저 닫으세요.".into());
+    }
+    manager.start(
+        &app,
+        &repository_id,
+        &task_id,
+        Launch {
+            manual: true,
+            ..launch
+        },
+        followup,
+    )
+}
+
+#[tauri::command]
+pub fn failover_pause(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+) -> Result<(), String> {
+    manager.stop(&app, &repository_id, &task_id, Stop::Pause)
+}
+
+#[tauri::command]
+pub fn failover_cancel(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+) -> Result<(), String> {
+    manager.stop(&app, &repository_id, &task_id, Stop::Cancel)
+}
+
+#[tauri::command]
+pub fn failover_switch_agent(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    provider: AgentProvider,
+) -> Result<(), String> {
+    manager.stop(&app, &repository_id, &task_id, Stop::Switch(provider))
+}
+
+#[tauri::command]
+pub fn failover_read_context(
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    handoff_id: String,
+) -> Result<String, String> {
+    manager.context(&repository_id, &task_id, &handoff_id)
+}
+
+#[tauri::command]
+pub fn failover_delete_task(
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    confirmed: bool,
+) -> Result<(), String> {
+    if !confirmed {
+        return Err("작업 기록 삭제를 확인하세요.".into());
+    }
+    manager.delete(&repository_id, &task_id)
+}
+
+#[tauri::command]
+pub fn failover_set_task_automation(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    manager.set_task_automation(&app, &repository_id, &task_id, enabled)
+}
+
+#[tauri::command]
+pub fn failover_list_approvals(
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+) -> Result<crate::orchestration::ApprovalList, String> {
+    state.repository(&repository_id)?;
+    Ok(manager.pending_approvals(&repository_id))
+}
+
+#[tauri::command]
+pub fn failover_answer_approval(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    approval_id: String,
+    allow: bool,
+) -> Result<(), String> {
+    manager.answer_approval(&app, &repository_id, &task_id, &approval_id, allow)
+}

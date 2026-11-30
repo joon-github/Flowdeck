@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useState } from 'react';
+import { FailoverSettings } from '../agent-failover/FailoverSettings';
 import { CommitAiSettings } from './CommitAiSettings';
 import { Settings2, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/IconButton';
@@ -15,15 +16,14 @@ const agents: { key: Agent; name: string; command: string }[] = [
 
 interface AgentSettingsProps {
   initial: AgentCommands;
-  inherited?: AgentCommands;
+  projectScope: boolean;
   onSave: (agents: AgentCommands) => void;
 }
 
-function AgentSettings({ initial, inherited, onSave }: AgentSettingsProps) {
+function AgentSettings({ initial, projectScope, onSave }: AgentSettingsProps) {
   const [values, setValues] = useState(() => Object.fromEntries(agents.map(({ key }) => [
     key, { enabled: initial[key] !== undefined, command: initial[key]?.command ?? '', args: initial[key]?.args.join('\n') ?? '' },
   ])));
-  const projectScope = inherited !== undefined;
 
   return (
     <form className="tool-settings" onSubmit={(event) => {
@@ -33,35 +33,34 @@ function AgentSettings({ initial, inherited, onSave }: AgentSettingsProps) {
         const entry = values[agent.key];
         const command = entry.command.trim();
         const args = entry.args.split(/\r?\n/).filter((line) => line.length > 0);
-        if (projectScope ? entry.enabled : command || args.length) commands[agent.key] = { command, args };
+        if (entry.enabled && (projectScope || command || args.length)) commands[agent.key] = { command, args };
       }
       onSave(commands);
     }}>
+      <h3>Agent CLI</h3>
       <p className="muted">실행 파일을 비워 두면 기본 명령을 탐색합니다. 인수는 한 줄에 하나씩 입력하세요.</p>
-      {agents.map(({ key, name, command }) => {
-        const active = !projectScope || values[key].enabled;
-        const defaultCommand = inherited?.[key]?.command || command;
-        return (
-          <fieldset key={key}>
-            <legend>{name}</legend>
-            {projectScope && (
-              <label className="agent-override">
-                <input type="checkbox" checked={values[key].enabled}
-                  onChange={(event) => setValues({ ...values, [key]: { ...values[key], enabled: event.target.checked } })} />
-                이 프로젝트에서 재정의
+      {agents.map(({ key, name, command }) => (
+        <fieldset key={key}>
+          <legend>{name}</legend>
+          <label className="agent-override">
+            <input type="checkbox" checked={values[key].enabled}
+              onChange={(event) => setValues({ ...values, [key]: { ...values[key], enabled: event.target.checked } })} />
+            {projectScope ? '이 프로젝트에서 재정의' : '실행 옵션 사용자 지정'}
+          </label>
+          {values[key].enabled && (
+            <>
+              <label>실행 파일
+                <input value={values[key].command} placeholder={command}
+                  onChange={(event) => setValues({ ...values, [key]: { ...values[key], command: event.target.value } })} />
               </label>
-            )}
-            <label>실행 파일
-              <input disabled={!active} value={active ? values[key].command : defaultCommand}
-                placeholder={command} onChange={(event) => setValues({ ...values, [key]: { ...values[key], command: event.target.value } })} />
-            </label>
-            <label>실행 인수
-              <textarea disabled={!active} rows={2} value={active ? values[key].args : inherited?.[key]?.args.join('\n') ?? ''}
-                onChange={(event) => setValues({ ...values, [key]: { ...values[key], args: event.target.value } })} />
-            </label>
-          </fieldset>
-        );
-      })}
+              <label>실행 인수
+                <textarea rows={2} value={values[key].args}
+                  onChange={(event) => setValues({ ...values, [key]: { ...values[key], args: event.target.value } })} />
+              </label>
+            </>
+          )}
+        </fieldset>
+      ))}
       <button type="submit" className="primary-button">CLI 설정 저장</button>
     </form>
   );
@@ -104,7 +103,7 @@ export function Settings({ repository }: { repository?: Repository }) {
               <input type="checkbox" checked={preferences.separateUntracked} onChange={(event) => edit({ separateUntracked: event.target.checked })} />
             </label>
             <fieldset className="agent-scope">
-              <legend>Agent CLI</legend>
+              <legend>설정 범위</legend>
               <label>
                 <input type="radio" name="agent-scope" checked={!projectScope}
                   onChange={() => { setScope('global'); setSaved(false); }} />
@@ -120,12 +119,13 @@ export function Settings({ repository }: { repository?: Repository }) {
             </fieldset>
             <AgentSettings key={projectScope ? projectScope.id : 'global'}
               initial={projectScope ? projectAgentCommands[projectScope.rootPath] ?? {} : agentCommands}
-              inherited={projectScope ? agentCommands : undefined}
+              projectScope={Boolean(projectScope)}
               onSave={(commands) => {
                 if (projectScope) saveProjectAgents(projectScope.rootPath, commands);
                 else edit({ agentCommands: commands });
                 setSaved(true);
               }} />
+            <FailoverSettings key={projectScope ? `${projectScope.id}-failover` : 'global-failover'} repositoryId={projectScope ? projectScope.id : undefined} />
             <CommitAiSettings key={projectScope ? `${projectScope.id}-ai` : 'global-ai'} repository={repository} project={Boolean(projectScope)} />
             <span role="status" className="positive">{saved && 'CLI 설정이 저장되었습니다.'}</span>
           </div>

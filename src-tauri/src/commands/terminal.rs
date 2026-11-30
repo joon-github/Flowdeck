@@ -8,7 +8,7 @@ use crate::{
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, State, ipc::Channel};
+use tauri::{AppHandle, Manager, State, ipc::Channel};
 use tauri_plugin_opener::OpenerExt;
 
 async fn allowed_cwd(root: &Path, path_env: &OsStr, cwd: Option<String>) -> Result<PathBuf, String> {
@@ -25,6 +25,7 @@ async fn allowed_cwd(root: &Path, path_env: &OsStr, cwd: Option<String>) -> Resu
 
 #[tauri::command]
 pub async fn terminal_create(
+    app: AppHandle,
     state: State<'_, Workspace>,
     repository_id: String,
     kind: TerminalKind,
@@ -37,6 +38,15 @@ pub async fn terminal_create(
     let _registration = state.registration.lock().await;
     let repo = state.repository(&repository_id)?.snapshot();
     let cwd = allowed_cwd(&repo.root_path, state.path_env(), cwd).await?;
+    if kind.is_agent() {
+        if let Some(manager) = app.try_state::<crate::orchestration::Manager>() {
+            if manager.reserves(&cwd) {
+                return Err("같은 Worktree에서 실행 중인 Auto Agent 작업을 먼저 일시 중지하세요.".into());
+            }
+        } else if app.path().app_data_dir().is_ok_and(|path| crate::orchestration::journal_in_use(&path.join("auto-agent"))) {
+            return Err("다른 GitWorkspace 창에서 Auto Agent 작업 저장소를 사용 중입니다.".into());
+        }
+    }
     state.terminals.create(
         &repo.id,
         &cwd,

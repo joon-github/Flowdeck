@@ -50,6 +50,10 @@ export function watchTerminalRunning(
   runningObservers.set(repositoryId, { generation, notify: observer })
 }
 
+export function hasRunningTerminal(repositoryId: string) {
+  return workspace(repositoryId).sessions.some((session) => session.status === 'running')
+}
+
 export function getTerminalEmulator(id: string) {
   return emulators.get(id)
 }
@@ -106,6 +110,28 @@ export function setTerminalTitle(repositoryId: string, sessionId: string, title:
     ...current,
     sessions: current.sessions.map((session) => session.id === sessionId ? { ...session, title: next } : session),
   }))
+}
+
+export function reorderTerminalTabs(
+  repositoryId: string,
+  sessionId: string,
+  targetId: string,
+  side: 'before' | 'after',
+) {
+  update(repositoryId, (current) => {
+    const from = current.sessions.findIndex((session) => session.id === sessionId)
+    const target = current.sessions.findIndex((session) => session.id === targetId)
+    if (from < 0 || target < 0) return current
+
+    const boundary = side === 'after' ? target + 1 : target
+    const to = from < boundary ? boundary - 1 : boundary
+    if (from === to) return current
+
+    const sessions = [...current.sessions]
+    const [session] = sessions.splice(from, 1)
+    sessions.splice(to, 0, session)
+    return { ...current, sessions }
+  })
 }
 
 export function selectTerminal(repositoryId: string, sessionId: string) {

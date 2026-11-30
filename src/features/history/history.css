@@ -24,12 +24,12 @@
   display: grid;
   width: 100%;
   gap: 3px;
-  padding: 8px 10px;
+  padding: 0;
   border-bottom: 1px solid var(--line);
   text-align: left;
 }
 .history-list li button:hover, .history-list li button[aria-pressed="true"] { background: var(--selection); }
-.history-list li button > span { font-size: 11px; color: var(--muted); }
+.history-commit-info > span { font-size: 11px; color: var(--muted); }
 .history-refs { display: flex; flex-wrap: wrap; gap: 4px; }
 .history-refs span { padding: 0 4px; background: var(--raised); color: var(--accent); }
 .history-diff header select { max-width: 68%; min-width: 0; color: var(--muted); }
@@ -39,4 +39,34 @@
 .history-diff-body .gw-diff__editor {
   height: 100%;
   padding-bottom: 1px;
+}
+
+.history-list header .history-view-toggle { margin-inline-start: auto; }
+.history-list header .history-view-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selection);
+}
+.history-commit-info {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  padding: 8px 10px;
+}
+.history-graph-row .history-commit-info { padding-inline-start: 4px; }
+.history-graph-cell { position: relative; align-self: stretch; }
+.history-graph-cell svg {
+  position: absolute;
+  inset: 0;
+  height: calc(100% + 1px);
+  fill: none;
+  stroke-width: 1.5;
+  overflow: visible;
+}
+.history-graph-dot {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
 }

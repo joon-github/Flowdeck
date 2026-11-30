@@ -21,6 +21,15 @@ export function projectLayout(saved?: Partial<ProjectLayout>): ProjectLayout {
   return { ...baseLayout, ...saved };
 }
 
+export function isSidebarToggle(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing'>) {
+  if (event.repeat || event.altKey || event.shiftKey || event.isComposing) return false;
+  return (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'b';
+}
+
+export function nextSidebar(open: boolean): Partial<ProjectLayout> {
+  return open ? { sidebar: false } : { sidebar: true, expanded: false };
+}
+
 export function projectState(saved?: ProjectUI): ProjectUI {
   return { commitMessage: '', selection: null, ...saved, layout: projectLayout(saved?.layout) };
 }

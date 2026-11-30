@@ -122,15 +122,6 @@ pub fn shutdown() {
     }
 }
 
-pub fn clear_cooldown(provider: Option<&str>) {
-    if let Ok(mut jobs) = jobs().lock() {
-        match provider.and_then(Provider::parse) {
-            Some(provider) => { jobs.cooldown.remove(provider.name()); }
-            None => jobs.cooldown.clear(),
-        }
-    }
-}
-
 pub async fn generate(root: &Path, path_env: &OsStr, repository_id: &str, request: GenerateRequest) -> Result<GenerateResponse, String> {
     validate(&request)?;
     let _slot = slots().try_acquire().map_err(|_| "다른 커밋 메시지 생성이 끝난 뒤 다시 시도하세요.".to_string())?;

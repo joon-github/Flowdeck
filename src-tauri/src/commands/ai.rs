@@ -16,8 +16,3 @@ pub async fn ai_generate_commit_message(
 pub fn ai_cancel_commit_message(repository_id: String) {
     ai::cancel(&repository_id);
 }
-
-#[tauri::command]
-pub fn ai_clear_cooldown(provider: Option<String>) {
-    ai::clear_cooldown(provider.as_deref());
-}

@@ -290,7 +290,7 @@ async fn untracked_diff_detects_binary_and_size_and_history_includes_initial_com
     assert!(untracked.patch.contains("+first\n\\ No newline"));
     repo.stage("text").await;
     repo.commit("initial").await;
-    let commits = history(&repo.root, &repo.path_env, 20).await.unwrap();
+    let commits = history(&repo.root, &repo.path_env, 20, false).await.unwrap();
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].message, "initial");
     let files = history_files(&repo.root, &repo.path_env, &commits[0].hash)
@@ -303,6 +303,53 @@ async fn untracked_diff_detects_binary_and_size_and_history_includes_initial_com
         .unwrap();
     assert_eq!(shown.after, "first");
     assert_eq!(shown.before, "");
+}
+
+#[tokio::test]
+async fn graph_history_includes_branch_tips_and_merge_parents_in_topological_order() {
+    let repo = Fixture::new().await;
+    assert!(
+        history(&repo.root, &repo.path_env, 20, true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    repo.write("base", "base");
+    repo.stage("base").await;
+    repo.commit("root").await;
+    repo.git(["switch", "-c", "feature"]).await;
+    repo.write("feature", "feature");
+    repo.stage("feature").await;
+    repo.commit("feature").await;
+    repo.git(["switch", "main"]).await;
+    repo.write("main", "main");
+    repo.stage("main").await;
+    repo.commit("main").await;
+    repo.git(["merge", "--no-ff", "-m", "merge feature", "feature"])
+        .await;
+
+    repo.git(["switch", "-c", "side", "feature"]).await;
+    repo.write("side", "side");
+    repo.stage("side").await;
+    repo.commit("side").await;
+    repo.git(["switch", "main"]).await;
+
+    let list = history(&repo.root, &repo.path_env, 20, false).await.unwrap();
+    let graph = history(&repo.root, &repo.path_env, 20, true).await.unwrap();
+    assert_eq!(list.len(), 4);
+    assert_eq!(graph.len(), 5);
+    assert!(graph.iter().any(|commit| commit.message == "side"));
+    let commit = |message| graph.iter().find(|commit| commit.message == message).unwrap();
+    assert_eq!(
+        commit("merge feature").parents,
+        [commit("main").hash.as_str(), commit("feature").hash.as_str()]
+    );
+    for (index, commit) in graph.iter().enumerate() {
+        for parent in &commit.parents {
+            assert!(graph[index + 1..].iter().any(|entry| entry.hash == *parent));
+        }
+    }
 }
 
 #[tokio::test]

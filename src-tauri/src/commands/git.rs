@@ -116,9 +116,10 @@ where
 pub async fn git_history(
     state: State<'_, Workspace>,
     repository_id: String,
+    graph: Option<bool>,
 ) -> Result<Vec<git::Commit>, String> {
     let repo = state.repository(&repository_id)?.snapshot();
-    git::history(&repo.root_path, state.path_env(), 80).await
+    git::history(&repo.root_path, state.path_env(), 80, graph.unwrap_or_default()).await
 }
 
 #[tauri::command]

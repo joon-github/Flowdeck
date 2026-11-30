@@ -120,6 +120,9 @@ pub async fn repository_remove(
     }
     state.terminals.close_repository(&repository_id);
     crate::ai::cancel(&repository_id);
+    if let Some(manager) = app.try_state::<crate::orchestration::Manager>() {
+        manager.cancel_repository(&repository_id);
+    }
     let _ = app.emit("repository:changed", &repository_id);
     Ok(())
 }

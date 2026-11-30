@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { Check, CircleAlert, FolderGit2, FolderOpen, GitBranch, X } from 'lucide-react';
 import { IconButton } from '../components/ui/IconButton';
+import { clearManagedWorkspace } from '../features/agent-failover/useManagedTasks';
 import { Settings } from '../features/settings/Settings';
 import { ProjectTabs } from '../features/workspace/ProjectTabs';
 import { RenameProject } from '../features/workspace/RenameProject';
@@ -39,6 +40,7 @@ export default function App() {
       useWorkspace.getState().remove(repository.id);
       const { removeTerminalWorkspace } = await import('../features/terminal/terminal-runtime');
       removeTerminalWorkspace(repository.id);
+      clearManagedWorkspace(repository.id);
     } catch (error) {
       onError(errorMessage(error));
     }

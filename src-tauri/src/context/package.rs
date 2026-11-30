@@ -43,7 +43,7 @@ pub fn write(
         "schemaVersion": 1,
         "id": id,
         "sourceProvider": provider.label(),
-        "sessionId": session.as_ref().map(|session| &session.session_id),
+        "sessionId": session.as_ref().map(|session| &session.session_id).or(record.session_id.as_ref()),
         "confidence": confidence,
         "workspace": root,
         "previewEdited": preview_edited,
@@ -77,7 +77,9 @@ pub fn write(
             })).map_err(|error| error.to_string())?.as_slice())?;
         }
     }
-    sweep(&store.join("handoffs"), retention_days());
+    if confidence != "managed" {
+        sweep(&store.join("handoffs"), retention_days());
+    }
     Ok(WrittenHandoff { id, context_path })
 }
 

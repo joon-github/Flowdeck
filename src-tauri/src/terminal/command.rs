@@ -16,6 +16,10 @@ pub enum TerminalKind {
 }
 
 impl TerminalKind {
+    pub fn is_agent(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex | Self::Cursor | Self::Opencode)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Shell => "셸",
@@ -67,7 +71,7 @@ fn resolve_executable(command: &str, path_env: &OsStr, cwd: &Path) -> Option<OsS
         .map(std::path::PathBuf::into_os_string)
 }
 
-fn agent_executable(
+pub(crate) fn agent_executable(
     kind: TerminalKind,
     configured: &str,
     path_env: &OsStr,

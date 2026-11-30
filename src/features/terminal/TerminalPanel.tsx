@@ -5,6 +5,11 @@ import { ChevronDown, ChevronUp, Columns2, CornerDownRight, ExternalLink, GitFor
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
+import { failoverApi } from '../../services/tauri/failover'
+import type { FailoverSettings, ManagedTask, Provider } from '../../services/tauri/failover'
+import { ManagedTaskPane, StartManagedTask } from '../agent-failover/ManagedTaskPane'
+import { providerLabel, runningTask, taskLabel } from '../agent-failover/model'
+import { hasRunningManagedTask, setFailoverSettings, useManagedTasks, watchManagedRunning } from '../agent-failover/useManagedTasks'
 import { AgentHandoffButton } from '../context-handoff/AgentHandoff'
 import { handoffApi } from '../context-handoff/handoff-api'
 import { SessionForkDialog } from '../session-fork/SessionForkDialog'
@@ -15,9 +20,10 @@ import { TerminalPane } from './TerminalPane'
 import { terminalApi } from './terminal-api'
 import type { AgentCommands, AgentDetection, AgentKind, CommandConfiguration, TerminalKind, TerminalSession } from './terminal-api'
 import {
-  closeTerminal, getTerminalEmulator, selectTerminal, setTerminalTitle, startTerminal,
+  closeTerminal, getTerminalEmulator, hasRunningTerminal, selectTerminal, setTerminalTitle, startTerminal,
   toggleTerminalSplit, useTerminalWorkspace, watchTerminalRunning,
 } from './terminal-runtime'
+import { useTerminalTabDrag } from './useTerminalTabDrag'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
@@ -56,6 +62,13 @@ function sessionHint(session: TerminalSession) {
 
 export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpanded, onRunningChange, agentCommands, onNotice, onError }: Props) {
   const { sessions, primaryId, secondaryId, focusedId } = useTerminalWorkspace(repositoryId)
+  const managed = useManagedTasks(repositoryId)
+  const [managedSetup, setManagedSetup] = useState<{ settings?: FailoverSettings; error?: string } | null>(null)
+  const visibleTasks = managed.tasks.filter((task) => !managed.hidden.includes(task.id))
+  const activeTask = visibleTasks.find((task) => task.id === managed.selected) ??
+    (primaryId ? undefined : visibleTasks.find(runningTask) ?? visibleTasks.at(-1))
+  const managedEnabled = managed.settings?.enabled && managed.settings.projects[repositoryId] !== false
+  const { preview: tabDrag, handlers: tabDragHandlers } = useTerminalTabDrag(repositoryId, sessions.length)
   const [launching, setLaunching] = useState(false)
   const [closing, setClosing] = useState<string | null>(null)
   const [detection, setDetection] = useState<AgentDetection[]>([])
@@ -76,12 +89,14 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
   const [notice, setNotice] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
   const tabs = useRef<HTMLDivElement>(null)
+  const interactiveTerminals = useRef(new Map<string, string>())
   const main = sessions.find((session) => session.id === primaryId)
   const secondary = sessions.find((session) => session.id === secondaryId)
   const layoutKey = `gitworkspace-terminal-split:${repositoryId}`
 
   useEffect(() => {
-    watchTerminalRunning(repositoryId, onRunningChange)
+    watchTerminalRunning(repositoryId, (id, running) => onRunningChange(id, running || hasRunningManagedTask(id)))
+    watchManagedRunning(repositoryId, (id, running) => onRunningChange(id, running || hasRunningTerminal(id)))
   }, [onRunningChange, repositoryId])
   useEffect(() => {
     let cancelled = false
@@ -113,6 +128,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
   }, [find, focusedId, query])
 
   const run = async (kind: TerminalKind, configuration: CommandConfiguration | null = null) => {
+    managed.select(repositoryId)
     setLaunching(true)
     try {
       await startTerminal(repositoryId, kind, configuration)
@@ -120,6 +136,40 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
       onError(String(error))
     } finally {
       setLaunching(false)
+    }
+  }
+
+  const openManaged = async (configured?: FailoverSettings) => {
+    setLaunching(true)
+    try {
+      const settings = configured ?? await failoverApi.settings()
+      setFailoverSettings(settings)
+      if (!settings.enabled || settings.projects[repositoryId] === false) {
+        setManagedSetup({ settings })
+        return
+      }
+      const task = await failoverApi.create(repositoryId)
+      managed.remember(task)
+      managed.select(repositoryId, task.id)
+      setManagedSetup(null)
+    } catch (error) {
+      setManagedSetup({ error: String(error) })
+    } finally {
+      setLaunching(false)
+    }
+  }
+
+  const resumeInteractive = async (task: ManagedTask, provider: Provider, args: string[]) => {
+    const existing = interactiveTerminals.current.get(task.id)
+    if (existing && sessions.some((session) => session.id === existing && session.status === 'running')) {
+      managed.select(repositoryId)
+      selectTerminal(repositoryId, existing)
+      return
+    }
+    const id = await startTerminal(repositoryId, provider, { command: '', args }, false, task.worktreePath)
+    if (id) {
+      interactiveTerminals.current.set(task.id, id)
+      managed.select(repositoryId)
     }
   }
 
@@ -252,7 +302,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
       className="gw-terminal"
       aria-label="터미널"
       onKeyDownCapture={(event) => {
-        if (!(event.metaKey || (event.ctrlKey && event.shiftKey)) || event.key.toLowerCase() !== 'f' || !focusedId) return
+        if (activeTask || !(event.metaKey || (event.ctrlKey && event.shiftKey)) || event.key.toLowerCase() !== 'f' || !focusedId) return
         event.preventDefault()
         event.stopPropagation()
         openFind()
@@ -260,11 +310,22 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
     >
       <div className="gw-terminal-bar">
         <span className="gw-terminal-label">터미널</span>
-        <div className="gw-terminal-tabs" ref={tabs} role="tablist" aria-label="터미널 세션" onKeyDown={navigateTabs}>
+        <div
+          className="gw-terminal-tabs"
+          ref={tabs}
+          role="tablist"
+          aria-label="터미널 세션"
+          data-reorderable={sessions.length > 1 || undefined}
+          onKeyDown={navigateTabs}
+          {...tabDragHandlers}
+        >
           {sessions.map((session) => (
             <div
               className="gw-terminal-tab"
-              data-selected={focusedId === session.id}
+              data-selected={!activeTask && focusedId === session.id}
+              data-terminal-tab-id={session.id}
+              data-dragging={tabDrag?.id === session.id || undefined}
+              data-drop-side={tabDrag?.target?.id === session.id ? tabDrag?.target?.side : undefined}
               key={session.id}
               onContextMenu={(event) => {
                 if (session.type !== 'codex' && session.type !== 'claude' && session.type !== 'cursor') return
@@ -276,11 +337,12 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
                 id={`gw-terminal-tab-${session.id}`}
                 type="button"
                 role="tab"
-                tabIndex={focusedId === session.id ? 0 : -1}
-                aria-selected={focusedId === session.id}
+                tabIndex={!activeTask && focusedId === session.id ? 0 : -1}
+                aria-selected={!activeTask && focusedId === session.id}
                 aria-controls={`gw-terminal-panel-${session.id}`}
                 title={sessionHint(session)}
                 onClick={() => {
+                  managed.select(repositoryId)
                   selectTerminal(repositoryId, session.id)
                   if (focusedId === session.id && session.status === 'running') {
                     getTerminalEmulator(session.id)?.terminal.focus()
@@ -322,6 +384,41 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
               </button>
             </div>
           ))}
+          {visibleTasks.map((task) => {
+            const provider = task.activeAgent ?? task.attempts.at(-1)?.provider
+            const selected = activeTask?.id === task.id
+            const awaitingApproval = managed.approvals.some((request) => request.taskId === task.id)
+            return (
+              <div className="gw-terminal-tab" key={task.id} data-selected={selected}>
+                <button type="button" role="tab" id={`gw-terminal-tab-${task.id}`}
+                  aria-controls={`gw-terminal-panel-${task.id}`} aria-selected={selected}
+                  tabIndex={selected || (!focusedId && !activeTask) ? 0 : -1}
+                  title={`${task.title} · ${awaitingApproval ? '권한 승인 대기' : taskLabel[task.status]}`} onClick={() => managed.select(repositoryId, task.id)}>
+                  <span className="gw-terminal-state" data-status={runningTask(task) ? 'running' : task.status === 'failed' ? 'error' : undefined} aria-hidden="true" />
+                  Auto{provider ? ` · ${providerLabel[provider]}` : ' Agent'}
+                  {awaitingApproval && <span className="gw-terminal-menu-note">승인 대기</span>}
+                </button>
+                <button className="gw-terminal-icon gw-terminal-close" type="button" aria-label="Auto Agent 탭 닫기"
+                  onClick={() => void (async () => {
+                    try {
+                      if (runningTask(task)) {
+                        if (!await ask('실행 중인 Agent를 일시 중지하고 탭을 닫을까요?', { title: 'Auto Agent 탭 닫기', kind: 'warning' })) return
+                        await failoverApi.pause(repositoryId, task.id)
+                      }
+                      if (task.status === 'idle' && task.hasPrompt === false) {
+                        await failoverApi.deleteTask(repositoryId, task.id)
+                        managed.remove(task.id)
+                      } else {
+                        managed.hide(task.id)
+                      }
+                      if (selected) managed.select(repositoryId)
+                    } catch (error) {
+                      onError(String(error))
+                    }
+                  })()}><X size={12} /></button>
+              </div>
+            )
+          })}
         </div>
         <div className="gw-terminal-actions">
           <button className="gw-terminal-icon" type="button" aria-label="새 터미널" title="새 터미널" onClick={() => void run('shell')} disabled={launching}>
@@ -338,6 +435,16 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
                 <Dropdown.Item className="gw-terminal-menu-item" onSelect={() => void run('shell')}>
                   <SquareTerminal size={14} /> 새 터미널
                 </Dropdown.Item>
+                <Dropdown.Separator className="gw-terminal-menu-separator" />
+                <Dropdown.Item className="gw-terminal-menu-item" onSelect={() => void openManaged()}>
+                  <span>Auto Agent</span>
+                  {managedEnabled && <span className="gw-terminal-menu-note">{managed.settings?.priority.map((provider) => providerLabel[provider]).join(' → ')}</span>}
+                </Dropdown.Item>
+                {managed.tasks.filter((task) => managed.hidden.includes(task.id)).map((task) => (
+                  <Dropdown.Item className="gw-terminal-menu-item" key={task.id} onSelect={() => managed.select(repositoryId, task.id)}>
+                    <span>{task.title}</span><span className="gw-terminal-menu-note">Auto Agent</span>
+                  </Dropdown.Item>
+                ))}
                 <Dropdown.Separator className="gw-terminal-menu-separator" />
                 {agents.map(([kind, label]) => {
                   const agent = detection.find((candidate) => candidate.kind === kind)
@@ -362,11 +469,11 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
             title={secondary ? '분할 해제' : '터미널 분할'}
             aria-pressed={!!secondary}
             onClick={() => void toggleSplit()}
-            disabled={!main || launching}
+            disabled={Boolean(activeTask) || !main || launching}
           >
             <Columns2 size={14} />
           </button>
-          <button type="button" className="gw-terminal-icon" aria-label="터미널 검색" title="터미널 검색" disabled={!main} aria-pressed={find && !!main} onClick={() => find ? setFind(false) : openFind()}>
+          <button type="button" className="gw-terminal-icon" aria-label="터미널 검색" title="터미널 검색" disabled={Boolean(activeTask) || !main} aria-pressed={!activeTask && find && !!main} onClick={() => find ? setFind(false) : openFind()}>
             <Search size={14} />
           </button>
           <button type="button" className="gw-terminal-icon" aria-label={expanded ? '터미널 복원' : '터미널 확장'} title={expanded ? '터미널 복원' : '터미널 확장'} onClick={onToggleExpanded}>
@@ -393,7 +500,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
         </div>
       )}
 
-      {find && main && (
+      {!activeTask && find && main && (
         <div className="gw-terminal-search">
           <input
             ref={searchInput}
@@ -413,7 +520,11 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
         </div>
       )}
 
-      {main && secondary ? (
+      {activeTask ? (
+        <ManagedTaskPane key={activeTask.id} task={activeTask} usage={managed.usage} settings={managed.settings} remember={managed.remember}
+          onInteractive={(provider, args) => resumeInteractive(activeTask, provider, args)}
+          onDelete={() => { managed.remove(activeTask.id); managed.select(repositoryId) }} onError={onError} />
+      ) : main && secondary ? (
         <Group
           key={repositoryId}
           className="gw-terminal-group"
@@ -433,6 +544,9 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
           <span>이 프로젝트의 셸 또는 에이전트를 실행하세요.</span>
         </div>
       )}
+
+      {managedSetup && <StartManagedTask key={repositoryId} repositoryId={repositoryId} {...managedSetup} opening={launching}
+        onClose={() => setManagedSetup(null)} onReady={openManaged} />}
 
       {forking && sessions.some((session) => session.id === forking) && (
         <SessionForkDialog

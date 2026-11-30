@@ -15,7 +15,7 @@ impl Process {
     pub fn terminate(&self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
-            for member in session_members(pid) {
+            for member in session_members(pid).unwrap_or_default() {
                 // The PTY child is the session leader. Shell jobs may use separate groups.
                 unsafe { libc::kill(member, libc::SIGKILL) };
             }
@@ -28,39 +28,45 @@ impl Process {
 }
 
 #[cfg(unix)]
-fn session_members(leader: libc::pid_t) -> Vec<libc::pid_t> {
-    os_processes()
-        .into_iter()
-        .filter(|pid| *pid > 1 && unsafe { libc::getsid(*pid) == leader })
-        .collect()
+pub(crate) fn session_members(leader: libc::pid_t) -> Option<Vec<libc::pid_t>> {
+    Some(
+        os_processes()?
+            .into_iter()
+            .filter(|pid| *pid > 1 && unsafe { libc::getsid(*pid) == leader })
+            .collect(),
+    )
 }
 
 #[cfg(target_os = "macos")]
-fn os_processes() -> Vec<libc::pid_t> {
+fn os_processes() -> Option<Vec<libc::pid_t>> {
     let capacity = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if capacity <= 0 {
-        return Vec::new();
+        return None;
     }
     let mut result = vec![0; capacity as usize + 512];
     let bytes = (result.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
     let count = unsafe { libc::proc_listallpids(result.as_mut_ptr().cast(), bytes) };
-    result.truncate(count.max(0) as usize);
-    result
+    if count <= 0 || count as usize >= result.len() {
+        return None;
+    }
+    result.truncate(count as usize);
+    Some(result)
 }
 
 #[cfg(target_os = "linux")]
-fn os_processes() -> Vec<libc::pid_t> {
-    std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .collect()
+fn os_processes() -> Option<Vec<libc::pid_t>> {
+    Some(
+        std::fs::read_dir("/proc")
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect(),
+    )
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-fn os_processes() -> Vec<libc::pid_t> {
-    Vec::new()
+fn os_processes() -> Option<Vec<libc::pid_t>> {
+    None
 }
 
 #[cfg(unix)]

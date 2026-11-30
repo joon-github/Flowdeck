@@ -83,6 +83,20 @@
   cursor: pointer;
 }
 
+.gw-terminal-tabs[data-reorderable] .gw-terminal-tab > [role='tab'] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.gw-terminal-tabs .gw-terminal-tab[data-dragging] > [role='tab'] {
+  cursor: grabbing;
+}
+
+.gw-terminal-tab[data-dragging] { opacity: 0.55; }
+.gw-terminal-tab[data-drop-side='before'] { box-shadow: inset 2px 0 var(--gw-terminal-cursor); }
+.gw-terminal-tab[data-drop-side='after'] { box-shadow: inset -2px 0 var(--gw-terminal-cursor); }
+
 .gw-terminal-state {
   width: 6px;
   height: 6px;
@@ -275,3 +289,149 @@
   cursor: pointer;
 }
 .gw-terminal-dialog-actions button[data-primary] { background: var(--accent, #79c6be); color: var(--accent-ink, #122527); border-color: var(--accent, #79c6be); }
+
+.gw-terminal-managed {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 11px 13px;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.gw-terminal-managed-header,
+.gw-terminal-managed-controls,
+.gw-terminal-managed-history li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gw-terminal-managed-header {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.gw-terminal-managed-header p,
+.gw-terminal-managed-message {
+  margin: 4px 0 0;
+  color: var(--gw-terminal-muted);
+}
+
+.gw-terminal-managed strong {
+  overflow-wrap: anywhere;
+}
+
+.gw-terminal-managed-menu {
+  padding: 6px 0;
+}
+
+.gw-terminal-managed-menu ol,
+.gw-terminal-managed-history ol {
+  margin: 5px 0;
+  padding-left: 20px;
+}
+
+.gw-terminal-managed small,
+.gw-terminal-managed time {
+  color: var(--gw-terminal-muted);
+}
+
+.gw-terminal-managed button,
+.gw-terminal-managed select,
+.gw-terminal-managed textarea {
+  color: inherit;
+  background: var(--gw-terminal-chrome);
+  border: 1px solid var(--gw-terminal-border);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+.gw-terminal-managed button:disabled {
+  opacity: .48;
+}
+
+.gw-terminal-managed label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.gw-terminal-managed-resume label {
+  display: flex;
+  margin: 5px 0;
+}
+
+.gw-terminal-managed-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  overflow: auto;
+}
+
+.gw-terminal-managed-prompt {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--gw-terminal-border);
+}
+
+.gw-terminal-managed-prompt textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 12rem;
+  resize: vertical;
+  font: inherit;
+}
+
+.gw-terminal-managed-prompt button {
+  flex: none;
+  color: var(--accent-ink, #122527);
+  background: var(--accent, #79c6be);
+}
+
+.gw-terminal-managed-output {
+  margin: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--gw-terminal-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gw-terminal-approvals {
+  display: grid;
+  gap: 6px;
+  max-height: 65%;
+  min-height: 0;
+  overflow: auto;
+}
+
+.gw-terminal-approval {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--gw-terminal-border);
+  border-radius: 4px;
+  background: var(--gw-terminal-chrome);
+}
+
+.gw-terminal-approval pre {
+  max-height: 8rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gw-terminal-approval .gw-terminal-managed-controls { justify-content: flex-end; }
+
+.gw-terminal-approval button[data-primary] {
+  color: var(--accent-ink, #122527);
+  background: var(--accent, #79c6be);
+}

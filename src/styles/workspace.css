@@ -448,3 +448,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .agent-scope legend { font-weight: 650; }
 .agent-scope label { display: flex; align-items: center; gap: 5px; }
 .tool-settings label.agent-override { display: flex; align-items: center; gap: 6px; }
+
+.commit-ai-settings > .primary-button { margin-top: 8px; }
+.commit-ai-priority { padding-top: 6px; }
+.commit-ai-priority legend { font-weight: 650; }
+.commit-ai-priority ol { list-style: decimal; padding-inline-start: 1.5em; }
+.commit-ai-priority-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.commit-ai-priority-row > div { display: flex; gap: 4px; }
+.commit-ai-instructions { display: grid; gap: 6px; margin-top: 10px; }
+.commit-ai-instructions textarea { width: 100%; resize: vertical; }
