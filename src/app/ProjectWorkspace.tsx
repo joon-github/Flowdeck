@@ -175,8 +175,8 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
                 {diff && terminal && <Separator className="resize-handle horizontal-handle" aria-label="터미널 높이 조정" />}
                 {terminal && <Panel id="terminal" minSize="145px">
                   <Suspense fallback={<div className="panel-loading" role="status">터미널 패널을 여는 중</div>}>
-                    <TerminalPanel repositoryId={id} expanded={layout.expanded} agentCommands={agentCommands}
-                      onToggleExpanded={() => editLayout(id, { expanded: !layout.expanded })} onRunningChange={setRunning} onError={onError} />
+                    <TerminalPanel repositoryId={id} rootPath={repository.rootPath} expanded={layout.expanded} agentCommands={agentCommands}
+                      onToggleExpanded={() => editLayout(id, { expanded: !layout.expanded })} onRunningChange={setRunning} onNotice={onNotice} onError={onError} />
                   </Suspense>
                 </Panel>}
               </Group>

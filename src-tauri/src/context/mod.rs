@@ -106,7 +106,7 @@ pub async fn preview(
     } else {
         None
     };
-    let markdown = render(provider, root, options, &record, git.as_ref(), &warnings, false);
+    let markdown = render(provider, root, options, &record, git.as_ref(), &warnings, DocumentKind::Handoff);
     Ok(HandoffPreview {
         estimated_tokens: markdown.chars().count() / 4,
         token_estimate: true,
@@ -234,6 +234,46 @@ fn select(
     Err("같은 작업 폴더에 세션이 여러 개 있습니다. 전달할 세션을 선택하세요.".into())
 }
 
+fn select_latest(sessions: &[SessionSummary]) -> Result<(Option<SessionSummary>, &'static str, Vec<String>), String> {
+    if sessions.is_empty() {
+        return Ok((None, "unknown", vec!["이 작업 폴더의 세션 기록을 찾지 못했습니다.".into()]));
+    }
+    Ok((Some(sessions[0].clone()), "inferred", Vec::new()))
+}
+
+pub async fn save_current(root: &Path, path_env: &OsStr, provider_name: &str, destination: &Path) -> Result<(), String> {
+    let provider = AgentProvider::parse(provider_name)?;
+    let options = HandoffOptions {
+        provider: provider_name.to_owned(),
+        session_id: None,
+        include_conversation: true,
+        include_git: true,
+        include_commands: true,
+        include_workspace: true,
+        include_tools: false,
+    };
+    let root_buf = root.to_path_buf();
+    let requested = provider_name.to_owned();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let homes = sessions::ContextHomes::from_env();
+        let provider = AgentProvider::parse(&requested)?;
+        let found = sessions::list(&homes, provider, &root_buf)?;
+        let (selected, confidence, mut warnings) = select_latest(&found.sessions)?;
+        warnings.extend(found.warnings);
+        let record = selected.as_ref().map(|session| sessions::read(&homes, provider, &session.path)).transpose()?.unwrap_or_default();
+        Ok::<_, String>(Prepared { sessions: found.sessions, selected, confidence, warnings, record })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let mut warnings = prepared.warnings;
+    let patches = git::handoff_patches(root, path_env).await?;
+    if patches.truncated {
+        warnings.push("Git diff가 크기 제한으로 잘렸습니다.".into());
+    }
+    let markdown = render(provider, root, &options, &prepared.record, Some(&patches), &warnings, DocumentKind::Note);
+    package::save_note(destination, &markdown)
+}
+
 pub async fn fork_package(
     store: &Path,
     root: &Path,
@@ -260,7 +300,7 @@ pub async fn fork_package(
     if patches.truncated {
         warnings.push("Git diff가 크기 제한으로 잘렸습니다.".into());
     }
-    let markdown = redact::redact(&render(provider, root, &options, &prepared.record, Some(&patches), &warnings, true));
+    let markdown = redact::redact(&render(provider, root, &options, &prepared.record, Some(&patches), &warnings, DocumentKind::Fork));
     let written = package::write(store, provider, root, &prepared.selected, prepared.confidence, &options, &prepared.record, Some(&patches), &markdown, false, &warnings)?;
     Ok(HandoffCommit {
         handoff_id: written.id,
@@ -277,6 +317,12 @@ pub fn fork_prompt(source: &str, context: &Path) -> String {
     )
 }
 
+enum DocumentKind {
+    Handoff,
+    Fork,
+    Note,
+}
+
 fn render(
     provider: AgentProvider,
     root: &Path,
@@ -284,12 +330,20 @@ fn render(
     record: &SessionRecord,
     git: Option<&HandoffPatches>,
     warnings: &[String],
-    fork: bool,
+    kind: DocumentKind,
 ) -> String {
     let mut text = String::new();
-    text.push_str(if fork { "# 세션 분기 참고\n\n" } else { "# 작업 인계\n\n" });
-    text.push_str("이 문서는 규칙으로 고른 참고 자료입니다. AI가 요약한 문장이 아닙니다.\n\n");
-    if fork {
+    text.push_str(match kind {
+        DocumentKind::Fork => "# 세션 분기 참고\n\n",
+        DocumentKind::Note => "# 작업 내용\n\n",
+        DocumentKind::Handoff => "# 작업 인계\n\n",
+    });
+    text.push_str(if matches!(kind, DocumentKind::Note) {
+        "현재 대화와 작업 폴더 상태를 저장한 파일입니다.\n\n"
+    } else {
+        "이 문서는 규칙으로 고른 참고 자료입니다. AI가 요약한 문장이 아닙니다.\n\n"
+    });
+    if matches!(kind, DocumentKind::Fork) {
         text.push_str("이전 작업을 자동으로 실행하지 마세요. 새 지시가 없으면 기다리세요.\n\n");
     }
     text.push_str(&format!("- 이전 Agent: {}\n", provider.label()));
@@ -301,10 +355,10 @@ fn render(
         text.push_str(&format!("- 참고: {warning}\n"));
     }
     if options.include_workspace {
-        text.push_str(if fork {
-            "\n## 작업 디렉터리\n\n참고용 작업 폴더입니다. 파일을 다시 복사하거나 미완료 작업을 실행하지 마세요.\n"
-        } else {
-            "\n## 작업 디렉터리\n\n같은 Worktree에서 이어 갑니다. 파일을 다시 복사하지 않습니다.\n"
+        text.push_str(match kind {
+            DocumentKind::Fork => "\n## 작업 디렉터리\n\n참고용 작업 폴더입니다. 파일을 다시 복사하거나 미완료 작업을 실행하지 마세요.\n",
+            DocumentKind::Note => "\n## 작업 디렉터리\n\n",
+            DocumentKind::Handoff => "\n## 작업 디렉터리\n\n같은 Worktree에서 이어 갑니다. 파일을 다시 복사하지 않습니다.\n",
         });
     }
     if options.include_conversation {
@@ -346,7 +400,10 @@ fn render(
         write_files(&mut text, "Unstaged", &git.unstaged_files);
         write_files(&mut text, "Untracked", &git.untracked_files);
         write_files(&mut text, "Conflict", &git.conflict_files);
-        text.push_str("상세 diff는 같은 인계 폴더의 staged.diff, unstaged.diff에 있습니다.\n");
+        text.push_str(match kind {
+            DocumentKind::Note => "상세 diff는 이 파일에 넣지 않았습니다. 작업 폴더의 Git 상태에서 확인하세요.\n",
+            _ => "상세 diff는 같은 인계 폴더의 staged.diff, unstaged.diff에 있습니다.\n",
+        });
         if git.truncated {
             text.push_str("diff는 크기 제한으로 잘렸습니다. 넘친 부분은 앞부분만 남습니다.\n");
         }

@@ -55,6 +55,7 @@ it('retains a project terminal and reports its exit while the project is inactiv
       onToggleExpanded={() => undefined}
       onRunningChange={onRunningChange}
       agentCommands={{}}
+      onNotice={() => undefined}
       onError={() => undefined}
     />
   )
@@ -88,6 +89,7 @@ it('keeps a running terminal open when close is declined', async () => {
       onToggleExpanded={() => undefined}
       onRunningChange={() => undefined}
       agentCommands={{}}
+      onNotice={() => undefined}
       onError={() => undefined}
     />,
   )

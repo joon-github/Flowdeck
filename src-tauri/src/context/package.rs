@@ -81,6 +81,40 @@ pub fn write(
     Ok(WrittenHandoff { id, context_path })
 }
 
+pub fn save_note(path: &Path, markdown: &str) -> Result<(), String> {
+    if markdown.trim().is_empty() {
+        return Err("저장할 내용이 비어 있습니다.".into());
+    }
+    if markdown.contains('\0') || markdown.len() > 120_000 {
+        return Err("저장할 내용이 너무 크거나 형식이 올바르지 않습니다.".into());
+    }
+    if !path.is_absolute() {
+        return Err("저장 위치를 다시 선택하세요.".into());
+    }
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if name.is_empty() || name == "." || name == ".." || !name.to_ascii_lowercase().ends_with(".md") {
+        return Err("Markdown 파일로 저장하세요.".into());
+    }
+    let parent = path.parent().and_then(|parent| parent.canonicalize().ok()).filter(|parent| parent.is_dir()).ok_or_else(|| "저장할 폴더를 찾지 못했습니다.".to_string())?;
+    let target = parent.join(name);
+    if let Ok(metadata) = target.symlink_metadata() {
+        if metadata.file_type().is_symlink() {
+            let existing = target.canonicalize().map_err(|_| "저장 위치가 올바르지 않습니다.".to_string())?;
+            if existing.parent() != Some(parent.as_path()) {
+                return Err("저장 위치가 올바르지 않습니다.".into());
+            }
+        } else if !metadata.is_file() {
+            return Err("같은 이름의 폴더가 이미 있습니다.".into());
+        }
+    }
+    let markdown = super::redact::redact(markdown);
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o644);
+    options.open(&target).and_then(|mut file| file.write_all(markdown.as_bytes())).map_err(|error| error.to_string())
+}
+
 pub fn delete_handoff(store: &Path, id: &str) -> Result<(), String> {
     if !safe_uuid(id) {
         return Err("삭제할 인계 기록의 형식이 올바르지 않습니다.".into());

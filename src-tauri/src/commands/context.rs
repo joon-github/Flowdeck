@@ -59,6 +59,18 @@ pub async fn context_commit_handoff(
 }
 
 #[tauri::command]
+pub async fn context_save_current(
+    state: State<'_, Workspace>,
+    repository_id: String,
+    provider: String,
+    path: String,
+) -> Result<(), String> {
+    let repo = state.repository(&repository_id)?.snapshot();
+    let path_env = state.path_env().to_os_string();
+    context::save_current(&repo.root_path, &path_env, &provider, std::path::Path::new(&path)).await
+}
+
+#[tauri::command]
 pub async fn context_delete_handoff(app: AppHandle, handoff_id: String) -> Result<(), String> {
     let store = handoff_store(&app)?;
     tokio::task::spawn_blocking(move || context::delete_handoff(&store, &handoff_id))

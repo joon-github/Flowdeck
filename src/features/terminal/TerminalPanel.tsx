@@ -1,11 +1,12 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
-import { ask } from '@tauri-apps/plugin-dialog'
+import { ask, save } from '@tauri-apps/plugin-dialog'
 import { ChevronDown, ChevronUp, Columns2, CornerDownRight, ExternalLink, GitFork, Maximize2, Minimize2, Plus, Search, SquareTerminal, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { AgentHandoffButton } from '../context-handoff/AgentHandoff'
+import { handoffApi } from '../context-handoff/handoff-api'
 import { SessionForkDialog } from '../session-fork/SessionForkDialog'
 import { forkApi, forkLabel } from '../session-fork/fork-api'
 import type { ForkRecord } from '../session-fork/fork-api'
@@ -31,10 +32,12 @@ const agents = [
 
 interface Props {
   repositoryId: string
+  rootPath?: string
   expanded: boolean
   onToggleExpanded: () => void
   onRunningChange: (repositoryId: string, running: boolean) => void
   agentCommands: AgentCommands
+  onNotice: (message: string) => void
   onError: (message: string) => void
 }
 
@@ -51,7 +54,7 @@ function sessionHint(session: TerminalSession) {
   return `${session.title} · 실행 중 · ${session.cwd}`
 }
 
-export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunningChange, agentCommands, onError }: Props) {
+export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpanded, onRunningChange, agentCommands, onNotice, onError }: Props) {
   const { sessions, primaryId, secondaryId, focusedId } = useTerminalWorkspace(repositoryId)
   const [launching, setLaunching] = useState(false)
   const [closing, setClosing] = useState<string | null>(null)
@@ -62,7 +65,7 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
   const [custom, setCustom] = useState(false)
   const [customName, setCustomName] = useState('')
   const [customArgs, setCustomArgs] = useState('')
-  const [handoff, setHandoff] = useState<{ id: string, exporting: boolean } | null>(null)
+  const [handoff, setHandoff] = useState<string | null>(null)
   const [forks, setForks] = useState<Record<string, ForkRecord>>({})
   const [forking, setForking] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -153,6 +156,24 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
       .then(setDetection)
       .catch((error) => onError(String(error)))
       .finally(() => setChecking(false))
+  }
+
+  const saveWork = async (sessionId: string) => {
+    const session = sessions.find((item) => item.id === sessionId)
+    if (!session || (session.type !== 'codex' && session.type !== 'claude' && session.type !== 'cursor')) return
+    try {
+      const folder = rootPath?.replace(/\/$/, '')
+      const path = await save({
+        title: '작업 내용 저장',
+        defaultPath: folder ? `${folder}/작업-내용.md` : '작업-내용.md',
+        filters: [{ name: 'Markdown', extensions: ['md'] }],
+      })
+      if (!path) return
+      await handoffApi.saveCurrent(repositoryId, session.type, path)
+      onNotice('작업 내용을 저장했습니다.')
+    } catch (reason) {
+      onError(String(reason))
+    }
   }
 
   const chooseAgent = (kind: AgentKind) => {
@@ -283,12 +304,10 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
                 <AgentHandoffButton
                   repositoryId={repositoryId}
                   session={session}
-                  open={handoff?.id === session.id}
-                  exporting={handoff?.id === session.id && handoff.exporting}
+                  open={handoff === session.id}
                   agentCommands={agentCommands}
-                  onOpenChange={(open) => setHandoff(open ? { id: session.id, exporting: false } : null)}
+                  onOpenChange={(open) => setHandoff(open ? session.id : null)}
                   onLinked={(targetId, link) => setLinks((current) => ({ ...current, [targetId]: link }))}
-                  onExported={(path) => setNotice(path)}
                   onError={onError}
                 />
               )}
@@ -356,7 +375,7 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
         </div>
       </div>
 
-      {notice && <p className="gw-terminal-ended">컨텍스트를 저장했습니다. {notice}</p>}
+      {notice && <p className="gw-terminal-ended" role="status">컨텍스트 파일 {notice}</p>}
       {menu && (
         <div
           className="gw-terminal-menu gw-terminal-context-menu"
@@ -365,8 +384,8 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
           onMouseDown={(event) => event.stopPropagation()}
         >
           <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { setForking(menu.id); setMenu(null) }}><GitFork size={14} /> 세션 분기</button>
-          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { setHandoff({ id: menu.id, exporting: false }); setMenu(null) }}>다른 Agent로 이어서 작업</button>
-          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { setHandoff({ id: menu.id, exporting: true }); setMenu(null) }}>세션 컨텍스트 내보내기</button>
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { setHandoff(menu.id); setMenu(null) }}>다른 Agent로 이어서 작업</button>
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { const id = menu.id; setMenu(null); void saveWork(id) }}>작업 내용 저장</button>
           <div className="gw-terminal-menu-separator" />
           <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { toggleTerminalSplit(repositoryId); setMenu(null) }}>터미널 분할</button>
           <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { const session = sessions.find((item) => item.id === menu.id); setRenameValue(session?.title ?? ''); setRenaming(menu.id); setMenu(null) }}>이름 변경</button>

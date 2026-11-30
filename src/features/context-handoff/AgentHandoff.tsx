@@ -29,11 +29,9 @@ interface Props {
   repositoryId: string
   session: TerminalSession
   open: boolean
-  exporting: boolean
   agentCommands: AgentCommands
   onOpenChange: (open: boolean) => void
   onLinked: (targetId: string, link: HandoffLink) => void
-  onExported: (path: string) => void
   onError: (message: string) => void
 }
 
@@ -78,7 +76,7 @@ export function AgentHandoffButton(props: Props) {
   )
 }
 
-function HandoffForm({ repositoryId, session, exporting, agentCommands, provider, onOpenChange, onLinked, onExported, onError }: Props & { provider: HandoffProvider }) {
+function HandoffForm({ repositoryId, session, agentCommands, provider, onOpenChange, onLinked, onError }: Props & { provider: HandoffProvider }) {
   const [detection, setDetection] = useState<AgentDetection[]>([])
   const [sessions, setSessions] = useState<HandoffSession[]>([])
   const [sessionId, setSessionId] = useState<string | undefined>()
@@ -135,7 +133,7 @@ function HandoffForm({ repositoryId, session, exporting, agentCommands, provider
   const submit = async () => {
     if (!target || pending.current) return
     pending.current = true
-    if (!exporting && session.status === 'running') {
+    if (session.status === 'running') {
       const proceed = await ask(
         '원본 터미널은 계속 실행 중입니다. 원본은 자동으로 중단하지 않고, 같은 작업 폴더에 새 Agent를 추가로 실행합니다.',
         { title: '다른 Agent로 이어서 작업', kind: 'warning', okLabel: '이어서 실행', cancelLabel: '취소' },
@@ -157,11 +155,6 @@ function HandoffForm({ repositoryId, session, exporting, agentCommands, provider
         confirmed: true,
       })
       handoffId = committed.handoffId
-      if (exporting) {
-        onExported(committed.contextPath)
-        onOpenChange(false)
-        return
-      }
       const configuration = agentCommands[target] ?? { command: '', args: [] }
       const targetId = await startTerminal(repositoryId, target, {
         command: configuration.command,
@@ -179,7 +172,7 @@ function HandoffForm({ repositoryId, session, exporting, agentCommands, provider
       })
       onOpenChange(false)
     } catch (reason) {
-      if (handoffId && !exporting) await handoffApi.remove(handoffId).catch(() => undefined)
+      if (handoffId) await handoffApi.remove(handoffId).catch(() => undefined)
       const message = String(reason)
       setError(message)
       onError(message)
@@ -194,10 +187,9 @@ function HandoffForm({ repositoryId, session, exporting, agentCommands, provider
 
   return (
     <>
-      <h2>{exporting ? '세션 컨텍스트 내보내기' : '다른 Agent로 이어서 작업'}</h2>
+      <h2>다른 Agent로 이어서 작업</h2>
       <p>현재 작업 내역과 코드 변경사항을 다른 AI 서비스의 Agent에 전달합니다. 실행 전에 내용을 확인하세요.</p>
-      {!exporting && (
-        <fieldset>
+      <fieldset>
           <legend>새 터미널에서 실행</legend>
           {targets.filter(([kind]) => kind !== provider).map(([kind, name]) => (
             <label key={kind}>
@@ -214,7 +206,6 @@ function HandoffForm({ repositoryId, session, exporting, agentCommands, provider
             </label>
           ))}
         </fieldset>
-      )}
       {sessions.length > 1 && (
         <fieldset>
           <legend>전달할 세션</legend>
@@ -263,10 +254,10 @@ function HandoffForm({ repositoryId, session, exporting, agentCommands, provider
         <button
           type="button"
           data-primary
-          disabled={busy || !draft.trim() || (!exporting && (!target || !installed(target))) || (sessions.length > 1 && !sessionId)}
+          disabled={busy || !draft.trim() || !target || !installed(target) || (sessions.length > 1 && !sessionId)}
           onClick={() => void submit()}
         >
-          {exporting ? '컨텍스트 저장' : `${label}로 이어서 작업`}
+          {label}로 이어서 작업
         </button>
       </div>
     </>

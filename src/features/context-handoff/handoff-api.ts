@@ -43,5 +43,7 @@ export const handoffApi = {
     invoke<HandoffPreview>('context_preview_handoff', { repositoryId, options }),
   commit: (repositoryId: string, request: HandoffOptions & { markdown: string, previewEdited: boolean, confirmed: boolean }) =>
     invoke<HandoffCommit>('context_commit_handoff', { repositoryId, request }),
+  saveCurrent: (repositoryId: string, provider: HandoffProvider, path: string) =>
+    invoke<void>('context_save_current', { repositoryId, provider, path }),
   remove: (handoffId: string) => invoke<void>('context_delete_handoff', { handoffId }),
 }

@@ -107,6 +107,7 @@ pub fn run() {
             context_commands::context_list_sessions,
             context_commands::context_preview_handoff,
             context_commands::context_commit_handoff,
+            context_commands::context_save_current,
             context_commands::context_delete_handoff,
             ai_commands::ai_generate_commit_message,
             ai_commands::ai_cancel_commit_message,

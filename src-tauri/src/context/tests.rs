@@ -246,3 +246,50 @@ async fn git_snapshot_reads_status_without_changing_the_worktree() {
     assert!(patches.staged.is_empty());
     assert!(patches.unstaged.contains("changed"));
 }
+
+#[test]
+fn save_uses_the_newest_session_without_asking() {
+    let newest = SessionSummary { session_id: "new".into(), title: "최근".into(), path: Path::new("new").into(), updated_at: 2 };
+    let older = SessionSummary { session_id: "old".into(), title: "이전".into(), path: Path::new("old").into(), updated_at: 1 };
+    let (selected, _, warnings) = select_latest(&[newest, older]).unwrap();
+    assert_eq!(selected.unwrap().session_id, "new");
+    assert!(warnings.is_empty());
+    let (none, confidence, missing) = select_latest(&[]).unwrap();
+    assert!(none.is_none());
+    assert_eq!(confidence, "unknown");
+    assert!(!missing.is_empty());
+}
+
+#[test]
+fn save_note_writes_redacted_markdown_and_rejects_unsafe_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    let notes = notes.canonicalize().unwrap();
+    let target = notes.join("작업-내용.md");
+    package::save_note(&target, "요청 sk-1234567890abcdef").unwrap();
+    let saved = fs::read_to_string(&target).unwrap();
+    assert!(saved.contains("[redacted]"));
+    assert!(!saved.contains("sk-1234567890abcdef"));
+
+    fs::write(&target, "이전").unwrap();
+    package::save_note(&target, "다시 저장").unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "다시 저장");
+
+    assert!(package::save_note(&target, "   ").is_err());
+    assert!(package::save_note(Path::new("작업-내용.md"), "본문").is_err());
+    assert!(package::save_note(&notes.join("note.txt"), "본문").is_err());
+    assert!(package::save_note(&temp.path().join("missing").join("note.md"), "본문").is_err());
+
+    let directory = notes.join("folder.md");
+    fs::create_dir(&directory).unwrap();
+    assert!(package::save_note(&directory, "본문").is_err());
+
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let secret = outside.join("secret.md");
+    fs::write(&secret, "keep").unwrap();
+    std::os::unix::fs::symlink(&secret, notes.join("link.md")).unwrap();
+    assert!(package::save_note(&notes.join("link.md"), "덮어쓰기").is_err());
+    assert_eq!(fs::read_to_string(secret).unwrap(), "keep");
+}
