@@ -4,7 +4,7 @@
 
 | Agent | 확인한 버전 | 명령 | 결과 |
 |---|---|---|---|
-| Codex | 0.171.0-alpha.13.2 | `codex fork [SESSION_ID]` | 도움말에 있다. `-C`로 작업 루트를 지정한다. `--worktree`도 있으나 GitWorkspace worktree와 겹치므로 쓰지 않는다. |
+| Codex | 0.171.0-alpha.13.2 | `codex fork [SESSION_ID]` | 도움말에 있다. `-C`로 작업 루트를 지정한다. `--worktree`도 있으나 Flowdeck worktree와 겹치므로 쓰지 않는다. |
 | Claude Code | 2.1.116 | `claude --resume <SESSION_ID> --fork-session` | 도움말에 있다. `-n`으로 표시 이름을 준다. 작업 디렉터리를 바꾸는 전용 옵션은 이 도움말에서 확인하지 못했다. |
 | Cursor CLI | 2026.11.22-e9042b2 | 없음 | `agent --help`에 fork 하위 명령이 없다. `agent fork`는 프롬프트로 해석되어 임시 디렉터리에서 Workspace Trust Required가 나왔다. `--resume`는 같은 세션을 다시 연다. |
 

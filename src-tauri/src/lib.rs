@@ -32,8 +32,8 @@ fn confirm_terminal_exit(app: &AppHandle) {
     }
     let handle = app.clone();
     app.dialog()
-        .message("앱을 종료하면 실행 중인 터미널이 종료됩니다.")
-        .title("GitWorkspace 종료")
+        .message("앱을 종료하면 실행 중인 터미널이 닫히고 Auto Agent 작업은 일시 중지됩니다.")
+        .title("Flowdeck 종료")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "종료".into(),
@@ -146,7 +146,7 @@ pub fn run() {
             session_commands::session_fork_lineage,
         ])
         .build(tauri::generate_context!())
-        .expect("could not build GitWorkspace");
+        .expect("could not build Flowdeck");
     app.run(|handle, event| {
         let workspace = handle.state::<Workspace>();
         let managed = handle.try_state::<orchestration::Manager>();

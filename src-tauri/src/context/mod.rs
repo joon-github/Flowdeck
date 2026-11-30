@@ -494,7 +494,7 @@ impl ManagedHandoff<'_> {
 pub(crate) fn managed_prompt(task_id: &str, root: &Path, source: Option<AgentProvider>, id: Option<&str>, request: Option<&Path>) -> String {
     let requirements = root.join("requirements.md");
     let mut prompt = format!(
-        "GitWorkspace Auto Agent 작업 {task_id}을 이어서 진행하세요. 사용자 요구사항과 후속 변경은 이 파일에 있습니다: {}\n",
+        "Flowdeck Auto Agent 작업 {task_id}을 이어서 진행하세요. 사용자 요구사항과 후속 변경은 이 파일에 있습니다: {}\n",
         requirements.display(),
     );
     if let (Some(source), Some(id)) = (source, id) {

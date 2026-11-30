@@ -55,7 +55,7 @@ impl Protocol {
     }
 
     pub fn initialize(&self) -> Value {
-        let client = json!({"name":"gitworkspace","title":"GitWorkspace","version":env!("CARGO_PKG_VERSION")});
+        let client = json!({"name":"gitworkspace","title":"Flowdeck","version":env!("CARGO_PKG_VERSION")});
         match self.provider {
             Provider::Claude => claude_control(INIT, json!({"subtype":"initialize"})),
             Provider::Codex => rpc(

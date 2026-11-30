@@ -44,7 +44,7 @@ pub async fn terminal_create(
                 return Err("같은 Worktree에서 실행 중인 Auto Agent 작업을 먼저 일시 중지하세요.".into());
             }
         } else if app.path().app_data_dir().is_ok_and(|path| crate::orchestration::journal_in_use(&path.join("auto-agent"))) {
-            return Err("다른 GitWorkspace 창에서 Auto Agent 작업 저장소를 사용 중입니다.".into());
+            return Err("다른 Flowdeck 창에서 Auto Agent 작업 저장소를 사용 중입니다.".into());
         }
     }
     state.terminals.create(

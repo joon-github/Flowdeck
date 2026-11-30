@@ -110,21 +110,24 @@ impl Manager {
                 return Err("이 작업의 요구사항 기록을 찾지 못했습니다.".into());
             }
             let session = continuation_session(&task, provider);
-            let handoff_prompt =
-                if let Some(previous) = task.attempts.last().filter(|_| session.is_none()) {
-                    let prompt = context::managed_prompt(
-                        &task.id,
-                        &directory,
-                        Some(previous.provider),
-                        previous.handoff_id.as_deref(),
-                        (task.turn > 0).then_some(request.as_path()),
-                    );
-                    let path = directory.join(format!("{attempt_id}.input"));
-                    store::atomic_write(&path, prompt.as_bytes())?;
-                    Some(path)
-                } else {
-                    None
-                };
+            let handoff_prompt = if let Some(previous) = task
+                .attempts
+                .last()
+                .filter(|attempt| session.is_none() || attempt.turn == task.turn)
+            {
+                let prompt = context::managed_prompt(
+                    &task.id,
+                    &directory,
+                    Some(previous.provider),
+                    previous.handoff_id.as_deref(),
+                    (task.turn > 0).then_some(request.as_path()),
+                );
+                let path = directory.join(format!("{attempt_id}.input"));
+                store::atomic_write(&path, prompt.as_bytes())?;
+                Some(path)
+            } else {
+                None
+            };
             let event_id = attempt_id.clone();
             let event_task = task.clone();
             let event_app = app.clone();
@@ -506,10 +509,9 @@ pub(super) async fn snapshot(
 
 pub(super) fn continuation_session(task: &Task, provider: Provider) -> Option<&str> {
     let previous = task.attempts.last()?;
-    if previous.provider != provider
-        || previous.turn >= task.turn
-        || previous.outcome != Some(TaskStatus::Completed)
-    {
+    let previous_turn = previous.turn < task.turn && previous.outcome == Some(TaskStatus::Completed);
+    let paused_turn = previous.turn == task.turn && previous.outcome == Some(TaskStatus::Paused);
+    if previous.provider != provider || !(previous_turn || paused_turn) {
         return None;
     }
     previous.session_id.as_deref().filter(|id| {
@@ -559,7 +561,7 @@ pub(super) fn eligible(task: &Task, mut usage: Vec<Usage>) -> Vec<Usage> {
                     && timestamp().saturating_sub(prior.updated_at) < 60_000
             });
         let turn_attempts = task
-            .current_attempts()
+            .attempts_toward_limit()
             .filter(|attempt| attempt.provider == status.provider)
             .count();
         !exhausted && !cooldown && turn_attempts < 2
@@ -608,7 +610,7 @@ pub(super) fn automatic(
         && task.auto_failover_enabled
         && !task.context_requires_review
         && task.failover_count < MAX_SWITCHES
-        && task.current_attempts().count() < MAX_ATTEMPTS
+        && task.attempts_toward_limit().count() < MAX_ATTEMPTS
 }
 
 fn snapshot_sensitive(snapshot: &git::HandoffPatches) -> bool {

@@ -293,6 +293,11 @@ impl Task {
             .rev()
             .take_while(|attempt| attempt.turn == self.turn)
     }
+
+    pub fn attempts_toward_limit(&self) -> impl Iterator<Item = &Attempt> {
+        self.current_attempts()
+            .filter(|attempt| attempt.outcome != Some(TaskStatus::Paused))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { AlertTriangle, ChevronDown, FolderGit2, FolderOpen, GitFork, Pencil, Plus, TerminalSquare, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, FolderGit2, FolderOpen, Layers, Pencil, Plus, TerminalSquare, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/IconButton';
 import { changeCount, useWorkspace } from '../../stores/workspace';
 import type { Repository } from '../../services/tauri/types';
@@ -48,7 +48,7 @@ export function ProjectTabs({ onAdd, onRemove, onRename }: Props) {
   const recent = useWorkspace((state) => state.preferences.recent);
   return (
     <header className="project-strip">
-      <div className="workspace-brand"><GitFork size={17} /> <span>GitWorkspace</span></div>
+      <div className="workspace-brand"><Layers size={17} /> <span>Flowdeck</span></div>
       <nav className="project-tabs" aria-label="프로젝트">
         {repositories.map((project) => <ProjectTab key={project.id} project={project} onRemove={onRemove} onRename={onRename} />)}
       </nav>

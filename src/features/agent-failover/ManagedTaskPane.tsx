@@ -17,12 +17,15 @@ interface Props {
   onError: (message: string) => void
 }
 
+const transferRequired = '전달 허용 필요'
+const openAgentSettings = () => window.dispatchEvent(new Event('gitworkspace-open-settings'))
+
 export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onInteractive, onError }: Props) {
   const { id, repositoryId } = task
   const output = useTaskOutput(id)
   const approvals = useApprovals(repositoryId, id)
   const [pending, setPending] = useState(false)
-  const [target, setTarget] = useState<Provider | ''>('')
+  const [selection, setSelection] = useState<Provider | ''>('')
   const followup = useTaskPrompt(id)
   const [confirmContext, setConfirmContext] = useState(false)
   const [confirmWorktree, setConfirmWorktree] = useState(false)
@@ -30,8 +33,10 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
   const running = runningTask(task)
   const finished = task.status === 'cancelled'
   const ready = task.status === 'idle' || task.status === 'completed'
+  const paused = task.status === 'paused'
   const waiting = !ready && !running && !finished
-  const canSend = ready && !pending && Boolean(followup.trim()) && (!task.contextRequiresReview || confirmContext)
+  const canSend = (ready || paused) && !pending && (!task.contextRequiresReview || confirmContext) &&
+    (Boolean(followup.trim()) || (paused && task.hasPrompt !== false))
   const outputView = useRef<HTMLDivElement>(null)
   const followOutput = useRef(true)
 
@@ -42,12 +47,15 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
   const interactive = interactiveResume(task)
   const source = task.attempts.at(-1)?.provider
   const order = settings?.priority ?? providers
-  const choices = order.filter((provider) =>
-    (settings?.enabledProviders.includes(provider) ?? true) &&
-    (!running || provider !== source) &&
-    task.attempts.every((attempt) => attempt.provider === provider ||
-      settings?.transfers.some((rule) => rule.source === attempt.provider && rule.target === provider && rule.allowed)),
-  )
+  const choices = order.map((provider) => {
+    if (running && provider === (task.activeAgent ?? source)) return { provider, reason: '현재 실행 중' }
+    if (settings && !settings.enabledProviders.includes(provider)) return { provider, reason: '사용 꺼짐' }
+    const blocked = task.attempts.some((attempt) => attempt.provider !== provider &&
+      !settings?.transfers.some((rule) => rule.source === attempt.provider && rule.target === provider && rule.allowed))
+    return { provider, reason: blocked ? transferRequired : null }
+  })
+  const target = choices.some(({ provider, reason }) => provider === selection && !reason) ? selection : ''
+  const needsTransfer = choices.some(({ reason }) => reason === transferRequired)
 
   const act = async (operation: () => Promise<unknown>) => {
     setPending(true)
@@ -71,7 +79,7 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
       provider: target || undefined, confirmContext, confirmWorktree,
     }, followup))
     setTaskPrompt(id, '', followup)
-    setTarget('')
+    setSelection('')
     setConfirmContext(false)
     setConfirmWorktree(false)
   })
@@ -104,7 +112,7 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
               failoverApi.setAutomation(repositoryId, id, !task.autoFailoverEnabled))}>
               {task.autoFailoverEnabled ? '이 작업의 자동 전환 일시 중지' : '이 작업의 자동 전환 사용'}
             </button>}
-            <button type="button" onClick={() => window.dispatchEvent(new Event('gitworkspace-open-settings'))}>자동 전환 설정</button>
+            <button type="button" onClick={openAgentSettings}>자동 전환 설정</button>
           </div>
         </details>
       </div>
@@ -124,12 +132,17 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
             <div className="gw-terminal-managed-controls">
               {running && <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.pause(repositoryId, id))}>작업 일시 중지</button>}
               <label>Agent 선택
-                <select value={target} onChange={(event) => setTarget(event.target.value as Provider | '')}>
+                <select value={target} onChange={(event) => setSelection(event.target.value as Provider | '')}>
                   <option value="">{running ? '직접 선택' : source ? `${providerLabel[source]}에서 재개` : '우선순위에 따라 선택'}</option>
-                  {choices.map((provider) => <option key={provider} value={provider}>{providerLabel[provider]}</option>)}
+                  {choices.map(({ provider, reason }) => (
+                    <option key={provider} value={provider} disabled={Boolean(reason)}>
+                      {providerLabel[provider]}{reason ? ` · ${reason}` : ''}
+                    </option>
+                  ))}
                 </select>
               </label>
-              {!ready && <button type="button" disabled={pending || (running && (!target || task.status !== 'running')) || (task.contextRequiresReview && !confirmContext)}
+              {needsTransfer && <button type="button" onClick={openAgentSettings}>컨텍스트 전달 설정 열기</button>}
+              {!ready && !paused && <button type="button" disabled={pending || (running && (!target || task.status !== 'running')) || (task.contextRequiresReview && !confirmContext)}
                 onClick={() => void move()}>{running ? '전환' : '수동으로 재개'}</button>}
               {!running && <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.refresh(repositoryId))}>사용량 다시 확인</button>}
               <button type="button" disabled={pending} onClick={() => void act(async () => {
@@ -202,14 +215,14 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
           if (canSend) void move()
         }}>
           <textarea aria-label="프롬프트" autoFocus rows={Math.min(5, followup.split('\n').length)} maxLength={12000} value={followup}
-            placeholder={waiting ? '프롬프트를 작성하고 작업을 재개하세요' : '프롬프트를 입력하세요'}
+            placeholder={paused ? '추가 지시가 있으면 입력하세요' : waiting ? '프롬프트를 작성하고 작업을 재개하세요' : '프롬프트를 입력하세요'}
             onChange={(event) => setTaskPrompt(id, event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
               event.preventDefault()
               if (canSend) event.currentTarget.form?.requestSubmit()
             }} />
-          <button type="submit" disabled={!canSend}>보내기</button>
+          <button type="submit" disabled={!canSend}>{paused ? '작업 이어서 진행' : '보내기'}</button>
         </form>
       )}
       <Dialog.Root open={context !== null} onOpenChange={(open) => { if (!open) setContext(null) }}>

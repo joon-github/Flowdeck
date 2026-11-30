@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { TerminalPanel } from '../terminal/TerminalPanel'
 import { FailoverSettings } from './FailoverSettings'
-import { clearManagedWorkspace } from './useManagedTasks'
+import { clearManagedWorkspace, setFailoverSettings } from './useManagedTasks'
 import { providers } from '../../services/tauri/failover'
 import type { FailoverSettings as Settings, ManagedTask } from '../../services/tauri/failover'
 
@@ -245,6 +245,73 @@ it('renders agent Markdown and sends a reply in the same tab', async () => {
     repositoryId, taskId: task.id, followup: '그 다음엔?\n테스트도 해줘',
   }))
   expect(screen.getAllByRole('tab')).toHaveLength(1)
+})
+
+it('resumes a restored paused task in its Auto Agent tab without a new prompt', async () => {
+  const paused: ManagedTask = {
+    ...task, status: 'paused', hasPrompt: true, activeAgent: null,
+    attempts: [{
+      id: 'attempt', provider: 'claude', sessionId: 'saved-claude-session', startedAt: 1, endedAt: 2,
+      outcome: 'paused', handoffId: null, usage: null,
+    }],
+  }
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [paused]
+    if (command === 'failover_resume') return { ...task, revision: 2 }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  const before = screen.getByRole('tab').id
+  const resume = panel.getByRole('button', { name: '작업 이어서 진행' })
+  await user.click(resume)
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', {
+    repositoryId, taskId: paused.id, launch: { provider: undefined, confirmContext: false, confirmWorktree: false },
+    followup: '',
+  })
+  expect((await screen.findByRole('tab', { name: 'Auto · Claude Code' })).id).toBe(before)
+  expect(ipc.startTerminal).not.toHaveBeenCalled()
+})
+
+it('shows why enabled agents cannot receive context from Claude', async () => {
+  const restricted = { ...settings, transfers: settings.transfers.map((rule) => ({ ...rule, allowed: false })) }
+  const paused: ManagedTask = {
+    ...task, status: 'paused', activeAgent: null, attempts: [{
+      id: 'attempt', provider: 'claude', sessionId: null, startedAt: 1, endedAt: 2,
+      outcome: 'paused', handoffId: null, usage: null,
+    }],
+  }
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return restricted
+    if (command === 'failover_list_tasks') return [paused]
+    return []
+  })
+  const user = userEvent.setup()
+  const openSettings = vi.fn()
+  window.addEventListener('gitworkspace-open-settings', openSettings, { once: true })
+  try {
+    render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+      onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+    const select = within(await screen.findByRole('combobox', { name: 'Agent 선택' }))
+    expect(select.getByRole('option', { name: 'Claude Code' })).toHaveProperty('disabled', false)
+    expect(select.getByRole('option', { name: 'Codex · 전달 허용 필요' })).toHaveProperty('disabled', true)
+    expect(select.getByRole('option', { name: 'Cursor Agent · 전달 허용 필요' })).toHaveProperty('disabled', true)
+    await user.click(screen.getByRole('button', { name: '컨텍스트 전달 설정 열기' }))
+    expect(openSettings).toHaveBeenCalledOnce()
+    expect(ipc.ask).not.toHaveBeenCalled()
+    act(() => setFailoverSettings({
+      ...restricted,
+      transfers: restricted.transfers.map((rule) => rule.source === 'claude' && rule.target === 'codex'
+        ? { ...rule, allowed: true } : rule),
+    }))
+    expect(select.getByRole('option', { name: 'Codex' })).toHaveProperty('disabled', false)
+    expect(select.getByRole('option', { name: 'Cursor Agent · 전달 허용 필요' })).toHaveProperty('disabled', true)
+  } finally {
+    window.removeEventListener('gitworkspace-open-settings', openSettings)
+  }
 })
 
 it('continues an approval-blocked task in the native CLI with the exact session and worktree', async () => {

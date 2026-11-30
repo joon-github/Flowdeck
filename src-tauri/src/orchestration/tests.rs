@@ -300,6 +300,91 @@ fn cursor_plain_errors_are_never_verified() {
 }
 
 #[test]
+fn shutdown_saves_an_active_task_for_resuming_the_same_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::open(dir.path().into()).unwrap();
+    let mut running = task(dir.path());
+    running.status = TaskStatus::Running;
+    running.active_agent = Some(Provider::Claude);
+    running.attempts.push(Attempt {
+        id: Uuid::new_v4().to_string(),
+        turn: running.turn,
+        provider: Provider::Claude,
+        session_id: Some("last-claude-session".into()),
+        started_at: 1,
+        ended_at: None,
+        outcome: None,
+        handoff_id: None,
+        usage: None,
+    });
+    let mut earlier_pause = running.attempts[0].clone();
+    earlier_pause.ended_at = Some(2);
+    earlier_pause.outcome = Some(TaskStatus::Paused);
+    for _ in 0..MAX_ATTEMPTS {
+        earlier_pause.id = Uuid::new_v4().to_string();
+        running.attempts.insert(0, earlier_pause.clone());
+    }
+    let (control, receiver) = watch::channel(Stop::KeepRunning);
+    manager
+        .update(|journal| {
+            journal.tasks.push(running.clone());
+            Ok(())
+        })
+        .unwrap();
+    manager
+        .inner
+        .lock()
+        .unwrap()
+        .jobs
+        .insert(running.id.clone(), control);
+    manager.shutdown();
+    assert!(*receiver.borrow() == Stop::Pause);
+    drop(manager);
+
+    let restored = Manager::open(dir.path().into()).unwrap();
+    let paused = restored.get("test", &running.id).unwrap();
+    assert_eq!(paused.status, TaskStatus::Paused);
+    assert!(paused.active_agent.is_none());
+    assert_eq!(
+        continuation_session(&paused, Provider::Claude),
+        Some("last-claude-session")
+    );
+    assert_eq!(continuation_session(&paused, Provider::Cursor), None);
+    assert_eq!(paused.attempts_toward_limit().count(), 0);
+    let available = Usage::new(Provider::Claude, UsageState::Available, Confidence::Verified, Source::OfficialApi);
+    assert_eq!(eligible(&paused, vec![available]).len(), 1);
+}
+
+#[test]
+fn a_crash_during_handoff_does_not_reopen_a_completed_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut finished = task(dir.path());
+    finished.status = TaskStatus::PreparingContext;
+    finished.attempts.push(Attempt {
+        id: Uuid::new_v4().to_string(),
+        turn: finished.turn,
+        provider: Provider::Claude,
+        session_id: Some("completed-session".into()),
+        started_at: 1,
+        ended_at: Some(2),
+        outcome: Some(TaskStatus::Completed),
+        handoff_id: None,
+        usage: None,
+    });
+    let id = finished.id.clone();
+    store::save(
+        dir.path(),
+        &store::Journal {
+            tasks: vec![finished],
+            ..store::Journal::default()
+        },
+    )
+    .unwrap();
+    let manager = Manager::open(dir.path().into()).unwrap();
+    assert_eq!(manager.get("test", &id).unwrap().status, TaskStatus::Completed);
+}
+
+#[test]
 fn journal_recovers_an_interrupted_task_without_sending_its_request_again() {
     let dir = tempfile::tempdir().unwrap();
     let mut task = task(dir.path());

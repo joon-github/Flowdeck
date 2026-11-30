@@ -74,7 +74,11 @@ export function Settings({ repository }: { repository?: Repository }) {
   const [saved, setSaved] = useState(false);
   const [open, setOpen] = useState(false);
   useEffect(() => {
-    const openSettings = () => setOpen(true);
+    const openSettings = () => {
+      setScope('global');
+      setSaved(false);
+      setOpen(true);
+    };
     window.addEventListener('gitworkspace-open-settings', openSettings);
     return () => window.removeEventListener('gitworkspace-open-settings', openSettings);
   }, []);
@@ -90,7 +94,7 @@ export function Settings({ repository }: { repository?: Repository }) {
             <Dialog.Title>설정</Dialog.Title>
             <Dialog.Close asChild><IconButton label="설정 닫기"><X size={18} /></IconButton></Dialog.Close>
           </div>
-          <Dialog.Description className="sr-only">GitWorkspace 화면 및 에이전트 CLI 환경 설정</Dialog.Description>
+          <Dialog.Description className="sr-only">Flowdeck 화면 및 에이전트 CLI 환경 설정</Dialog.Description>
           <div className="settings-body">
             <label className="setting-line">테마
               <select value={preferences.theme} onChange={(event) => edit({ theme: event.target.value === 'light' ? 'light' : 'dark' })}>

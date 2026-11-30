@@ -65,7 +65,7 @@ export default function App() {
                 <button type="button" className="primary-button welcome-action" disabled={!ready || opening || !nativeAvailable} onClick={() => { void add(); }}>
                   <FolderOpen size={17} /> {opening ? '프로젝트 여는 중' : '프로젝트 추가'} <kbd>{/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'}O</kbd>
                 </button>
-                {!nativeAvailable && <small>프로젝트에 접근하려면 GitWorkspace 데스크톱 앱에서 열어 주세요.</small>}
+                {!nativeAvailable && <small>프로젝트에 접근하려면 Flowdeck 데스크톱 앱에서 열어 주세요.</small>}
               </div>
             </section>
           </div>

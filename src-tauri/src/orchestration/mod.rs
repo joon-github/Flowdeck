@@ -53,25 +53,14 @@ impl Manager {
         let mut changed = false;
         for task in &mut journal.tasks {
             if in_progress(task.status) {
-                task.status = TaskStatus::Paused;
-                task.active_agent = None;
-                task.message = Some(
-                    "앱이 종료되기 전 진행하던 작업입니다. 상태를 확인한 후 재개하세요.".into(),
-                );
-                if task
-                    .process_group
-                    .is_some_and(|group| !process::group_alive(group))
-                {
-                    task.process_group = None;
-                }
-                if let Some(last) = task
-                    .attempts
-                    .last_mut()
-                    .filter(|attempt| attempt.ended_at.is_none())
-                {
-                    last.ended_at = Some(timestamp());
-                    last.outcome = Some(TaskStatus::Paused);
-                }
+                checkpoint_interruption(task);
+                changed = true;
+            }
+            if task
+                .process_group
+                .is_some_and(|group| !process::group_alive(group))
+            {
+                task.process_group = None;
                 changed = true;
             }
         }
@@ -400,7 +389,7 @@ impl Manager {
         if next_turn && input.is_none() {
             return Err("이어갈 프롬프트를 입력하세요.".into());
         }
-        if !next_turn && task.current_attempts().count() >= MAX_ATTEMPTS {
+        if !next_turn && task.attempts_toward_limit().count() >= MAX_ATTEMPTS {
             return Err("이 요청에서 허용된 실행 횟수를 모두 사용했습니다.".into());
         }
         if task.context_requires_review && !launch.confirm_context {
@@ -468,6 +457,10 @@ impl Manager {
         receiver: &watch::Receiver<Stop>,
     ) {
         let mut inner = self.inner.lock().unwrap();
+        if inner.shutting_down && *receiver.borrow() == Stop::Pause {
+            inner.jobs.remove(&task.id);
+            return;
+        }
         let mut next = inner.journal.clone();
         if let Ok(entry) = find_mut(&mut next.tasks, &task.repository_id, &task.id) {
             if finalize_job_state(entry, stopped_status(*receiver.borrow()), result) {
@@ -581,9 +574,33 @@ impl Manager {
     pub fn shutdown(&self) {
         let mut inner = self.inner.lock().unwrap();
         inner.shutting_down = true;
+        let mut next = inner.journal.clone();
+        let mut changed = false;
+        for task in &mut next.tasks {
+            let Some(job) = inner.jobs.get(&task.id) else {
+                continue;
+            };
+            if *job.borrow() == Stop::Cancel {
+                if finalize_job_state(task, Some(TaskStatus::Cancelled), Ok(())) {
+                    bump(task);
+                    changed = true;
+                }
+            } else if in_progress(task.status) {
+                checkpoint_interruption(task);
+                changed = true;
+            }
+        }
+        if changed {
+            match store::save(&self.directory, &next) {
+                Ok(()) => inner.journal = next,
+                Err(error) => tracing::error!(%error, "auto agent shutdown checkpoint"),
+            }
+        }
         for task in &inner.journal.tasks {
             if let Some(job) = inner.jobs.get(&task.id) {
-                job.send_replace(Stop::Cancel);
+                if *job.borrow() != Stop::Cancel {
+                    job.send_replace(Stop::Pause);
+                }
                 if let Some(group) = task.process_group {
                     process::signal(group, true);
                 }
@@ -596,6 +613,9 @@ impl Manager {
         update: impl FnOnce(&mut store::Journal) -> Result<R, String>,
     ) -> Result<R, String> {
         let mut inner = self.inner.lock().unwrap();
+        if inner.shutting_down {
+            return Err("앱을 종료하는 중입니다.".into());
+        }
         let mut next = inner.journal.clone();
         let result = update(&mut next)?;
         store::save(&self.directory, &next)?;
@@ -705,6 +725,32 @@ fn prompt_title(prompt: &str) -> String {
         .chars()
         .take(80)
         .collect()
+}
+
+fn checkpoint_interruption(task: &mut Task) {
+    task.active_agent = None;
+    if task.status == TaskStatus::PreparingContext
+        && task.attempts.last().is_some_and(|attempt| {
+            attempt.turn == task.turn && attempt.outcome == Some(TaskStatus::Completed)
+        })
+    {
+        task.status = TaskStatus::Completed;
+        task.message = None;
+    } else {
+        task.status = TaskStatus::Paused;
+        task.message = Some(
+            "앱 종료로 일시 중지된 작업입니다. 이전 작업을 이어서 진행할 수 있습니다.".into(),
+        );
+        if let Some(attempt) = task
+            .attempts
+            .last_mut()
+            .filter(|attempt| attempt.ended_at.is_none())
+        {
+            attempt.ended_at = Some(timestamp());
+            attempt.outcome = Some(TaskStatus::Paused);
+        }
+    }
+    bump(task);
 }
 
 fn finalize_job_state(

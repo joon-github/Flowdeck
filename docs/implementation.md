@@ -1,4 +1,4 @@
-# GitWorkspace 구현 계획
+# Flowdeck 구현 계획
 
 1. Vite, React, Tauri 설정과 최소 권한을 구성하고 필수 의존성을 고정한다. TypeScript 검사와 네이티브 빌드를 실행한다.
 2. `src-tauri/src/git`에서 분리 인수 실행기, NUL 상태 파서, Diff와 Git 작업을 구현한다. 첫 커밋, 겹치는 변경, 공백과 한글 파일명을 임시 저장소에서 검증한다.

@@ -1,4 +1,4 @@
-# GitWorkspace 작업 지침
+# Flowdeck 작업 지침
 
 - 사용자가 사용한 언어로 응답한다. 기본 문서 언어는 한국어다.
 - UI는 `src/features`, Tauri 계약은 `src/services/tauri`, 네이티브 기능은 `src-tauri/src`에 둔다.
