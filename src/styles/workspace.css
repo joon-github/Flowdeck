@@ -231,7 +231,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-size: 11px;
 }
 
-.status-path { margin-left: auto; max-width: 38%; text-align: right; opacity: .85; }
+.status-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 38%;
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  opacity: .85;
+}
+.status-path span { min-width: 0; }
+.status-path:hover { color: var(--text); opacity: 1; }
 .status-retry { padding: 0 4px; }
 .empty-status { gap: 7px; }
 
@@ -421,3 +436,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .panel-loading { padding: 12px; color: var(--muted); }
+
+.agent-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 6px 0;
+}
+
+.agent-scope legend { font-weight: 650; }
+.agent-scope label { display: flex; align-items: center; gap: 5px; }
+.tool-settings label.agent-override { display: flex; align-items: center; gap: 6px; }

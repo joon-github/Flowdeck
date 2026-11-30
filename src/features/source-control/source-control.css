@@ -16,6 +16,8 @@
   padding: 0 11px 0 16px;
 }
 
+.gw-source__header-actions { display: flex; align-items: center; gap: 4px; }
+
 .gw-source__heading h2 {
   font-size: 12px;
   font-weight: 650;
@@ -53,6 +55,32 @@
   gap: 8px;
   margin: 0;
   padding: 12px 12px 11px;
+}
+
+.gw-source__message { position: relative; }
+.gw-source__message textarea { padding-bottom: 28px; }
+.gw-source__ai {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  max-width: calc(100% - 12px);
+}
+.gw-source__ai-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.gw-source__ai-status button {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
 }
 
 .gw-source__commit textarea {

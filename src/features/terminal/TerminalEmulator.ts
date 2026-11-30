@@ -11,7 +11,8 @@ type TerminalEnd = Exclude<TerminalEvent, { type: 'output' }>
 export class TerminalEmulator {
   readonly terminal = new Terminal({
     cursorBlink: true,
-    fontFamily: '"SFMono-Regular", "Menlo", "Consolas", monospace',
+    fontFamily: '"SFMono-Regular", Menlo, Consolas, "D2Coding", "Sarasa Mono K", "Apple SD Gothic Neo", "Noto Sans Mono CJK KR", "Noto Sans CJK KR", monospace',
+    rescaleOverlappingGlyphs: true,
     fontSize: 12,
     lineHeight: 1.26,
     scrollback: 2000,

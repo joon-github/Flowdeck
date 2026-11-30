@@ -1,12 +1,14 @@
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { Check, ChevronDown, GitCommitHorizontal, History, RefreshCw } from 'lucide-react'
+import { CommitMessageControls } from '../ai/CommitMessageControls'
 import { useRef } from 'react'
+import type { ReactNode } from 'react'
 import type { GitViewProps } from '../../services/tauri/types'
 import { ChangeList } from './ChangeList'
 import './source-control.css'
 
-export function SourceControl(props: GitViewProps) {
+export function SourceControl(props: GitViewProps & { management?: ReactNode }) {
   const {
     repository, status, commitMessage, busy, onCommitMessage, onOperation, onRefresh, onError,
   } = props
@@ -42,14 +44,18 @@ export function SourceControl(props: GitViewProps) {
     <aside className="gw-source" aria-label="Source control">
       <div className="gw-source__heading">
         <h2>Source Control</h2>
-        <button type="button" className="gw-git-icon" aria-label="Refresh Git status" title="Refresh Git status" onClick={onRefresh} disabled={busy}>
-          <RefreshCw size={15} className={busy ? 'gw-git-spinning' : undefined} />
-        </button>
+        <div className="gw-source__header-actions">
+          {props.management}
+          <button type="button" className="gw-git-icon" aria-label="Refresh Git status" title="Refresh Git status" onClick={onRefresh} disabled={busy}>
+            <RefreshCw size={15} className={busy ? 'gw-git-spinning' : undefined} />
+          </button>
+        </div>
       </div>
       <form className="gw-source__commit" onSubmit={(event) => {
         event.preventDefault()
         if (canCommit) commitAction()
       }}>
+        <div className="gw-source__message">
         <textarea
           ref={textarea}
           aria-label="Commit message"
@@ -65,6 +71,17 @@ export function SourceControl(props: GitViewProps) {
             }
           }}
         />
+        <CommitMessageControls
+          repositoryId={repository.id}
+          rootPath={repository.rootPath}
+          commitMessage={commitMessage}
+          onCommitMessage={onCommitMessage}
+          staged={Boolean(status?.staged.length)}
+          hasChanges={hasChanges}
+          conflicts={hasConflicts}
+          onError={onError}
+        />
+        </div>
         <div className="gw-source__commit-buttons">
           <button
             type="submit"

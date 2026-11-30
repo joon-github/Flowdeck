@@ -1,12 +1,27 @@
 use crate::{
+    git::management::worktree_list,
     state::Workspace,
     terminal::{
         self, AgentDetection, CommandConfiguration, TerminalEvent, TerminalKind, TerminalSession,
     },
 };
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State, ipc::Channel};
 use tauri_plugin_opener::OpenerExt;
+
+async fn allowed_cwd(root: &Path, path_env: &OsStr, cwd: Option<String>) -> Result<PathBuf, String> {
+    let root = tokio::fs::canonicalize(root).await.map_err(|error| error.to_string())?;
+    let Some(cwd) = cwd.filter(|value| !value.trim().is_empty()) else { return Ok(root) };
+    let cwd = tokio::fs::canonicalize(cwd).await.map_err(|error| error.to_string())?;
+    if cwd == root { return Ok(cwd) }
+    let listed = worktree_list(&root, path_env).await?;
+    for entry in listed {
+        if tokio::fs::canonicalize(&entry.path).await.ok().as_ref() == Some(&cwd) { return Ok(cwd) }
+    }
+    Err("터미널 작업 디렉터리가 이 저장소의 worktree가 아닙니다.".into())
+}
 
 #[tauri::command]
 pub async fn terminal_create(
@@ -16,13 +31,15 @@ pub async fn terminal_create(
     configuration: Option<CommandConfiguration>,
     cols: u16,
     rows: u16,
+    cwd: Option<String>,
     stream: Channel<TerminalEvent>,
 ) -> Result<TerminalSession, String> {
     let _registration = state.registration.lock().await;
     let repo = state.repository(&repository_id)?.snapshot();
+    let cwd = allowed_cwd(&repo.root_path, state.path_env(), cwd).await?;
     state.terminals.create(
         &repo.id,
-        &repo.root_path,
+        &cwd,
         state.path_env(),
         kind,
         configuration,

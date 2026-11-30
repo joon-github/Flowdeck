@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { GitBranch, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
+import { FolderOpen, GitBranch, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { DiffPanel } from '../features/diff/DiffPanel';
 import { SourceControl } from '../features/source-control/SourceControl';
@@ -8,10 +9,13 @@ import { HistoryDiff, HistoryList } from '../features/history/History';
 import { Settings } from '../features/settings/Settings';
 import { IconButton } from '../components/ui/IconButton';
 import { api, errorMessage } from '../services/tauri/client';
-import type { DiffKind, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
+import type { ConflictResolution, DiffKind, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
 import { projectState, useWorkspace } from '../stores/workspace';
 
 const TerminalPanel = lazy(() => import('../features/terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })));
+
+const ConflictPanel = lazy(() => import('../features/conflict/ConflictPanel').then((module) => ({ default: module.ConflictPanel })));
+const GitManagement = lazy(() => import('../features/git-management/GitManagement').then((module) => ({ default: module.GitManagement })));
 
 interface Props {
   repository: Repository;
@@ -25,7 +29,8 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
   const saved = useWorkspace((state) => state.preferences.projects[id]);
   const busy = useWorkspace((state) => Boolean(state.busy[id]));
   const separateUntracked = useWorkspace((state) => state.preferences.separateUntracked);
-  const agentCommands = useWorkspace((state) => state.preferences.agentCommands);
+  const agentCommands = useWorkspace(useShallow((state) => state.agentCommandsFor(repository.rootPath)));
+  const registeredPaths = useWorkspace(useShallow((state) => state.repositories.map(({ rootPath }) => rootPath)));
   const setRunning = useWorkspace((state) => state.setRunning);
   const { layout, selection, commitMessage } = projectState(saved);
   const [statusError, setStatusError] = useState(false);
@@ -42,20 +47,48 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
     });
   }, [id, onError]);
 
-  async function operate(operation: GitOperation) {
+  async function runGitTask<T>(task: () => Promise<T>): Promise<T | undefined> {
     const workspace = useWorkspace.getState();
     if (workspace.busy[id]) return undefined;
     workspace.setBusy(id, true);
     try {
-      const result = await api.operate(id, operation);
-      if (result.message && operation.type !== 'previousMessage') onNotice(result.message);
-      return result;
+      return await task();
     } catch (error) {
       onError(errorMessage(error));
       return undefined;
     } finally {
-      useWorkspace.getState().setBusy(id, false);
+      workspace.setBusy(id, false);
     }
+  }
+
+  async function operate(operation: GitOperation) {
+    return runGitTask(async () => {
+      const result = await api.operate(id, operation);
+      if (result.message && operation.type !== 'previousMessage') onNotice(result.message);
+      return result;
+    });
+  }
+
+  async function runMutation(task: () => Promise<void>) {
+    return (await runGitTask(async () => { await task(); return true; })) ?? false;
+  }
+
+  async function applyPartial(snapshot: string, hunk: number, lines?: number[]) {
+    if (!selection) return false;
+    const success = await runMutation(() => api.applyPartial(id, selection, snapshot, hunk, lines));
+    if (success) onNotice(selection.kind === 'staged' ? '선택한 변경사항을 스테이징에서 제외했습니다.' : '선택한 변경사항을 스테이징했습니다.');
+    return success;
+  }
+
+  async function resolveConflict(snapshot: string, resolution: ConflictResolution) {
+    if (!selection || selection.kind !== 'conflict') return false;
+    const success = await runMutation(() => api.resolveConflict(id, selection.path, snapshot, resolution));
+    if (success) onNotice('충돌을 해결하고 스테이징했습니다.');
+    return success;
+  }
+
+  async function openWorktree(path: string) {
+    useWorkspace.getState().add(await api.add(path));
   }
 
   const editLayout = useWorkspace.getState().editLayout;
@@ -92,6 +125,16 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
   const sidebar = !layout.expanded && layout.sidebar;
   const center = diff || terminal;
 
+  const hideDiff = () => editLayout(id, { diff: false });
+  const diffContent = activity === 'history'
+    ? <HistoryDiff id={id} hash={commit} />
+    : selection?.kind === 'conflict'
+      ? <Suspense fallback={<div className="panel-loading" role="status">충돌 편집기를 여는 중</div>}>
+          <ConflictPanel key={selection.path} repositoryId={id} path={selection.path} revision={status?.revision}
+            busy={busy} onResolve={resolveConflict} onError={onError} onHide={hideDiff} />
+        </Suspense>
+      : <DiffPanel {...view} onHide={hideDiff} onPartialApply={applyPartial} />;
+
   return (
     <>
       <div className="workspace-core">
@@ -105,7 +148,7 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
           <IconButton label={terminal ? '터미널 접기' : '터미널 열기'} aria-pressed={terminal}
             onClick={() => editLayout(id, { terminal: !terminal, expanded: false })}><SquareTerminal size={21} /></IconButton>
           <div className="activity-spacer" />
-          <Settings />
+          <Settings repository={repository} />
         </aside>
         <Group key={id + '-main'} orientation="horizontal" defaultLayout={sidebar ? layout.horizontal : undefined}
           onLayoutChanged={(next, meta) => {
@@ -113,7 +156,12 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
           }} className="workspace-panels">
           {sidebar && (
             <Panel id="sidebar" minSize="225px" maxSize="48%" className="workspace-sidebar">
-              {activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision} /> : <SourceControl {...view} />}
+              {activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision} /> : <SourceControl {...view} management={
+                <Suspense fallback={null}>
+                  <GitManagement repository={repository} revision={status?.revision} busy={busy} onError={onError}
+                    onNotice={onNotice} onOpenWorktree={openWorktree} runMutation={runMutation} registeredPaths={registeredPaths} />
+                </Suspense>
+              } />}
             </Panel>
           )}
           {sidebar && <Separator className="resize-handle vertical-handle" aria-label="소스 제어 너비 조정" />}
@@ -123,7 +171,7 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
                 onLayoutChanged={(next, meta) => {
                   if (diff && terminal && meta.isUserInteraction) editLayout(id, { vertical: next });
                 }} className="workspace-panels">
-                {diff && <Panel id="diff" minSize="145px">{activity === 'history' ? <HistoryDiff id={id} hash={commit} /> : <DiffPanel {...view} onHide={() => editLayout(id, { diff: false })} />}</Panel>}
+                {diff && <Panel id="diff" minSize="145px">{diffContent}</Panel>}
                 {diff && terminal && <Separator className="resize-handle horizontal-handle" aria-label="터미널 높이 조정" />}
                 {terminal && <Panel id="terminal" minSize="145px">
                   <Suspense fallback={<div className="panel-loading" role="status">터미널 패널을 여는 중</div>}>
@@ -144,7 +192,16 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
       <footer className="workspace-status">
         <GitStatusBar {...view} />
         {statusError && <button type="button" className="status-retry warning" onClick={refresh}>상태 새로고침</button>}
-        <span className="status-path truncate" title={repository.rootPath}>{repository.rootPath}</span>
+        <button
+          type="button"
+          className="status-path"
+          title={repository.rootPath}
+          aria-label="Open workspace folder"
+          onClick={() => void api.worktreeOpen(id, repository.rootPath).catch((error) => onError(errorMessage(error)))}
+        >
+          <FolderOpen size={13} aria-hidden />
+          <span className="truncate">{repository.rootPath}</span>
+        </button>
       </footer>
     </>
   );

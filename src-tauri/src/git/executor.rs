@@ -135,6 +135,28 @@ pub(super) async fn execute(
     input: Option<&[u8]>,
     max: usize,
 ) -> Result<Output, ExecutionError> {
+    execute_git(root, path_env, arguments, input, max, None).await
+}
+
+pub(super) async fn execute_with_index(
+    root: &Path,
+    path_env: &OsStr,
+    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    input: Option<&[u8]>,
+    max: usize,
+    index: &Path,
+) -> Result<Output, ExecutionError> {
+    execute_git(root, path_env, arguments, input, max, Some(index)).await
+}
+
+async fn execute_git(
+    root: &Path,
+    path_env: &OsStr,
+    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    input: Option<&[u8]>,
+    max: usize,
+    index: Option<&Path>,
+) -> Result<Output, ExecutionError> {
     let mut command = Command::new("git");
     command
         .arg("--no-pager")
@@ -170,6 +192,9 @@ pub(super) async fn execute(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
     let mut child = command.spawn().map_err(io_error)?;
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");

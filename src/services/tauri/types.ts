@@ -103,10 +103,30 @@ export interface ProjectUI {
   layout: ProjectLayout;
 }
 
+export type CommitAiProvider = 'cursor' | 'codex' | 'claude';
+export type CommitAiSelection = CommitAiProvider | 'auto';
+
+export interface CommitAiSettings {
+  provider: CommitAiSelection;
+  language: 'history' | 'ko' | 'en' | 'custom';
+  customLanguage: string;
+  style: 'history' | 'conventional' | 'simple' | 'custom';
+  customInstructions: string;
+  fallback: boolean;
+  order: CommitAiProvider[];
+  allowed: CommitAiProvider[];
+  models: Partial<Record<CommitAiProvider, string>>;
+  enabled: boolean;
+  accepted: boolean;
+}
+
 export interface Preferences {
   theme: 'dark' | 'light';
   separateUntracked: boolean;
   agentCommands: AgentCommands;
+  projectAgentCommands: Record<string, AgentCommands>;
+  commitAi?: CommitAiSettings;
+  projectCommitAi?: Record<string, Partial<CommitAiSettings>>;
   activeId: string | null;
   projects: Record<string, ProjectUI>;
   recent: Pick<Repository, 'name' | 'rootPath'>[];
@@ -124,4 +144,40 @@ export interface HistoryFile {
   path: string;
   originalPath?: string;
   status: string;
+}
+
+export interface ConflictData {
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+  current: string | null;
+  snapshot: string;
+  editable: boolean;
+  reason?: string | null;
+  markerSize?: number | null;
+}
+
+export type ConflictResolution =
+  | { type: 'ours' | 'theirs' | 'delete' }
+  | { type: 'manual'; content: string };
+
+export interface StashEntry {
+  selector: string;
+  hash: string;
+  message: string;
+}
+
+export type StashAction =
+  | { type: 'create'; message?: string; includeUntracked: boolean }
+  | { type: 'apply' | 'pop'; selector: string; hash: string; restoreIndex: boolean }
+  | { type: 'drop'; selector: string; hash: string };
+
+export interface WorktreeEntry {
+  path: string;
+  branch: string | null;
+  main: boolean;
+  current: boolean;
+  locked: boolean;
+  prunable: boolean;
+  dirty: boolean | null;
 }

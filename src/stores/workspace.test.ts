@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { latestStatus, projectLayout } from './workspace';
-import type { GitStatus } from '../services/tauri/types';
+import { latestStatus, projectLayout, useWorkspace } from './workspace';
+import type { GitStatus, Repository } from '../services/tauri/types';
 
 const baseline: GitStatus = {
   repositoryId: 'project', branch: 'main', upstream: null, ahead: null, behind: null,
@@ -16,5 +16,32 @@ describe('workspace state', () => {
   it('loads a complete layout from a partial older saved layout', () => {
     expect(projectLayout({ sidebar: false }).sidebar).toBe(false);
     expect(projectLayout({ sidebar: false }).terminal).toBe(true);
+  });
+});
+
+describe('project Agent CLI settings', () => {
+  const project = (id: string, path: string): Repository => ({
+    id, name: id, path, rootPath: path, gitDir: path + '/.git', commonGitDir: path + '/.git',
+    createdAt: 0, lastOpenedAt: 0,
+  });
+  const first = project('first', '/repos/first');
+  const second = project('second', '/repos/second');
+  const defaults = { codex: { command: 'codex', args: ['--default'] }, claude: { command: 'claude', args: [] } };
+
+  it('inherits previous global preferences and persists an independent override by Worktree path', () => {
+    const store = useWorkspace.getState();
+    store.initialize([first, second], { agentCommands: defaults });
+    expect(store.agentCommandsFor(first.rootPath)).toEqual(defaults);
+
+    const override = { codex: { command: '/opt/bin/codex', args: ['--project'] } };
+    store.saveProjectAgents(first.rootPath, override);
+    expect(store.agentCommandsFor(first.rootPath)).toEqual({ ...defaults, ...override });
+    expect(store.agentCommandsFor(second.rootPath)).toEqual(defaults);
+
+    const saved = JSON.parse(JSON.stringify(useWorkspace.getState().preferences));
+    store.initialize([project('new-id', first.rootPath), second], saved);
+    expect(store.agentCommandsFor(first.rootPath)).toEqual({ ...defaults, ...override });
+    store.saveProjectAgents(first.rootPath, {});
+    expect(store.agentCommandsFor(first.rootPath)).toEqual(defaults);
   });
 });

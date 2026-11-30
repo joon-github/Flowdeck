@@ -1,10 +1,11 @@
 import {
-  ChevronDown, ChevronUp, Columns2, Copy, FileCode2, FileDiff, List, Minus, PanelTopClose, Plus,
+  ChevronDown, ChevronUp, Columns2, Copy, FileCode2, FileDiff, List, ListChecks, Minus, PanelTopClose, Plus,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { api, errorMessage } from '../../services/tauri/client'
 import type { DiffKind, GitDiff, GitViewProps } from '../../services/tauri/types'
 import { copyText } from '../source-control/clipboard'
+import { PartialStaging, selectableHunks } from './PartialStaging'
 import './diff.css'
 
 export type DiffMode = 'split' | 'inline'
@@ -38,16 +39,22 @@ function changeCount(patch: string) {
   return { added, removed }
 }
 
-export function DiffPanel(props: GitViewProps & { onHide?: () => void }) {
-  const { repository, status, selection, busy, onOperation, onError, onHide } = props
+export function DiffPanel(props: GitViewProps & {
+  onHide?: () => void
+  onPartialApply?: (snapshot: string, hunk: number, lines?: number[]) => Promise<boolean>
+}) {
+  const { repository, status, selection, busy, onOperation, onError, onHide, onPartialApply } = props
   const [mode, setMode] = useState<DiffMode>(initialMode)
   const [response, setResponse] = useState<DiffResponse | null>(null)
   const [retry, setRetry] = useState(0)
+  const [openPartialFor, setOpenPartialFor] = useState<string | null>(null)
+  const partialId = useId()
   const editor = useRef<{ navigate: (direction: -1 | 1) => void }>(null)
   const path = selection?.path ?? null
   const originalPath = selection?.originalPath ?? null
   const kind = selection?.kind
-  const key = path && kind ? JSON.stringify([repository.id, path, originalPath, kind, retry]) : null
+  const selectionKey = path && kind ? JSON.stringify([repository.id, path, originalPath, kind]) : null
+  const key = selectionKey ? JSON.stringify([selectionKey, status?.revision, retry]) : null
 
   useEffect(() => {
     if (!key || path === null || !kind) return
@@ -58,7 +65,7 @@ export function DiffPanel(props: GitViewProps & { onHide?: () => void }) {
       if (active) setResponse({ key, path, error: errorMessage(error) })
     })
     return () => { active = false }
-  }, [key, path, originalPath, kind, repository.id, status?.revision])
+  }, [key, path, originalPath, kind, repository.id])
 
   const data = key && response?.key === key ? response.data : undefined
   const error = key && response?.key === key ? response.error : undefined
@@ -67,8 +74,13 @@ export function DiffPanel(props: GitViewProps & { onHide?: () => void }) {
     : null
   const textDiff = data && data === editorData
   const count = useMemo(() => data && !data.tooLarge ? changeCount(data.patch) : null, [data])
+  const hunks = useMemo(() => onPartialApply && kind !== 'conflict' && data && !data.binary && !data.tooLarge
+    ? selectableHunks(data.patch)
+    : [], [data, kind, onPartialApply])
   const staged = kind === 'staged'
   const stageLabel = staged ? 'Unstage file' : 'Stage file'
+  const partialLabel = staged ? 'Unstage changes' : 'Stage changes'
+  const partialOpen = openPartialFor !== null && openPartialFor === selectionKey
   const canStage = Boolean(selection && data && !busy && (data.patch || data.before !== data.after || data.binary || data.tooLarge))
   const fileName = path?.slice(path.lastIndexOf('/') + 1) ?? ''
   const directory = path?.slice(0, Math.max(path.lastIndexOf('/'), 0)) ?? ''
@@ -82,6 +94,17 @@ export function DiffPanel(props: GitViewProps & { onHide?: () => void }) {
   async function copyDiff() {
     if (!data) return
     await copyText(data.patch || data.after || data.before)
+  }
+
+  async function applyPartial(hunk: number, lines?: number[]) {
+    if (!data || !onPartialApply) return
+    try {
+      await onPartialApply(data.patch, hunk, lines)
+    } catch (error) {
+      onError(errorMessage(error))
+    } finally {
+      setRetry((current) => current + 1)
+    }
   }
 
   return (
@@ -111,6 +134,11 @@ export function DiffPanel(props: GitViewProps & { onHide?: () => void }) {
               <button type="button" className="gw-git-icon" aria-label="Inline diff" title="Inline diff" aria-pressed={mode === 'inline'} onClick={() => changeMode('inline')}><List size={15} /></button>
               <span className="gw-diff__divider" />
               <button type="button" className="gw-git-icon" aria-label="Copy diff" title="Copy diff" disabled={!data || (!data.patch && !data.after && !data.before)} onClick={() => void copyDiff().catch((error) => onError(errorMessage(error)))}><Copy size={14} /></button>
+              {hunks.length > 0 && (
+                <button type="button" className="gw-git-icon" aria-label={partialLabel} title={partialLabel} aria-expanded={partialOpen} aria-controls={partialOpen ? partialId : undefined} onClick={() => setOpenPartialFor(partialOpen ? null : selectionKey)}>
+                  <ListChecks size={15} />
+                </button>
+              )}
               <button type="button" className="gw-git-icon" aria-label={stageLabel} title={stageLabel} disabled={!canStage} onClick={() => void onOperation({ type: staged ? 'unstage' : 'stage', path: selection.path, originalPath })}>
                 {staged ? <Minus size={16} /> : <Plus size={16} />}
               </button>
@@ -155,6 +183,7 @@ export function DiffPanel(props: GitViewProps & { onHide?: () => void }) {
           patchPreview ? <pre className="gw-diff__patch">{patchPreview}</pre> : <p className="gw-diff__notice">No content changes.</p>
         )}
       </div>
+      {partialOpen && hunks.length > 0 && <PartialStaging key={key} disabled={busy} hunks={hunks} id={partialId} onApply={applyPartial} staged={staged} />}
     </section>
   )
 }

@@ -101,6 +101,19 @@ fn uses_legacy_cursor_cli_and_honors_explicit_override() {
     );
     assert_eq!(result[0].command, "custom-agent");
     assert!(result[0].installed);
+    let result = detect_agents(
+        path,
+        &HashMap::from([(
+            TerminalKind::Cursor,
+            CommandConfiguration {
+                command: String::new(),
+                args: vec!["argument with spaces".into()],
+            },
+        )]),
+    );
+    assert_eq!(result[0].command, "cursor-agent");
+    assert!(result[0].installed);
+
 }
 
 #[cfg(unix)]

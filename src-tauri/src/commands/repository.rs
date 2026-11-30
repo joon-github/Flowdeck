@@ -71,8 +71,8 @@ pub async fn repository_add(
     state: State<'_, Workspace>,
     path: String,
 ) -> Result<Repository, String> {
-    let mut metadata = repository::discover(Path::new(&path), state.path_env()).await?;
     let _registration = state.registration.lock().await;
+    let mut metadata = repository::discover(Path::new(&path), state.path_env()).await?;
     let mut projects = repository_list(state.clone());
     let existing = projects
         .iter()
@@ -119,6 +119,7 @@ pub async fn repository_remove(
         entry.watcher.lock().unwrap().take();
     }
     state.terminals.close_repository(&repository_id);
+    crate::ai::cancel(&repository_id);
     let _ = app.emit("repository:changed", &repository_id);
     Ok(())
 }

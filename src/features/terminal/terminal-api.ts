@@ -39,6 +39,7 @@ export const terminalApi = {
     kind: TerminalKind,
     configuration: CommandConfiguration | null,
     onEvent: (event: TerminalEvent) => void,
+    cwd?: string,
   ) {
     const stream = new Channel<TerminalEvent>()
     stream.onmessage = onEvent
@@ -48,6 +49,7 @@ export const terminalApi = {
       configuration,
       cols: 80,
       rows: 24,
+      cwd: cwd ?? null,
       stream,
     })
   },

@@ -2,6 +2,7 @@ use super::executor::{ExecutionError, PREVIEW_LIMIT, execute};
 use super::validate_path;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt;
 
@@ -78,7 +79,7 @@ pub(super) async fn existing_worktree_path(root: &Path, path: &str) -> Result<Pa
     Ok(canonical.join(joined.file_name().ok_or("Missing file name")?))
 }
 
-async fn worktree(root: &Path, path: &str) -> Result<Vec<u8>, ExecutionError> {
+async fn worktree(root: &Path, path: &str) -> Result<(Vec<u8>, &'static str), ExecutionError> {
     let file = existing_worktree_path(root, path)
         .await
         .map_err(ExecutionError::Failed)?;
@@ -87,7 +88,7 @@ async fn worktree(root: &Path, path: &str) -> Result<Vec<u8>, ExecutionError> {
         .map_err(file_error)?;
     if metadata.file_type().is_symlink() {
         let target = tokio::fs::read_link(file).await.map_err(file_error)?;
-        return Ok(target.as_os_str().as_encoded_bytes().to_vec());
+        return Ok((target.as_os_str().as_encoded_bytes().to_vec(), "120000"));
     }
     if !metadata.is_file() {
         return Err(ExecutionError::Failed(
@@ -117,7 +118,14 @@ async fn worktree(root: &Path, path: &str) -> Result<Vec<u8>, ExecutionError> {
         bytes.truncate(PREVIEW_LIMIT);
         return Err(ExecutionError::OutputLimit(bytes));
     }
-    Ok(bytes)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o100 != 0 {
+            return Ok((bytes, "100755"));
+        }
+    }
+    Ok((bytes, "100644"))
 }
 
 fn file_error(error: std::io::Error) -> ExecutionError {
@@ -141,11 +149,27 @@ pub(super) async fn blob(
     .map_err(ExecutionError::Failed)
 }
 
-fn new_patch(path: &str, content: &str) -> String {
-    let mut patch = format!(
-        "--- /dev/null\n+++ {}\n",
-        format_args!("{:?}", format!("b/{path}"))
-    );
+pub(super) fn quote_path(prefix: char, path: &str) -> String {
+    let mut quoted = format!("\"{prefix}/");
+    for byte in path.bytes() {
+        match byte {
+            b'\\' | b'"' => {
+                quoted.push('\\');
+                quoted.push(char::from(byte));
+            }
+            b' '..=b'~' => quoted.push(char::from(byte)),
+            _ => write!(quoted, "\\{byte:03o}").unwrap(),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn new_patch(path: &str, content: &str, mode: &str) -> String {
+    let old = quote_path('a', path);
+    let new = quote_path('b', path);
+    let mut patch =
+        format!("diff --git {old} {new}\nnew file mode {mode}\n--- /dev/null\n+++ {new}\n");
     if !content.is_empty() {
         let count = content.split_terminator('\n').count();
         patch.push_str(&format!("@@ -0,0 +1,{count} @@\n"));
@@ -187,7 +211,7 @@ async fn compute(
     kind: DiffKind,
 ) -> Result<GitDiff, ExecutionError> {
     if matches!(kind, DiffKind::Untracked) {
-        let bytes = match worktree(root, path).await {
+        let (bytes, mode) = match worktree(root, path).await {
             Ok(bytes) => bytes,
             Err(ExecutionError::OutputLimit(prefix)) => {
                 let Some(preview) = preview_text(&prefix) else {
@@ -197,7 +221,7 @@ async fn compute(
                         ..GitDiff::default()
                     });
                 };
-                let patch = new_patch(path, preview);
+                let patch = new_patch(path, preview, "100644");
                 return Ok(GitDiff {
                     patch,
                     too_large: true,
@@ -210,7 +234,7 @@ async fn compute(
             return Ok(GitDiff::binary(String::new()));
         };
         return Ok(GitDiff {
-            patch: new_patch(path, &after),
+            patch: new_patch(path, &after, mode),
             after,
             ..GitDiff::default()
         });
@@ -221,10 +245,17 @@ async fn compute(
     let mut args = vec![
         "-c",
         "core.quotePath=false",
+        "-c",
+        "diff.suppressBlankEmpty=false",
         "diff",
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
+        "--no-relative",
+        "--full-index",
+        "--output-indicator-new=+",
+        "--output-indicator-old=-",
+        "--output-indicator-context= ",
         "--find-renames",
     ];
     if staged {
@@ -298,7 +329,7 @@ async fn compute(
         {
             return Ok(Vec::new());
         }
-        worktree(root, path).await
+        worktree(root, path).await.map(|(bytes, _)| bytes)
     };
     let (before, after) = match tokio::try_join!(before, after) {
         Ok(pair) => pair,

@@ -67,6 +67,19 @@ fn resolve_executable(command: &str, path_env: &OsStr, cwd: &Path) -> Option<OsS
         .map(std::path::PathBuf::into_os_string)
 }
 
+fn agent_executable(
+    kind: TerminalKind,
+    configured: &str,
+    path_env: &OsStr,
+    cwd: &Path,
+) -> Option<(OsString, String)> {
+    let override_command = [configured];
+    let names = if configured.is_empty() { kind.executables() } else { &override_command };
+    names.iter().find_map(|name| {
+        resolve_executable(name, path_env, cwd).map(|program| (program, (*name).to_owned()))
+    })
+}
+
 pub fn detect_agents(
     path_env: &OsStr,
     configurations: &HashMap<TerminalKind, CommandConfiguration>,
@@ -79,21 +92,14 @@ pub fn detect_agents(
         TerminalKind::Opencode,
     ]
     .map(|kind| {
-        let mut candidates = kind.executables();
-        let override_command = configurations.get(&kind);
-        let configured_names;
-        if let Some(configuration) = override_command {
-            configured_names = [configuration.command.trim()];
-            candidates = &configured_names;
-        }
-        let resolved = candidates
-            .iter()
-            .find(|command| resolve_executable(command, path_env, &cwd).is_some());
-        AgentDetection {
-            kind,
-            command: resolved.unwrap_or(&candidates[0]).to_string(),
-            installed: resolved.is_some(),
-        }
+        let configured = configurations.get(&kind).map_or("", |config| config.command.trim());
+        let resolved = agent_executable(kind, configured, path_env, &cwd);
+        let installed = resolved.is_some();
+        let command = resolved.map_or_else(
+            || if configured.is_empty() { kind.executables()[0].to_owned() } else { configured.to_owned() },
+            |(_, name)| name,
+        );
+        AgentDetection { kind, command, installed }
     })
     .into_iter()
     .collect()
@@ -118,30 +124,24 @@ pub(super) fn prepare(
         );
         let display = name.to_string_lossy().into_owned();
         (name, display, args)
-    } else if let Some(configuration) = configuration {
+    } else {
+        let configuration = configuration.unwrap_or_else(|| CommandConfiguration {
+            command: String::new(),
+            args: Vec::new(),
+        });
         let command = configuration.command.trim();
         if command.len() > 4096
             || configuration.args.len() > 128
             || configuration.args.iter().map(String::len).sum::<usize>() > 32 * 1024
-            || configuration
-                .args
-                .iter()
-                .any(|argument| argument.contains('\0'))
+            || configuration.args.iter().any(|argument| argument.contains('\0'))
         {
             return Err("실행 파일이나 인수의 형식이 올바르지 않습니다.".into());
         }
-        let program = resolve_executable(command, path_env, cwd)
-            .ok_or_else(|| format!("실행 파일을 찾을 수 없습니다. {command}"))?;
-        (program, command.to_owned(), configuration.args)
-    } else {
-        let (program, display) = kind
-            .executables()
-            .iter()
-            .find_map(|name| {
-                resolve_executable(name, path_env, cwd).map(|program| (program, *name))
-            })
-            .ok_or_else(|| format!("{} 실행 파일을 찾을 수 없습니다.", kind.title()))?;
-        (program, display.to_owned(), Vec::new())
+        let (program, display) = agent_executable(kind, command, path_env, cwd).ok_or_else(|| {
+            if command.is_empty() { format!("{} 실행 파일을 찾을 수 없습니다.", kind.title()) }
+            else { format!("실행 파일을 찾을 수 없습니다. {command}") }
+        })?;
+        (program, display, configuration.args)
     };
 
     let title = if kind == TerminalKind::Custom {
@@ -158,5 +158,52 @@ pub(super) fn prepare(
     command.env("PATH", path_env);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
+    for (key, value) in utf8_locale(
+        std::env::var("LANG").ok().as_deref(),
+        std::env::var("LC_CTYPE").ok().as_deref(),
+        std::env::var("LC_ALL").ok().as_deref(),
+    ) {
+        command.env(key, value);
+    }
     Ok((command, display, title))
+}
+
+fn utf8_locale<'a>(lang: Option<&str>, lc_ctype: Option<&str>, lc_all: Option<&str>) -> Vec<(&'a str, &'a str)> {
+    let mut values = Vec::new();
+    if lc_all.is_some_and(|value| !is_utf8_locale(value)) {
+        values.push(("LC_ALL", "en_US.UTF-8"));
+    }
+    if !lc_all.is_some_and(is_utf8_locale) {
+        if !lang.is_some_and(is_utf8_locale) {
+            values.push(("LANG", "en_US.UTF-8"));
+        }
+        if lc_ctype.is_some_and(|value| !is_utf8_locale(value)) {
+            values.push(("LC_CTYPE", "en_US.UTF-8"));
+        }
+    }
+    values
+}
+
+fn is_utf8_locale(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && !value.eq_ignore_ascii_case("C")
+        && !value.eq_ignore_ascii_case("POSIX")
+        && value.to_ascii_lowercase().contains("utf")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf8_locale;
+
+    #[test]
+    fn missing_or_c_locale_becomes_utf8_without_replacing_korean_utf8() {
+        assert_eq!(utf8_locale(None, None, None), vec![("LANG", "en_US.UTF-8")]);
+        assert_eq!(utf8_locale(Some("C"), None, None), vec![("LANG", "en_US.UTF-8")]);
+        assert!(utf8_locale(Some("ko_KR.UTF-8"), None, None).is_empty());
+        assert_eq!(
+            utf8_locale(Some("ko_KR.UTF-8"), Some("C"), Some("POSIX")),
+            vec![("LC_ALL", "en_US.UTF-8"), ("LC_CTYPE", "en_US.UTF-8")]
+        );
+    }
 }

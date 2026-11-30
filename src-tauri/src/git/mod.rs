@@ -1,7 +1,11 @@
+mod commit_message;
+pub mod conflict;
 mod diff;
 mod executor;
 mod history;
+pub mod management;
 mod operations;
+pub mod partial;
 mod status;
 
 use executor::{OUTPUT_LIMIT, execute, git};
@@ -9,6 +13,7 @@ use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+pub use commit_message::{CommitSnapshot, commit_snapshot};
 pub use diff::{DiffKind, GitDiff, diff};
 pub use history::{Commit, HistoryFile, history, history_diff, history_files};
 pub use operations::{GitOperation, OperationResult, operate};
@@ -162,6 +167,91 @@ pub async fn check_ignored(
     }
     let stdout = output.success()?;
     Ok(stdout.iter().filter(|byte| **byte == 0).count() == paths.len())
+}
+
+pub struct HandoffPatches {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub staged_files: Vec<String>,
+    pub unstaged_files: Vec<String>,
+    pub untracked_files: Vec<String>,
+    pub conflict_files: Vec<String>,
+    pub staged: String,
+    pub unstaged: String,
+    pub truncated: bool,
+}
+
+pub async fn handoff_patches(root: &Path, path_env: &OsStr) -> Result<HandoffPatches, String> {
+    let head = rev_parse_head(root, path_env).await;
+    let before = porcelain(root, path_env).await?;
+    let parsed = status::parse(&before, "handoff", 0)?;
+    let mut truncated = false;
+    let staged = bounded_diff(root, path_env, ["diff", "--cached", "--no-ext-diff"], &mut truncated).await?;
+    let unstaged = bounded_diff(root, path_env, ["diff", "--no-ext-diff"], &mut truncated).await?;
+    let after_head = rev_parse_head(root, path_env).await;
+    let after = porcelain(root, path_env).await?;
+    if head != after_head || before != after {
+        return Err("인계를 준비하는 동안 Git 상태가 바뀌었습니다. 다시 시도하세요.".into());
+    }
+    Ok(HandoffPatches {
+        head,
+        branch: parsed.branch,
+        staged_files: names(&parsed.staged),
+        unstaged_files: names(&parsed.unstaged),
+        untracked_files: names(&parsed.untracked),
+        conflict_files: names(&parsed.conflicts),
+        staged,
+        unstaged,
+        truncated,
+    })
+}
+
+fn names(files: &[status::GitFile]) -> Vec<String> {
+    files.iter().map(|file| file.path.clone()).collect()
+}
+
+async fn porcelain(root: &Path, path_env: &OsStr) -> Result<Vec<u8>, String> {
+    git(
+        root,
+        path_env,
+        [
+            "-c",
+            "status.renames=true",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=all",
+            "-z",
+        ],
+    )
+    .await
+}
+
+async fn rev_parse_head(root: &Path, path_env: &OsStr) -> Option<String> {
+    let bytes = git(root, path_env, ["rev-parse", "HEAD"]).await.ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+async fn bounded_diff(
+    root: &Path,
+    path_env: &OsStr,
+    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    truncated: &mut bool,
+) -> Result<String, String> {
+    const LIMIT: usize = 256 * 1024;
+    match execute(root, path_env, arguments, None, LIMIT).await {
+        Ok(output) => Ok(String::from_utf8_lossy(&output.success()?).into_owned()),
+        Err(executor::ExecutionError::OutputLimit(bytes)) => {
+            *truncated = true;
+            Ok(format!(
+                "{}\n\n[diff truncated]\n",
+                String::from_utf8_lossy(&bytes)
+            ))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn validate_path(path: &str) -> Result<(), String> {

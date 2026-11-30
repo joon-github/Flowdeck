@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Branch, Commit, FileSelection, GitDiff, GitOperation, GitStatus, HistoryFile, OperationResult, Preferences, Repository } from './types';
+import type { Branch, Commit, ConflictData, ConflictResolution, FileSelection, GitDiff, GitOperation, GitStatus, HistoryFile, OperationResult, Preferences, Repository, StashAction, StashEntry, WorktreeEntry } from './types';
 
 export const nativeAvailable = isTauri();
 export const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -14,6 +14,20 @@ export const api = {
   openFile: (repositoryId: string, path: string, reveal: boolean) => invoke<void>('repository_open_file', { repositoryId, path, reveal }),
   status: (repositoryId: string) => invoke<GitStatus>('git_status', { repositoryId }),
   diff: (repositoryId: string, selection: FileSelection) => invoke<GitDiff>('git_diff', { repositoryId, ...selection }),
+  applyPartial: (repositoryId: string, selection: FileSelection, snapshot: string, hunk: number, lines?: number[]) =>
+    invoke<void>('git_apply_partial', { repositoryId, ...selection, snapshot, hunk, lines }),
+  conflict: (repositoryId: string, path: string) => invoke<ConflictData>('git_conflict', { repositoryId, path }),
+  resolveConflict: (repositoryId: string, path: string, snapshot: string, resolution: ConflictResolution) =>
+    invoke<void>('git_conflict_resolve', { repositoryId, path, snapshot, resolution }),
+  stashes: (repositoryId: string) => invoke<StashEntry[]>('git_stashes', { repositoryId }),
+  stashChange: (repositoryId: string, action: StashAction) => invoke<void>('git_stash_change', { repositoryId, action }),
+  worktrees: (repositoryId: string) => invoke<WorktreeEntry[]>('git_worktrees', { repositoryId }),
+  worktreeCreate: (repositoryId: string, parent: string, folder: string, branch?: string | null, createBranch = false) =>
+    invoke<string>('git_worktree_create', { repositoryId, parent, folder, branch, createBranch }),
+  worktreeOpen: (repositoryId: string, path: string) =>
+    invoke<void>('git_worktree_open', { repositoryId, path }),
+  worktreeRemove: (repositoryId: string, path: string) =>
+    invoke<void>('git_worktree_remove', { repositoryId, path }),
   history: (repositoryId: string) => invoke<Commit[]>('git_history', { repositoryId }),
   historyFiles: (repositoryId: string, hash: string) => invoke<HistoryFile[]>('git_history_files', { repositoryId, hash }),
   historyDiff: (repositoryId: string, hash: string, file: HistoryFile) =>

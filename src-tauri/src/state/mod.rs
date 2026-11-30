@@ -6,8 +6,9 @@ use crate::{
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, RwLock,
+        Arc, Mutex as SyncMutex, OnceLock, RwLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -21,6 +22,7 @@ pub struct Workspace {
     pub terminals: TerminalManager,
     fallback_path: OsString,
     login_path: Arc<OnceLock<OsString>>,
+    shared_operations: SyncMutex<HashMap<PathBuf, Weak<Mutex<()>>>>,
     status_limit: Semaphore,
     next_revision: AtomicU64,
 }
@@ -46,6 +48,7 @@ impl Workspace {
             repositories: RwLock::default(),
             active: RwLock::default(),
             registration: Mutex::new(()),
+            shared_operations: SyncMutex::default(),
             status_limit: Semaphore::new(3),
             next_revision: AtomicU64::new(1),
         }
@@ -62,6 +65,17 @@ impl Workspace {
             .get(id)
             .cloned()
             .ok_or_else(|| "프로젝트를 찾을 수 없습니다.".into())
+    }
+
+    pub fn shared_operation(&self, git_dir: &Path) -> Arc<Mutex<()>> {
+        let mut operations = self.shared_operations.lock().unwrap();
+        operations.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = operations.get(git_dir).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        operations.insert(git_dir.to_owned(), Arc::downgrade(&lock));
+        lock
     }
 
     pub async fn refresh(

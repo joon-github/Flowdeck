@@ -1,0 +1,108 @@
+.git-management-dialog {
+  width: min(620px, 92vw);
+}
+
+.git-management-body,
+.git-management-list {
+  display: grid;
+  gap: 9px;
+}
+
+.git-management-body {
+  margin-top: 12px;
+}
+
+.git-management-list ul {
+  list-style: none;
+  max-height: min(284px, 32vh);
+  overflow-y: auto;
+}
+
+.git-management-list li {
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  padding: 7px 0;
+}
+
+.git-management-item {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.git-management-name {
+  font-weight: 620;
+}
+
+.git-management-actions,
+.git-management-form-line,
+.git-management-folder {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.git-management-form-line {
+  margin-top: 4px;
+}
+
+.git-management-dialog .git-management-form-line label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+}
+
+.git-management-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.git-management-actions button {
+  min-height: 26px;
+  min-width: max-content;
+}
+
+.git-management-actions button.negative:not(:disabled) {
+  color: var(--negative);
+}
+
+.git-management-create {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.git-management-folder,
+.git-management-fields {
+  margin-top: 7px;
+}
+
+.git-management-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.git-management-dialog h3 {
+  font-size: inherit;
+  font-weight: 660;
+}
+
+.git-management-path {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .git-management-list li {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+}

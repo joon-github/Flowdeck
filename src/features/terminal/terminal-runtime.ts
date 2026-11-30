@@ -1,7 +1,7 @@
 import type { TerminalEmulator } from './TerminalEmulator'
 import { create } from 'zustand'
 import { terminalApi } from './terminal-api'
-import type { CommandConfiguration, TerminalKind, TerminalSession } from './terminal-api'
+import type { CommandConfiguration, TerminalEvent, TerminalKind, TerminalSession } from './terminal-api'
 
 interface TerminalWorkspace {
   sessions: TerminalSession[]
@@ -59,7 +59,8 @@ export async function startTerminal(
   kind: TerminalKind,
   configuration: CommandConfiguration | null,
   split = false,
-) {
+  cwd?: string,
+): Promise<string | undefined> {
   const generation = runningObservers.get(repositoryId)?.generation
   const stillRegistered = () => runningObservers.get(repositoryId)?.generation === generation
   const { TerminalEmulator } = await import('./TerminalEmulator')
@@ -69,9 +70,12 @@ export async function startTerminal(
     sessions: current.sessions.map((session) => session.id === ended.id ? ended : session),
   })))
   try {
-    const session = await terminalApi.create(repositoryId, kind, configuration, (event) => {
+    const receive = (event: TerminalEvent) => {
       if (stillRegistered()) emulator.receive(event)
-    })
+    }
+    const session = cwd
+      ? await terminalApi.create(repositoryId, kind, configuration, receive, cwd)
+      : await terminalApi.create(repositoryId, kind, configuration, receive)
     if (!stillRegistered()) {
       emulator.dispose()
       await terminalApi.close(repositoryId, session.id).catch(() => undefined)
@@ -88,10 +92,20 @@ export async function startTerminal(
         focusedId: info.id,
       }
     })
+    return info.id
   } catch (error) {
     emulator.dispose()
     throw error
   }
+}
+
+export function setTerminalTitle(repositoryId: string, sessionId: string, title: string) {
+  const next = title.trim()
+  if (!next || next.length > 80) return
+  update(repositoryId, (current) => ({
+    ...current,
+    sessions: current.sessions.map((session) => session.id === sessionId ? { ...session, title: next } : session),
+  }))
 }
 
 export function selectTerminal(repositoryId: string, sessionId: string) {

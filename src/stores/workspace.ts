@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { GitStatus, Preferences, ProjectLayout, ProjectUI, Repository } from '../services/tauri/types';
+import type { AgentCommands, GitStatus, Preferences, ProjectLayout, ProjectUI, Repository } from '../services/tauri/types';
 
 const baseLayout: ProjectLayout = {
   sidebar: true, terminal: true, diff: true, expanded: false,
@@ -11,6 +11,7 @@ const initialPreferences: Preferences = {
   theme: 'dark',
   separateUntracked: false,
   agentCommands: {},
+  projectAgentCommands: {},
   activeId: null,
   projects: {},
   recent: [],
@@ -50,6 +51,8 @@ interface State {
   putStatus: (status: GitStatus) => void;
   setBusy: (id: string, busy: boolean) => void;
   setRunning: (id: string, running: boolean) => void;
+  agentCommandsFor: (rootPath: string) => AgentCommands;
+  saveProjectAgents: (rootPath: string, commands: AgentCommands) => void;
   editPreferences: (patch: Partial<Preferences>) => void;
   editProject: (id: string, patch: Partial<ProjectUI>) => void;
   editLayout: (id: string, patch: Partial<ProjectLayout>) => void;
@@ -121,6 +124,16 @@ export const useWorkspace = create<State>()((set, get) => ({
     ? { busy: { ...state.busy, [id]: busy } } : state),
   setRunning: (id, running) => set((state) => state.repositories.some((repo) => repo.id === id) && Boolean(state.running[id]) !== running
     ? { running: { ...state.running, [id]: running } } : state),
+  agentCommandsFor: (rootPath) => {
+    const { agentCommands, projectAgentCommands } = get().preferences;
+    return { ...agentCommands, ...projectAgentCommands[rootPath] };
+  },
+  saveProjectAgents: (rootPath, commands) => set(({ preferences }) => {
+    const projectAgentCommands = { ...preferences.projectAgentCommands };
+    if (Object.keys(commands).length) projectAgentCommands[rootPath] = commands;
+    else delete projectAgentCommands[rootPath];
+    return { preferences: { ...preferences, projectAgentCommands } };
+  }),
   editPreferences: (patch) => set((state) => ({ preferences: { ...state.preferences, ...patch } })),
   editProject: (id, patch) => set((state) => {
     if (!state.repositories.some((repo) => repo.id === id)) return state;

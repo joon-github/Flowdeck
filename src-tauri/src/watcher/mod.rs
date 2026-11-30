@@ -22,6 +22,12 @@ struct Batch {
 fn metadata_path(path: &Path, git_dir: &Path) -> Option<bool> {
     let suffix = path.strip_prefix(git_dir).ok()?;
     let first = suffix.components().next()?.as_os_str().to_str()?;
+    if first == "logs" {
+        return Some(suffix == Path::new("logs/refs/stash"));
+    }
+    if first == "worktrees" {
+        return Some(suffix.components().count() <= 2);
+    }
     Some(matches!(
         first,
         "index"
@@ -84,11 +90,15 @@ pub fn attach(app: &AppHandle, repository: &Arc<RegisteredRepository>) -> Result
         watcher
             .watch(git_dir, RecursiveMode::NonRecursive)
             .map_err(|e| e.to_string())?;
-        let refs = git_dir.join("refs");
-        if refs.is_dir() {
-            watcher
-                .watch(&refs, RecursiveMode::Recursive)
-                .map_err(|e| e.to_string())?;
+        for (directory, recursion) in [
+            ("refs", RecursiveMode::Recursive),
+            ("logs/refs", RecursiveMode::NonRecursive),
+            ("worktrees", RecursiveMode::NonRecursive),
+        ] {
+            let path = git_dir.join(directory);
+            if path.is_dir() {
+                watcher.watch(&path, recursion).map_err(|e| e.to_string())?;
+            }
         }
     }
     let app = app.clone();
@@ -171,6 +181,17 @@ mod tests {
         let index = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(git_dir.join("index"));
         record_event(index, root, &git_dir, common, &mut batch);
         assert!(batch.metadata);
+    }
+
+    #[test]
+    fn tracks_stash_reflog_and_worktree_registration_without_sibling_index_updates() {
+        let git_dir = Path::new("/workspace/main/.git");
+        for changed in ["logs/refs/stash", "worktrees/next"] {
+            assert_eq!(metadata_path(&git_dir.join(changed), git_dir), Some(true));
+        }
+        for changed in ["logs/HEAD", "worktrees/next/index"] {
+            assert_eq!(metadata_path(&git_dir.join(changed), git_dir), Some(false));
+        }
     }
 
     #[tokio::test]

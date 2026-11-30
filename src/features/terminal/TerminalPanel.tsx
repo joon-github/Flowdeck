@@ -1,15 +1,20 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { ask } from '@tauri-apps/plugin-dialog'
-import { ChevronDown, ChevronUp, Columns2, ExternalLink, Maximize2, Minimize2, Plus, Search, SquareTerminal, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Columns2, CornerDownRight, ExternalLink, GitFork, Maximize2, Minimize2, Plus, Search, SquareTerminal, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
+import { AgentHandoffButton } from '../context-handoff/AgentHandoff'
+import { SessionForkDialog } from '../session-fork/SessionForkDialog'
+import { forkApi, forkLabel } from '../session-fork/fork-api'
+import type { ForkRecord } from '../session-fork/fork-api'
+import type { HandoffLink } from '../context-handoff/AgentHandoff'
 import { TerminalPane } from './TerminalPane'
 import { terminalApi } from './terminal-api'
 import type { AgentCommands, AgentDetection, AgentKind, CommandConfiguration, TerminalKind, TerminalSession } from './terminal-api'
 import {
-  closeTerminal, getTerminalEmulator, selectTerminal, startTerminal,
+  closeTerminal, getTerminalEmulator, selectTerminal, setTerminalTitle, startTerminal,
   toggleTerminalSplit, useTerminalWorkspace, watchTerminalRunning,
 } from './terminal-runtime'
 import '@xterm/xterm/css/xterm.css'
@@ -57,6 +62,15 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
   const [custom, setCustom] = useState(false)
   const [customName, setCustomName] = useState('')
   const [customArgs, setCustomArgs] = useState('')
+  const [handoff, setHandoff] = useState<{ id: string, exporting: boolean } | null>(null)
+  const [forks, setForks] = useState<Record<string, ForkRecord>>({})
+  const [forking, setForking] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [menu, setMenu] = useState<{ id: string, x: number, y: number } | null>(null)
+  const [links, setLinks] = useState<Record<string, HandoffLink>>({})
+  const [history, setHistory] = useState<HandoffLink | null>(null)
+  const [notice, setNotice] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
   const tabs = useRef<HTMLDivElement>(null)
   const main = sessions.find((session) => session.id === primaryId)
@@ -66,6 +80,26 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
   useEffect(() => {
     watchTerminalRunning(repositoryId, onRunningChange)
   }, [onRunningChange, repositoryId])
+  useEffect(() => {
+    let cancelled = false
+    void forkApi.lineage(repositoryId).then((records) => {
+      if (cancelled) return
+      setForks(Object.fromEntries(records.flatMap((record) => record.targetTerminalId ? [[record.targetTerminalId, record] as const] : [])))
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [repositoryId])
+
+  useEffect(() => {
+    if (!menu) return
+    const closeMenu = () => setMenu(null)
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') closeMenu() }
+    window.addEventListener('mousedown', closeMenu)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', closeMenu)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [menu])
 
   useEffect(() => {
     if (!focusedId || !find) return
@@ -164,8 +198,25 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
     else search?.findNext(query)
   }
 
+  const linked = (session: TerminalSession) => links[session.id]
   const pane = (session: TerminalSession) => (
     <div id={`gw-terminal-panel-${session.id}`} className="gw-terminal-wrapper" role="tabpanel" aria-labelledby={`gw-terminal-tab-${session.id}`}>
+      {forks[session.id] && (
+        <div className="gw-terminal-handoff-banner">
+          <GitFork size={13} aria-hidden="true" />
+          <span>{forkLabel[forks[session.id].sourceProvider]} 세션에서 분기됨. {forks[session.id].mode === 'native' ? 'Native Fork' : '컨텍스트 기반 분기'}</span>
+          <button type="button" onClick={() => selectTerminal(repositoryId, forks[session.id].sourceTerminalId)}>원본 세션 보기</button>
+          {forks[session.id].contextPath && <button type="button" onClick={() => setNotice(forks[session.id].contextPath ?? '')}>컨텍스트 보기</button>}
+        </div>
+      )}
+      {linked(session) && (
+        <div className="gw-terminal-handoff-banner">
+          <CornerDownRight size={13} aria-hidden="true" />
+          <span>{linked(session).sourceTitle}에서 작업 내역을 전달받았습니다. {linked(session).summary}</span>
+          <button type="button" onClick={() => setHistory(linked(session))}>내역 보기</button>
+          <button type="button" onClick={() => selectTerminal(repositoryId, linked(session).sourceSessionId)}>원본 터미널로 이동</button>
+        </div>
+      )}
       <TerminalPane
         key={session.id}
         session={session}
@@ -190,7 +241,16 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
         <span className="gw-terminal-label">터미널</span>
         <div className="gw-terminal-tabs" ref={tabs} role="tablist" aria-label="터미널 세션" onKeyDown={navigateTabs}>
           {sessions.map((session) => (
-            <div className="gw-terminal-tab" data-selected={focusedId === session.id} key={session.id}>
+            <div
+              className="gw-terminal-tab"
+              data-selected={focusedId === session.id}
+              key={session.id}
+              onContextMenu={(event) => {
+                if (session.type !== 'codex' && session.type !== 'claude' && session.type !== 'cursor') return
+                event.preventDefault()
+                setMenu({ id: session.id, x: event.clientX, y: event.clientY })
+              }}
+            >
               <button
                 id={`gw-terminal-tab-${session.id}`}
                 type="button"
@@ -209,6 +269,29 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
                 <span className="gw-terminal-state" data-status={session.status} aria-hidden="true" />
                 {session.title}
               </button>
+              {forks[session.id] && (
+                <span className="gw-terminal-mark" title={`${forkLabel[forks[session.id].sourceProvider]} 세션에서 분기됨\n원본 세션: ${forks[session.id].sourceTerminalId}\n분기 시점: ${new Date(forks[session.id].createdAt * 1000).toLocaleString()}\n방식: ${forks[session.id].mode === 'native' ? 'Native Fork' : '컨텍스트 기반 분기'}\n작업 환경: ${forks[session.id].workspaceMode === 'same-worktree' ? '동일 Worktree' : '새 Worktree'}\n${forks[session.id].note}`}>
+                  <GitFork size={12} aria-hidden="true" />
+                </span>
+              )}
+              {linked(session) && (
+                <span className="gw-terminal-mark" title={`이전 Agent: ${linked(session).sourceTitle}\n인계 시각: ${new Date(linked(session).createdAt).toLocaleString()}\n${linked(session).contextPath}`}>
+                  <CornerDownRight size={12} aria-hidden="true" />
+                </span>
+              )}
+              {(session.type === 'codex' || session.type === 'claude' || session.type === 'cursor') && (
+                <AgentHandoffButton
+                  repositoryId={repositoryId}
+                  session={session}
+                  open={handoff?.id === session.id}
+                  exporting={handoff?.id === session.id && handoff.exporting}
+                  agentCommands={agentCommands}
+                  onOpenChange={(open) => setHandoff(open ? { id: session.id, exporting: false } : null)}
+                  onLinked={(targetId, link) => setLinks((current) => ({ ...current, [targetId]: link }))}
+                  onExported={(path) => setNotice(path)}
+                  onError={onError}
+                />
+              )}
               <button
                 type="button"
                 className="gw-terminal-icon gw-terminal-close"
@@ -273,6 +356,24 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
         </div>
       </div>
 
+      {notice && <p className="gw-terminal-ended">컨텍스트를 저장했습니다. {notice}</p>}
+      {menu && (
+        <div
+          className="gw-terminal-menu gw-terminal-context-menu"
+          style={{ left: menu.x, top: menu.y }}
+          role="menu"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { setForking(menu.id); setMenu(null) }}><GitFork size={14} /> 세션 분기</button>
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { setHandoff({ id: menu.id, exporting: false }); setMenu(null) }}>다른 Agent로 이어서 작업</button>
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { setHandoff({ id: menu.id, exporting: true }); setMenu(null) }}>세션 컨텍스트 내보내기</button>
+          <div className="gw-terminal-menu-separator" />
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { toggleTerminalSplit(repositoryId); setMenu(null) }}>터미널 분할</button>
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { const session = sessions.find((item) => item.id === menu.id); setRenameValue(session?.title ?? ''); setRenaming(menu.id); setMenu(null) }}>이름 변경</button>
+          <button type="button" className="gw-terminal-menu-item" role="menuitem" onClick={() => { const session = sessions.find((item) => item.id === menu.id); setMenu(null); if (session) void close(session) }}>터미널 닫기</button>
+        </div>
+      )}
+
       {find && main && (
         <div className="gw-terminal-search">
           <input
@@ -313,6 +414,43 @@ export function TerminalPanel({ repositoryId, expanded, onToggleExpanded, onRunn
           <span>이 프로젝트의 셸 또는 에이전트를 실행하세요.</span>
         </div>
       )}
+
+      {forking && sessions.some((session) => session.id === forking) && (
+        <SessionForkDialog
+          repositoryId={repositoryId}
+          session={sessions.find((session) => session.id === forking)!}
+          titles={sessions.map((session) => session.title)}
+          agentCommands={agentCommands}
+          onClose={() => setForking(null)}
+          onForked={(terminalId, record) => setForks((current) => ({ ...current, [terminalId]: record }))}
+          onError={onError}
+        />
+      )}
+      <Dialog.Root open={renaming !== null} onOpenChange={(open) => { if (!open) setRenaming(null) }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="gw-terminal-dialog-overlay" />
+          <Dialog.Content className="gw-terminal-dialog">
+            <Dialog.Title className="gw-terminal-dialog-title">이름 변경</Dialog.Title>
+            <form onSubmit={(event) => { event.preventDefault(); if (renaming) setTerminalTitle(repositoryId, renaming, renameValue); setRenaming(null) }}>
+              <label>터미널 이름<input aria-label="터미널 이름" value={renameValue} onChange={(event) => setRenameValue(event.target.value)} /></label>
+              <div className="gw-terminal-dialog-actions"><button type="submit">저장</button></div>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+      <Dialog.Root open={history !== null} onOpenChange={(open) => { if (!open) setHistory(null) }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="gw-terminal-dialog-overlay" />
+          <Dialog.Content className="gw-terminal-dialog">
+            <Dialog.Title className="gw-terminal-dialog-title">전달한 컨텍스트</Dialog.Title>
+            <Dialog.Description className="gw-terminal-dialog-note">{history?.contextPath}</Dialog.Description>
+            <textarea readOnly aria-label="전달한 컨텍스트" value={history?.markdown ?? ''} rows={12} />
+            <div className="gw-terminal-dialog-actions">
+              <Dialog.Close asChild><button type="button">닫기</button></Dialog.Close>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       <Dialog.Root open={custom} onOpenChange={setCustom}>
         <Dialog.Portal>

@@ -105,7 +105,7 @@
   gap: 2px;
 }
 
-.gw-diff__tools .gw-git-icon[aria-pressed='true'] {
+.gw-diff__tools .gw-git-icon:is([aria-pressed='true'], [aria-expanded='true']) {
   background: var(--selection);
   color: var(--accent);
 }
@@ -323,6 +323,114 @@
   background: var(--raised);
   border-bottom: 1px solid var(--line);
   padding-block: 7px;
+}
+
+.gw-partial {
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  max-height: min(50%, 330px);
+  min-height: 0;
+}
+
+.gw-partial__toolbar,
+.gw-partial__actions,
+.gw-partial__pages {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+
+.gw-partial__toolbar {
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 6px 9px;
+}
+
+.gw-partial__toolbar select {
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  flex: 0 1 auto;
+  font: 11px var(--mono, monospace);
+  max-width: 100%;
+  min-height: 27px;
+  min-width: 0;
+  padding-inline: 5px;
+}
+
+.gw-partial__count {
+  font-variant-numeric: tabular-nums;
+  margin-inline-start: 5px;
+}
+
+.gw-partial__lines {
+  display: grid;
+  grid-template-columns: max-content;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.gw-partial__line {
+  align-items: center;
+  display: grid;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 11px;
+  grid-template-columns: 30px 36px 36px 19px 1fr;
+  min-height: 23px;
+  min-width: 100cqi;
+  padding-inline-end: 10px;
+  white-space: pre;
+}
+
+.gw-partial__lines {
+  container-type: inline-size;
+}
+
+.gw-partial__line:is([data-change='added'], [data-change='removed']) {
+  background: color-mix(in srgb, var(--line-color) 10%, var(--surface));
+  cursor: pointer;
+}
+
+.gw-partial__line[data-change='added'] { --line-color: var(--positive); }
+.gw-partial__line[data-change='removed'] { --line-color: var(--negative); }
+
+.gw-partial__line:is(:hover, :has(input:checked)):is([data-change='added'], [data-change='removed']) {
+  background: color-mix(in srgb, var(--line-color) 20%, var(--surface));
+}
+
+.gw-partial__line-number {
+  color: var(--muted);
+  padding-inline-end: 6px;
+  text-align: end;
+}
+
+.gw-partial__marker { color: var(--line-color, var(--muted)); text-align: center; }
+.gw-partial__line[data-change='marker'] code { color: var(--muted); }
+
+.gw-partial__check {
+  display: flex;
+  justify-content: center;
+}
+
+.gw-partial__check input {
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.gw-partial__pages {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  flex: none;
+  justify-content: flex-end;
+  padding: 2px 9px;
 }
 
 @media (max-width: 800px) {

@@ -121,11 +121,15 @@
 
 .gw-terminal-actions { color: var(--gw-terminal-muted); gap: 1px; }
 .gw-terminal-dropdown-trigger { width: 17px; margin-left: -3px; }
-.gw-terminal-close { width: 20px; height: 21px; opacity: 0; }
+.gw-terminal-close, .gw-terminal-handoff { width: 20px; height: 21px; opacity: 0; }
+.gw-terminal-mark { display: inline-grid; width: 14px; height: 14px; place-items: center; }
 
 .gw-terminal-tab:hover .gw-terminal-close,
 .gw-terminal-tab:focus-within .gw-terminal-close,
-.gw-terminal-tab[data-selected='true'] .gw-terminal-close {
+.gw-terminal-tab[data-selected='true'] .gw-terminal-close,
+.gw-terminal-tab:hover .gw-terminal-handoff,
+.gw-terminal-tab:focus-within .gw-terminal-handoff,
+.gw-terminal-tab[data-selected='true'] .gw-terminal-handoff {
   opacity: 1;
 }
 
@@ -196,6 +200,7 @@
 }
 
 .gw-terminal-menu { min-width: 203px; padding: 4px; }
+.gw-terminal-context-menu .gw-terminal-menu-item { width: 100%; text-align: left; }
 .gw-terminal-menu-item {
   display: flex;
   align-items: center;

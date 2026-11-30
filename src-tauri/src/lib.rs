@@ -1,13 +1,17 @@
+mod ai;
 mod commands;
+mod context;
 mod git;
 mod repository;
+mod session;
 mod settings;
 mod state;
 mod terminal;
 mod watcher;
 
 use commands::{
-    git as git_commands, repository as repository_commands, terminal as terminal_commands,
+    ai as ai_commands, context as context_commands, git as git_commands,
+    repository as repository_commands, session as session_commands, terminal as terminal_commands,
 };
 use state::Workspace;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +83,15 @@ pub fn run() {
             git_commands::git_branches,
             git_commands::git_remotes,
             git_commands::git_operate,
+            git_commands::git_apply_partial,
+            git_commands::git_conflict,
+            git_commands::git_conflict_resolve,
+            git_commands::git_stashes,
+            git_commands::git_stash_change,
+            git_commands::git_worktrees,
+            git_commands::git_worktree_create,
+            git_commands::git_worktree_open,
+            git_commands::git_worktree_remove,
             git_commands::git_history,
             git_commands::git_history_files,
             git_commands::git_history_diff,
@@ -91,6 +104,18 @@ pub fn run() {
             terminal_commands::terminal_list,
             terminal_commands::terminal_detect_agents,
             terminal_commands::terminal_install_docs,
+            context_commands::context_list_sessions,
+            context_commands::context_preview_handoff,
+            context_commands::context_commit_handoff,
+            context_commands::context_delete_handoff,
+            ai_commands::ai_generate_commit_message,
+            ai_commands::ai_cancel_commit_message,
+            ai_commands::ai_clear_cooldown,
+            session_commands::session_fork_capabilities,
+            session_commands::session_plan_fork,
+            session_commands::session_attach_fork,
+            session_commands::session_note_fork_session,
+            session_commands::session_fork_lineage,
         ])
         .build(tauri::generate_context!())
         .expect("could not build GitWorkspace");
@@ -114,7 +139,10 @@ pub fn run() {
                 api.prevent_exit();
                 confirm_terminal_exit(handle);
             }
-            RunEvent::Exit => workspace.terminals.close_all(),
+            RunEvent::Exit => {
+                ai::shutdown();
+                workspace.terminals.close_all();
+            }
             _ => {}
         }
     });
