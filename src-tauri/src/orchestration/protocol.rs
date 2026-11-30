@@ -1,6 +1,7 @@
 use super::{
     approval::{self, Request},
-    usage::Observation,
+    model::{OutputBlock, OutputKind},
+    usage::{OUTPUT_CHAR_LIMIT, Observation},
 };
 use crate::context::AgentProvider as Provider;
 use serde_json::{Value, json};
@@ -34,7 +35,7 @@ pub(super) struct Update {
     pub messages: Vec<Value>,
     pub approval: Option<Request>,
     pub revoke: Option<Value>,
-    pub lines: Vec<String>,
+    pub lines: Vec<OutputBlock>,
     pub done: bool,
 }
 
@@ -360,10 +361,10 @@ impl Protocol {
                     match event["sessionUpdate"].as_str() {
                         Some("agent_message_chunk") if event["content"]["type"] == "text" => {
                             if let Some(text) = event["content"]["text"].as_str() {
-                                self.cursor_text.push_str(text);
-                                if self.cursor_text.len() >= 8_000 {
-                                    self.flush_cursor(observation, &mut update.lines);
-                                }
+                                // Keep each response together through code fences and tables.
+                                let remaining = OUTPUT_CHAR_LIMIT * 4 - self.cursor_text.len();
+                                let end = text.floor_char_boundary(text.len().min(remaining));
+                                self.cursor_text.push_str(&text[..end]);
                             }
                         }
                         Some("tool_call" | "tool_call_update") => {
@@ -391,8 +392,11 @@ impl Protocol {
         update
     }
 
-    fn flush_cursor(&mut self, observation: &mut Observation, lines: &mut Vec<String>) {
-        observation.append(&std::mem::take(&mut self.cursor_text), lines);
+    pub(super) fn flush_cursor(&mut self, observation: &mut Observation, lines: &mut Vec<OutputBlock>) {
+        if !self.cursor_text.is_empty() {
+            observation.append(OutputKind::Assistant, &self.cursor_text, lines);
+            self.cursor_text.clear();
+        }
     }
 
     fn remember_cursor(&mut self, value: &Value) {
@@ -457,11 +461,11 @@ fn protocol_error(observation: &mut Observation, detail: &str) -> Update {
         done: true,
         ..Update::default()
     };
-    observation.append(detail, &mut update.lines);
+    observation.append(OutputKind::Status, detail, &mut update.lines);
     update
 }
 
-fn codex_failure(observation: &mut Observation, error: &Value) -> Vec<String> {
+fn codex_failure(observation: &mut Observation, error: &Value) -> Vec<OutputBlock> {
     let reason = error["codexErrorInfo"].as_str();
     let message = if matches!(reason, Some("usageLimitExceeded" | "usageLimitReached")) {
         json!("usage_limit_reached")

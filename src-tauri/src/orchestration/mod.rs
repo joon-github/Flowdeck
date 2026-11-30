@@ -443,8 +443,10 @@ impl Manager {
                     repository_id: task.repository_id.clone(),
                     task_id: task.id.clone(),
                     attempt_id: task.id.clone(),
-                    text: input.into(),
-                    user: true,
+                    block: OutputBlock {
+                        kind: OutputKind::User,
+                        text: input.into(),
+                    },
                 },
             );
         }

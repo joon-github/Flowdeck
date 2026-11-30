@@ -6,9 +6,13 @@ import { failoverApi } from '../../services/tauri/failover'
 import { runningTask } from './model'
 import type { AgentUsage, ApprovalList, FailoverSettings, ManagedTask, TaskOutput } from '../../services/tauri/failover'
 
+type OutputEntry = Pick<TaskOutput, 'kind' | 'text'> & { id: number }
+const outputLimit = 24_000
+const maxOutputEntries = 200
+
 interface ManagedState {
   tasks: Record<string, ManagedTask>
-  output: Record<string, string>
+  output: Record<string, OutputEntry[]>
   drafts: Record<string, string>
   hidden: string[]
   selected: Record<string, string | undefined>
@@ -22,6 +26,19 @@ interface ManagedState {
 }
 
 const runningObservers = new Map<string, (id: string, running: boolean) => void>()
+
+function appendOutput(entries: OutputEntry[], { kind, text }: TaskOutput) {
+  const entry = { id: (entries.at(-1)?.id ?? 0) + 1, kind, text }
+  const oldest = Math.max(0, entries.length - maxOutputEntries + 1)
+  let retainedLength = text.length
+  let start = entries.length
+  while (start > oldest) {
+    retainedLength += entries[start - 1].text.length
+    if (retainedLength > outputLimit) break
+    start -= 1
+  }
+  return [...entries.slice(start), entry]
+}
 
 const store = create<ManagedState>((set) => ({
   tasks: {}, output: {}, drafts: {}, hidden: [], selected: {}, usage: [], approvals: {},
@@ -59,7 +76,7 @@ function subscribe() {
       store.setState((state) => ({
         output: {
           ...state.output,
-          [payload.taskId]: `${state.output[payload.taskId] ?? ''}${payload.user ? `> ${payload.text.replaceAll('\n', '\n> ')}` : payload.text}\n\n`.slice(-24_000),
+          [payload.taskId]: appendOutput(state.output[payload.taskId] ?? [], payload),
         },
       }))
     }),

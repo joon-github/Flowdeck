@@ -1,6 +1,6 @@
 use super::{
     approval,
-    model::{Confidence, Stop, UsageState},
+    model::{Confidence, OutputBlock, OutputKind, Stop, UsageState},
     protocol::Protocol,
     usage::{self, Observation},
 };
@@ -49,7 +49,7 @@ impl Run<'_> {
         &self,
         control: watch::Receiver<Stop>,
         register: impl FnOnce(u32, &mut dyn FnMut() -> std::io::Result<()>) -> Result<(), String>,
-        report: impl Fn(Option<&str>, &[String], &str, bool) + Send + 'static,
+        report: impl Fn(Option<&str>, &[OutputBlock], &str, bool) + Send + 'static,
     ) -> Result<Outcome, String> {
         self.run(control, register, report, None).await
     }
@@ -58,7 +58,7 @@ impl Run<'_> {
         &self,
         mut control: watch::Receiver<Stop>,
         register: impl FnOnce(u32, &mut dyn FnMut() -> std::io::Result<()>) -> Result<(), String>,
-        report: impl Fn(Option<&str>, &[String], &str, bool) + Send + 'static,
+        report: impl Fn(Option<&str>, &[OutputBlock], &str, bool) + Send + 'static,
         approvals: Option<ApprovalHandler>,
     ) -> Result<Outcome, String> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -172,7 +172,7 @@ impl Run<'_> {
                         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                             let mut lines = Vec::new();
                             observation.approval_required = managed_protocol;
-                            observation.append("CLI 메시지가 크기 제한을 넘었습니다. 대화형 터미널에서 실행 내용을 확인하세요.", &mut lines);
+                            observation.append(OutputKind::Status, "CLI 메시지가 크기 제한을 넘었습니다. 대화형 터미널에서 실행 내용을 확인하세요.", &mut lines);
                             report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive);
                             break;
                         }
@@ -184,7 +184,7 @@ impl Run<'_> {
                     }
                     _ = &mut startup, if protocol.as_ref().is_some_and(Protocol::is_starting) => {
                         let mut lines = Vec::new();
-                        observation.append("CLI 승인 연결 응답 시간이 초과됐습니다.", &mut lines);
+                        observation.append(OutputKind::Status, "CLI 승인 연결 응답 시간이 초과됐습니다.", &mut lines);
                         report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive);
                         break;
                     }
@@ -230,6 +230,18 @@ impl Run<'_> {
                 }
                 if done {
                     break;
+                }
+            }
+            if let Some(protocol) = &mut protocol {
+                let mut lines = Vec::new();
+                protocol.flush_cursor(&mut observation, &mut lines);
+                if !lines.is_empty() {
+                    report(
+                        observation.session_id.as_deref(),
+                        &lines,
+                        &observation.transcript,
+                        observation.sensitive,
+                    );
                 }
             }
             drop(input);

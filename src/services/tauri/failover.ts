@@ -72,7 +72,7 @@ export interface TaskOutput {
   repositoryId: string
   attemptId: string
   text: string
-  user?: boolean
+  kind: 'assistant' | 'user' | 'status'
 }
 
 export interface ApprovalRequest {

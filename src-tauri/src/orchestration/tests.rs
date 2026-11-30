@@ -4,6 +4,60 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn agent_output_keeps_markdown_and_tool_status_distinct_and_preserves_long_code_blocks() {
+    let mut observation = Observation::default();
+    let markdown = format!("```text\n{}\nBearer example-value\n```", "코드".repeat(2000));
+    let output = observation.event(
+        Provider::Claude,
+        &json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":markdown},
+            {"type":"tool_use","name":"test_*"}
+        ]}}),
+    );
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[0].kind, OutputKind::Assistant);
+    assert!(output[0].text.starts_with("```text\n"));
+    assert!(output[0].text.ends_with("[redacted]\n```"));
+    assert_eq!(output[1].kind, OutputKind::Status);
+    assert_eq!(output[1].text, "도구 실행: test_*");
+    assert!(observation.sensitive);
+    assert!(observation.transcript.chars().count() < output[0].text.chars().count());
+}
+
+#[test]
+fn cursor_keeps_a_markdown_block_together_across_cli_chunks() {
+    use super::protocol::Protocol;
+    let directory = tempfile::tempdir().unwrap();
+    let mut protocol = Protocol::new(Provider::Cursor, directory.path(), "fixture".into(), None);
+    let mut observation = Observation::default();
+    protocol.receive(
+        &json!({"id":"gw-initialize","result":{"protocolVersion":1}}),
+        &mut observation,
+    );
+    protocol.receive(
+        &json!({"id":"gw-session","result":{"sessionId":"cursor-session"}}),
+        &mut observation,
+    );
+    let code = "example line\n".repeat(800);
+    for text in ["```text\n", code.as_str(), "```"] {
+        let update = protocol.receive(
+            &json!({"method":"session/update","params":{"sessionId":"cursor-session","update":{
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}
+            }}}),
+            &mut observation,
+        );
+        assert!(update.lines.is_empty());
+    }
+    let complete = protocol.receive(
+        &json!({"id":"gw-prompt","result":{"stopReason":"end_turn"}}),
+        &mut observation,
+    );
+    assert!(complete.done && observation.complete);
+    assert_eq!(complete.lines.len(), 1);
+    assert_eq!(complete.lines[0].text, format!("```text\n{code}```"));
+}
+
+#[test]
 fn claude_distinguishes_subscription_rejection_from_transient_and_embedded_text() {
     let mut observed = Observation::default();
     observed.event(

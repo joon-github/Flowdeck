@@ -16,6 +16,8 @@ use tokio::{
     time::timeout,
 };
 
+pub(super) const OUTPUT_CHAR_LIMIT: usize = 24_000;
+
 pub fn kind(provider: Provider) -> TerminalKind {
     match provider {
         Provider::Claude => TerminalKind::Claude,
@@ -310,7 +312,7 @@ pub struct Observation {
 }
 
 impl Observation {
-    pub fn event(&mut self, provider: Provider, value: &Value) -> Vec<String> {
+    pub fn event(&mut self, provider: Provider, value: &Value) -> Vec<OutputBlock> {
         let mut lines = Vec::new();
         let event = value["type"].as_str().unwrap_or_default();
         match (provider, event) {
@@ -368,11 +370,11 @@ impl Observation {
                     for part in content {
                         if part["type"] == "text" {
                             if let Some(text) = part["text"].as_str() {
-                                self.append(text, &mut lines);
+                                self.append(OutputKind::Assistant, text, &mut lines);
                             }
                         } else if part["type"] == "tool_use" {
                             if let Some(name) = part["name"].as_str() {
-                                self.append(&format!("도구 실행: {name}"), &mut lines);
+                                self.append(OutputKind::Status, &format!("도구 실행: {name}"), &mut lines);
                             }
                         }
                     }
@@ -381,7 +383,7 @@ impl Observation {
             (Provider::Cursor, "tool_call") if value["subtype"] == "completed" => {
                 if let Some(call) = value["tool_call"].as_object() {
                     for name in call.keys() {
-                        self.append(&format!("도구 종료: {name}"), &mut lines);
+                        self.append(OutputKind::Status, &format!("도구 종료: {name}"), &mut lines);
                     }
                 }
             }
@@ -399,11 +401,12 @@ impl Observation {
                 let kind = item["type"].as_str();
                 if kind == Some("agent_message") {
                     if let Some(text) = item["text"].as_str() {
-                        self.append(text, &mut lines);
+                        self.append(OutputKind::Assistant, text, &mut lines);
                     }
                 } else if kind == Some("command_execution") {
                     if let Some(command) = item["command"].as_str() {
                         self.append(
+                            OutputKind::Status,
                             &format!(
                                 "명령 종료 [{}] {}",
                                 item["exit_code"]
@@ -466,19 +469,25 @@ impl Observation {
         }
     }
 
-    pub(super) fn append(&mut self, value: &str, lines: &mut Vec<String>) {
+    pub(super) fn append(&mut self, kind: OutputKind, value: &str, lines: &mut Vec<OutputBlock>) {
         let cleaned: String = value
             .chars()
             .filter(|character| *character == '\n' || *character == '\t' || !character.is_control())
             .collect();
         let safe = redact(&cleaned);
         self.sensitive |= safe != cleaned;
-        let text: String = safe.chars().take(3000).collect();
-        if text.is_empty() {
+        if safe.is_empty() {
             return;
         }
-        lines.push(text.clone());
-        self.transcript.push_str(&text);
+        let transcript_end = safe
+            .char_indices()
+            .nth(3000)
+            .map_or(safe.len(), |(end, _)| end);
+        self.transcript.push_str(&safe[..transcript_end]);
+        lines.push(OutputBlock {
+            kind,
+            text: safe.chars().take(OUTPUT_CHAR_LIMIT).collect(),
+        });
         self.transcript.push_str("\n\n");
         if self.transcript.len() > 20_000 {
             let remove = self

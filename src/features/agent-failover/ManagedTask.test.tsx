@@ -10,6 +10,7 @@ import type { FailoverSettings as Settings, ManagedTask } from '../../services/t
 const ipc = vi.hoisted(() => ({
   invoke: vi.fn(),
   ask: vi.fn(),
+  writeText: vi.fn(),
   startTerminal: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }))
@@ -29,6 +30,7 @@ vi.mock('../terminal/terminal-runtime', async (importOriginal) => ({
   startTerminal: ipc.startTerminal,
 }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: ipc.ask }))
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: ipc.writeText }))
 
 const repositoryId = 'managed-fixture'
 const settings: Settings = {
@@ -67,6 +69,7 @@ afterEach(() => {
   clearManagedWorkspace(repositoryId)
   ipc.invoke.mockReset()
   ipc.ask.mockReset()
+  ipc.writeText.mockReset()
   ipc.startTerminal.mockReset()
 })
 
@@ -195,7 +198,7 @@ it('keeps settings lookup errors in the launcher and lets the user retry', async
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('sends a reply in the same task tab after the previous turn has completed', async () => {
+it('renders agent Markdown and sends a reply in the same tab', async () => {
   ipc.invoke.mockImplementation(async (command) => {
     if (command === 'failover_get_settings') return settings
     if (command === 'failover_list_tasks') return [{ ...task, status: 'completed', activeAgent: null }]
@@ -206,13 +209,40 @@ it('sends a reply in the same task tab after the previous turn has completed', a
   render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
     onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
   const panel = within(await screen.findByRole('tabpanel'))
+  const publish = (kind: 'assistant' | 'user' | 'status', text: string) =>
+    ipc.listeners.get('task:output')?.({ payload: {
+      taskId: task.id, repositoryId, attemptId: 'attempt', kind, text,
+    } })
+  act(() => {
+    publish('user', '## 원문 프롬프트\n**그대로** 보여줘')
+    publish('status', '도구 실행: `git status`')
+    publish('assistant', [
+      '## 작업 결과', '',
+      '- **변경됨**', '',
+      '| 파일 | 상태 |', '| --- | --- |', '| README | 수정 |', '',
+      '```sh', 'git status', '```', '',
+      '[문서](https://example.com/docs) [위험 링크](javascript:alert%281%29)', '',
+      '<img src="https://example.com/tracker" onerror="alert(1)">',
+    ].join('\n'))
+  })
+  expect(panel.getByRole('heading', { name: '작업 결과' })).toBeTruthy()
+  expect(panel.getByText('변경됨').tagName).toBe('STRONG')
+  expect(panel.getByRole('cell', { name: 'README' })).toBeTruthy()
+  expect(panel.getByText('**그대로** 보여줘', { exact: false }).textContent).toContain('## 원문 프롬프트')
+  expect(panel.getByText('도구 실행: `git status`')).toBeTruthy()
+  expect(panel.getByRole('link', { name: '문서' }).getAttribute('target')).toBe('_blank')
+  expect(panel.queryByRole('link', { name: '위험 링크' })).toBeNull()
+  expect(panel.queryByRole('img')).toBeNull()
+  await user.click(panel.getByRole('button', { name: '코드 복사' }))
+  expect(ipc.writeText).toHaveBeenCalledWith('git status')
+
   const input = panel.getByRole('textbox', { name: '프롬프트' })
-  await user.type(input, '그 다음엔?')
+  await user.type(input, '그 다음엔?{Shift>}{Enter}{/Shift}테스트도 해줘')
   fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
   expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_resume')).toBe(false)
   await user.keyboard('{Enter}')
   expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', expect.objectContaining({
-    repositoryId, taskId: task.id, followup: '그 다음엔?',
+    repositoryId, taskId: task.id, followup: '그 다음엔?\n테스트도 해줘',
   }))
   expect(screen.getAllByRole('tab')).toHaveLength(1)
 })

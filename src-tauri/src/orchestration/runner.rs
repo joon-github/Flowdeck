@@ -234,15 +234,14 @@ impl Manager {
                                 });
                             }
                         }
-                        for text in texts {
+                        for block in texts {
                             let _ = event_app.emit(
                                 "task:output",
                                 OutputEvent {
                                     task_id: event_task.id.clone(),
                                     repository_id: event_task.repository_id.clone(),
                                     attempt_id: event_id.clone(),
-                                    text: text.clone(),
-                                    user: false,
+                                    block: block.clone(),
                                 },
                             );
                         }

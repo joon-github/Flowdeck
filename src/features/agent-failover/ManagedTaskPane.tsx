@@ -3,6 +3,7 @@ import { ask } from '@tauri-apps/plugin-dialog'
 import { useEffect, useRef, useState } from 'react'
 import { failoverApi, providers } from '../../services/tauri/failover'
 import type { AgentUsage, FailoverSettings, ManagedTask, Provider } from '../../services/tauri/failover'
+import { AssistantMarkdown } from './AssistantMarkdown'
 import { interactiveResume, providerLabel, runningTask, taskLabel, usageLabel } from './model'
 import { saveFailoverSettings, setTaskPrompt, useApprovals, useTaskOutput, useTaskPrompt } from './useManagedTasks'
 
@@ -169,7 +170,13 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
             })}>작업 기록 삭제</button>}
           </details>
         )}
-        {output && <pre className="gw-terminal-managed-output" aria-label="Agent 출력">{output}</pre>}
+        {output && (
+          <section className="gw-terminal-managed-output" aria-label="Agent 출력">
+            {output.map(({ id, kind, text }) => kind === 'assistant'
+              ? <AssistantMarkdown key={id} text={text} />
+              : <p key={id} className="gw-terminal-output-line" data-kind={kind}>{text}</p>)}
+          </section>
+        )}
       </div>
       {approvals.length > 0 && (
         <section className="gw-terminal-approvals" aria-label="권한 승인 요청" aria-live="polite">
@@ -194,7 +201,7 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
           event.preventDefault()
           if (canSend) void move()
         }}>
-          <textarea aria-label="프롬프트" autoFocus rows={1} maxLength={12000} value={followup}
+          <textarea aria-label="프롬프트" autoFocus rows={Math.min(5, followup.split('\n').length)} maxLength={12000} value={followup}
             placeholder={waiting ? '프롬프트를 작성하고 작업을 재개하세요' : '프롬프트를 입력하세요'}
             onChange={(event) => setTaskPrompt(id, event.target.value)}
             onKeyDown={(event) => {

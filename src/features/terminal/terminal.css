@@ -398,12 +398,80 @@
 }
 
 .gw-terminal-managed-output {
-  margin: 0;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
   padding: 8px 0;
   border-top: 1px solid var(--gw-terminal-border);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.gw-terminal-output-line {
+  white-space: pre-wrap;
+  color: var(--gw-terminal-muted);
+}
+
+.gw-terminal-output-line[data-kind='user'] {
+  padding: 6px 9px;
+  border-left: 2px solid var(--gw-terminal-cursor);
+  background: var(--gw-terminal-chrome);
+  color: var(--gw-terminal-fg);
+}
+
+.gw-terminal-markdown {
+  display: flow-root;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.gw-terminal-markdown > * + * { margin-block-start: .65em; }
+.gw-terminal-markdown :is(h1, h2, h3, h4, h5, h6) { font-weight: 650; }
+.gw-terminal-markdown h1 { font-size: 1.25em; }
+.gw-terminal-markdown h2 { font-size: 1.12em; }
+.gw-terminal-markdown :is(ul, ol) { padding-inline-start: 1.5em; }
+.gw-terminal-markdown ul { list-style-type: disc; }
+.gw-terminal-markdown ol { list-style-type: decimal; }
+.gw-terminal-markdown li + li { margin-block-start: .16em; }
+.gw-terminal-markdown li.task-list-item { list-style: none; }
+.gw-terminal-markdown blockquote {
+  padding-inline-start: 9px;
+  border-inline-start: 2px solid var(--gw-terminal-border);
+  color: var(--gw-terminal-muted);
+}
+.gw-terminal-markdown a { color: var(--gw-terminal-cursor); text-decoration: underline; }
+.gw-terminal-markdown :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--gw-terminal-chrome);
+}
+.gw-terminal-markdown hr { border-color: var(--gw-terminal-border); }
+
+.gw-terminal-code-block {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--gw-terminal-border);
+  border-radius: 4px;
+  background: var(--gw-terminal-chrome);
+}
+.gw-terminal-code-block pre {
+  overflow: auto;
+  padding: 8px 38px 8px 9px;
+}
+.gw-terminal-code-block button {
+  position: absolute;
+  inset: 4px 4px auto auto;
+  color: var(--gw-terminal-muted);
+}
+.gw-terminal-code-block button:hover { color: var(--gw-terminal-fg); }
+.gw-terminal-code-block > small { display: block; padding: 0 9px 5px; }
+
+.gw-terminal-markdown-table { overflow: auto; }
+.gw-terminal-markdown-table :is(th, td) {
+  padding: 4px 8px;
+  border: 1px solid var(--gw-terminal-border);
+}
+.gw-terminal-markdown-table th { background: var(--gw-terminal-chrome); }
 
 .gw-terminal-approvals {
   display: grid;

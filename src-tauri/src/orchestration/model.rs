@@ -319,6 +319,20 @@ pub struct OutputEvent {
     pub repository_id: String,
     pub task_id: String,
     pub attempt_id: String,
+    #[serde(flatten)]
+    pub block: OutputBlock,
+}
+
+#[derive(Clone, Serialize)]
+pub struct OutputBlock {
+    pub kind: OutputKind,
     pub text: String,
-    pub user: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    User,
+    Assistant,
+    Status,
 }
