@@ -42,7 +42,7 @@ export function SourceControl(props: GitViewProps & { management?: ReactNode }) 
 
   return (
     <aside className="gw-source" aria-label="Source control">
-      <div className="gw-source__heading">
+      <div className="gw-source__heading" data-workspace-dock-header="sidebar">
         <h2>Source Control</h2>
         <div className="gw-source__header-actions">
           {props.management}

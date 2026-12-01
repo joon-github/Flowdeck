@@ -139,6 +139,17 @@ pub enum LimitScope {
     Unknown,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaWindow {
+    pub id: String,
+    pub label: String,
+    pub model_id: Option<String>,
+    pub used_percent: Option<f64>,
+    pub reset_at: Option<u64>,
+    pub exhausted: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
@@ -155,6 +166,8 @@ pub struct Usage {
     pub reset_at: Option<u64>,
     pub reason: Option<String>,
     pub updated_at: u64,
+    #[serde(default)]
+    pub windows: Vec<QuotaWindow>,
 }
 
 impl Usage {
@@ -178,6 +191,7 @@ impl Usage {
             reset_at: None,
             reason: None,
             updated_at: timestamp(),
+            windows: Vec::new(),
         }
     }
 }
@@ -270,6 +284,8 @@ pub struct Task {
     pub turn: u32,
     #[serde(default = "existing_prompt")]
     pub has_prompt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_set: Option<uuid::Uuid>,
     pub failover_count: usize,
     pub auto_failover_enabled: bool,
     pub message: Option<String>,
@@ -313,6 +329,8 @@ pub struct Launch {
     pub provider: Option<Provider>,
     pub confirm_worktree: bool,
     pub confirm_context: bool,
+    #[serde(default)]
+    pub omit_saved_images: bool,
     #[serde(skip)]
     pub manual: bool,
 }
@@ -333,6 +351,32 @@ pub struct OutputEvent {
     pub attempt_id: String,
     #[serde(flatten)]
     pub block: OutputBlock,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActivityPhase {
+    #[default]
+    Running,
+    Thinking,
+    Responding,
+    Tool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Activity {
+    pub phase: ActivityPhase,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEvent<'a> {
+    pub repository_id: &'a str,
+    pub task_id: &'a str,
+    pub attempt_id: &'a str,
+    #[serde(flatten)]
+    pub activity: &'a Activity,
 }
 
 #[derive(Clone, Serialize)]

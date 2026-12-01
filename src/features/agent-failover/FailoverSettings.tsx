@@ -4,6 +4,7 @@ import { IconButton } from '../../components/ui/IconButton'
 import { failoverApi } from '../../services/tauri/failover'
 import type { FailoverSettings as Settings, Provider } from '../../services/tauri/failover'
 import { providerLabel } from './model'
+import { ProviderLabel } from './ProviderIcon'
 import { saveFailoverSettings } from './useManagedTasks'
 
 export function FailoverSettings({ repositoryId }: { repositoryId?: string }) {
@@ -93,7 +94,7 @@ export function FailoverSettings({ repositoryId }: { repositoryId?: string }) {
                           setDraft({ ...draft, enabledProviders: event.target.checked
                             ? [...draft.enabledProviders, provider] : draft.enabledProviders.filter((entry) => entry !== provider) })
                         }} />
-                        {providerLabel[provider]} 사용
+                        <ProviderLabel provider={provider}>{providerLabel[provider]} 사용</ProviderLabel>
                       </label>
                       <div className="settings-order-controls">
                         <IconButton label={`${providerLabel[provider]} 위로`} disabled={index === 0} onClick={() => reorder(provider, index - 1)}>
@@ -115,7 +116,7 @@ export function FailoverSettings({ repositoryId }: { repositoryId?: string }) {
               <legend>컨텍스트 전달 허용</legend>
               {draft.transfers.map((rule, index) => (
                 <label className="setting-line" key={`${rule.source}-${rule.target}`}>
-                  {providerLabel[rule.source]} → {providerLabel[rule.target]}
+                  <span><ProviderLabel provider={rule.source} /> → <ProviderLabel provider={rule.target} /></span>
                   <input type="checkbox" checked={rule.allowed} onChange={(event) => setDraft({
                     ...draft, transfers: draft.transfers.map((entry, position) => position === index ? { ...entry, allowed: event.target.checked } : entry),
                   })} />

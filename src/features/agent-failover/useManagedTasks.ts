@@ -3,17 +3,31 @@ import { ask } from '@tauri-apps/plugin-dialog'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { failoverApi } from '../../services/tauri/failover'
-import { runningTask } from './model'
-import type { AgentUsage, ApprovalList, FailoverSettings, ManagedTask, TaskOutput } from '../../services/tauri/failover'
+import { currentActivity, runningTask } from './model'
+import type { AgentUsage, ApprovalList, FailoverSettings, ManagedTask, TaskActivity, TaskOutput } from '../../services/tauri/failover'
 
 type OutputEntry = Pick<TaskOutput, 'kind' | 'text'> & { id: number }
 const outputLimit = 24_000
 const maxOutputEntries = 200
+const noImages: File[] = []
+const snapshots = new Map<string, Promise<void>>()
+const hiddenKey = 'flowdeck-hidden-tasks'
+
+function storedHidden(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(hiddenKey) ?? '[]')
+    return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 interface ManagedState {
   tasks: Record<string, ManagedTask>
   output: Record<string, OutputEntry[]>
+  activities: Record<string, TaskActivity | undefined>
   drafts: Record<string, string>
+  imageDrafts: Record<string, File[]>
   hidden: string[]
   selected: Record<string, string | undefined>
   usage: AgentUsage[]
@@ -41,12 +55,17 @@ function appendOutput(entries: OutputEntry[], { kind, text }: TaskOutput) {
 }
 
 const store = create<ManagedState>((set) => ({
-  tasks: {}, output: {}, drafts: {}, hidden: [], selected: {}, usage: [], approvals: {},
+  tasks: {}, output: {}, activities: {}, drafts: {}, imageDrafts: {}, hidden: storedHidden(), selected: {}, usage: [], approvals: {},
   remember: (task) => {
     const previous = hasRunningManagedTask(task.repositoryId)
     set((state) => {
       if ((state.tasks[task.id]?.revision ?? 0) >= task.revision) return state
-      return { tasks: { ...state.tasks, [task.id]: task } }
+      const activity = state.activities[task.id]
+      return {
+        tasks: { ...state.tasks, [task.id]: task },
+        activities: activity && !currentActivity(task, activity)
+          ? { ...state.activities, [task.id]: undefined } : state.activities,
+      }
     })
     const running = hasRunningManagedTask(task.repositoryId)
     if (running !== previous) runningObservers.get(task.repositoryId)?.(task.repositoryId, running)
@@ -55,23 +74,43 @@ const store = create<ManagedState>((set) => ({
     selected: { ...state.selected, [repositoryId]: id },
     hidden: id ? state.hidden.filter((entry) => entry !== id) : state.hidden,
   })),
-  hide: (id) => set((state) => ({ hidden: [...state.hidden, id] })),
+  hide: (id) => set((state) => state.hidden.includes(id) ? state : { hidden: [...state.hidden, id] }),
   remove: (id) => set((state) => {
     const tasks = { ...state.tasks }
     const output = { ...state.output }
+    const activities = { ...state.activities }
     delete tasks[id]
     delete output[id]
+    delete activities[id]
     const drafts = { ...state.drafts }
     delete drafts[id]
-    return { tasks, output, drafts, hidden: state.hidden.filter((entry) => entry !== id) }
+    const imageDrafts = { ...state.imageDrafts }
+    delete imageDrafts[id]
+    return { tasks, output, activities, drafts, imageDrafts, hidden: state.hidden.filter((entry) => entry !== id) }
   }),
 }))
+
+store.subscribe((state, previous) => {
+  if (state.hidden === previous.hidden) return
+  try {
+    localStorage.setItem(hiddenKey, JSON.stringify(state.hidden))
+  } catch {
+    // Storage can be unavailable; hidden tabs then last for this session only.
+  }
+})
 
 let listening: Promise<unknown> | undefined
 
 function subscribe() {
   listening ??= Promise.allSettled([
     listen<ManagedTask>('task:updated', ({ payload }) => store.getState().remember(payload)),
+    listen<TaskActivity>('task:activity', ({ payload }) => {
+      store.setState((state) => {
+        const task = state.tasks[payload.taskId]
+        if (task && !currentActivity(task, payload)) return state
+        return { activities: { ...state.activities, [payload.taskId]: payload } }
+      })
+    }),
     listen<TaskOutput>('task:output', ({ payload }) => {
       store.setState((state) => ({
         output: {
@@ -94,6 +133,43 @@ function rememberApprovals(repositoryId: string, list: ApprovalList) {
   })
 }
 
+function loadManagedSnapshot(repositoryId: string) {
+  const current = snapshots.get(repositoryId)
+  if (current) return current
+  const pending = Promise.allSettled([failoverApi.list(repositoryId), failoverApi.approvals(repositoryId)])
+    .then(([tasks, approvals]) => {
+      if (snapshots.get(repositoryId) !== pending) return
+      if (tasks.status === 'fulfilled') tasks.value.forEach(store.getState().remember)
+      if (approvals.status === 'fulfilled') rememberApprovals(repositoryId, approvals.value)
+    }).finally(() => {
+      if (snapshots.get(repositoryId) === pending) snapshots.delete(repositoryId)
+    })
+  snapshots.set(repositoryId, pending)
+  return pending
+}
+
+export function useManagedOverview(repositoryIds: readonly string[]) {
+  const tasks = store((state) => state.tasks)
+  const approvals = store((state) => state.approvals)
+  const activities = store((state) => state.activities)
+  useEffect(() => {
+    let active = true
+    if (repositoryIds.length) void subscribe().then(() => {
+      if (active) repositoryIds.forEach((id) => void loadManagedSnapshot(id))
+    })
+    return () => { active = false }
+  }, [repositoryIds])
+  return { tasks, approvals, activities }
+}
+
+export function selectManagedTask(repositoryId: string, taskId?: string) {
+  store.getState().select(repositoryId, taskId)
+}
+
+export function rememberManagedTask(task: ManagedTask) {
+  store.getState().remember(task)
+}
+
 export function useApprovals(repositoryId: string, taskId: string) {
   const list = store((state) => state.approvals[repositoryId])
   return list?.requests.filter((request) => request.taskId === taskId) ?? []
@@ -101,6 +177,24 @@ export function useApprovals(repositoryId: string, taskId: string) {
 
 export function setFailoverSettings(settings: FailoverSettings) {
   store.setState({ settings })
+}
+
+async function loadUsage(query: () => Promise<AgentUsage[]>) {
+  const previous = store.getState().usage
+  const usage = await query()
+  if (store.getState().usage === previous) store.setState({ usage })
+}
+
+export function refreshAgentUsage() {
+  return loadUsage(() => failoverApi.refresh())
+}
+
+export function useAgentUsage() {
+  const usage = store((state) => state.usage)
+  useEffect(() => {
+    void subscribe().then(() => loadUsage(failoverApi.status)).catch(() => undefined)
+  }, [])
+  return usage
 }
 
 export async function saveFailoverSettings(before: FailoverSettings, updates: FailoverSettings) {
@@ -124,23 +218,22 @@ export function useManagedTasks(repositoryId: string) {
   const settings = store((state) => state.settings)
   const usage = store((state) => state.usage)
   const approvals = store((state) => state.approvals[repositoryId])
+  const activities = store((state) => state.activities)
   useEffect(() => {
     let active = true
     void subscribe().then(async () => {
-      const [tasks, settings, status, approvals] = await Promise.allSettled([
-        failoverApi.list(repositoryId), failoverApi.settings(), failoverApi.status(), failoverApi.approvals(repositoryId),
+      if (!active) return
+      const [settings] = await Promise.allSettled([
+        failoverApi.settings(), loadManagedSnapshot(repositoryId), loadUsage(failoverApi.status),
       ])
       if (!active) return
-      if (tasks.status === 'fulfilled') tasks.value.forEach(store.getState().remember)
       if (settings.status === 'fulfilled') setFailoverSettings(settings.value)
-      if (status.status === 'fulfilled') store.setState({ usage: status.value })
-      if (approvals.status === 'fulfilled') rememberApprovals(repositoryId, approvals.value)
     })
     return () => { active = false }
   }, [repositoryId])
   return {
     tasks: Object.values(tasks).filter((task) => task.repositoryId === repositoryId),
-    selected, hidden, settings, usage, approvals: approvals?.requests ?? [],
+    selected, hidden, settings, usage, activities, approvals: approvals?.requests ?? [],
     remember: store.getState().remember,
     select: store.getState().select,
     hide: store.getState().hide,
@@ -161,6 +254,7 @@ export function watchManagedRunning(repositoryId: string, observer: (id: string,
 }
 
 export function clearManagedWorkspace(repositoryId: string) {
+  snapshots.delete(repositoryId)
   runningObservers.delete(repositoryId)
   store.setState((state) => {
     const approvals = { ...state.approvals }
@@ -181,5 +275,18 @@ export function setTaskPrompt(id: string, prompt: string, previous?: string) {
   store.setState((state) => {
     if (previous !== undefined && state.drafts[id] !== previous) return state
     return { drafts: { ...state.drafts, [id]: prompt } }
+  })
+}
+
+export function useTaskImages(id: string) {
+  return store((state) => state.imageDrafts[id] ?? noImages)
+}
+
+export function updateTaskImages(id: string, update: (files: File[]) => File[]) {
+  store.setState((state) => {
+    const previous = state.imageDrafts[id] ?? noImages
+    const files = update(previous)
+    if (files === previous) return state
+    return { imageDrafts: { ...state.imageDrafts, [id]: files } }
   })
 }

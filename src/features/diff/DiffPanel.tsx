@@ -109,7 +109,7 @@ export function DiffPanel(props: GitViewProps & {
 
   return (
     <section className="gw-diff" aria-label="Diff viewer">
-      <header className="gw-diff__header">
+      <header className="gw-diff__header" data-workspace-dock-header="editor">
         <div className="gw-diff__file">
           <FileCode2 size={15} aria-hidden />
           <div className="gw-diff__path" title={path ?? undefined}>

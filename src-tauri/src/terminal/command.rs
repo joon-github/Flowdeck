@@ -148,7 +148,7 @@ pub(super) fn prepare(
         (program, display, configuration.args)
     };
 
-    let title = if kind == TerminalKind::Custom {
+    let title = if matches!(kind, TerminalKind::Shell | TerminalKind::Custom) {
         Path::new(&program).file_name().map_or_else(
             || kind.title().into(),
             |file| file.to_string_lossy().into_owned(),

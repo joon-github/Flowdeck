@@ -41,8 +41,9 @@ export function usePanelDock(
     if (!(event.target instanceof Element)) return;
     const header = event.target.closest<HTMLElement>('[data-workspace-dock-header]');
     if (!header || !event.currentTarget.contains(header)) return;
-    const panel = header.dataset.workspaceDockHeader;
-    if (panel !== 'editor' && panel !== 'sidebar' && panel !== 'terminal') return;
+    const kind = header.dataset.workspaceDockHeader;
+    if (kind !== 'editor' && kind !== 'sidebar' && kind !== 'terminal') return;
+    const panel: DockPanel = kind;
     const control = event.target.closest(controlSelector);
     if (control && header.contains(control) && !control.hasAttribute('data-workspace-dock-grip')) return;
 

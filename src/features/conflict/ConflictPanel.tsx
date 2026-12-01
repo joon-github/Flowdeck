@@ -147,7 +147,7 @@ export function ConflictPanel({ repositoryId, path, revision, busy, onResolve, o
 
   return (
     <section className="gw-conflict" aria-label="Merge conflict">
-      <header className="gw-conflict__header">
+      <header className="gw-conflict__header" data-workspace-dock-header="editor">
         <div className="gw-conflict__path" title={path}>
           <strong>{name || path}</strong>
         </div>

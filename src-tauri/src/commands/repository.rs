@@ -189,6 +189,18 @@ pub async fn repository_preview_file(
 }
 
 #[tauri::command]
+pub fn repository_open_folder(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    repository_id: String,
+) -> Result<(), String> {
+    let root = state.repository(&repository_id)?.snapshot().root_path;
+    app.opener()
+        .open_path(root.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn repository_open_file(
     app: AppHandle,
     state: State<'_, Workspace>,

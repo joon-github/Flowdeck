@@ -37,7 +37,7 @@ fn real_pty_forwards_input_resizes_and_reaps() {
 
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut transcript = Vec::new();
-    while !String::from_utf8_lossy(&transcript).contains("12 53") {
+    while !String::from_utf8_lossy(&transcript).contains("\r\nREADY\r\n") {
         let event = output
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
@@ -48,10 +48,36 @@ fn real_pty_forwards_input_resizes_and_reaps() {
     let transcript = String::from_utf8_lossy(&transcript);
     assert!(transcript.contains(cwd.to_str().unwrap()));
     assert!(transcript.contains("\u{1b}[31m"));
+    assert!(transcript.contains("12 53"));
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (shell_name, wait_for_name) = {
+        let process = manager.running_process("repo", &session.id).unwrap();
+        let name = process.foreground_name().unwrap();
+        (name, move |expected: &str| {
+            let timeout = Instant::now() + Duration::from_secs(3);
+            loop {
+                let actual = process.foreground_name();
+                if actual.as_deref() == Some(expected) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < timeout,
+                    "expected {expected}, current {actual:?}"
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        })
+    };
 
     manager.write("repo", &session.id, b"sleep 30\r").unwrap();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    wait_for_name("sleep");
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     std::thread::sleep(Duration::from_millis(200));
     manager.write("repo", &session.id, b"\x03").unwrap();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    wait_for_name(&shell_name);
     manager.write("repo", &session.id, b"exit 7\r").unwrap();
 
     let exit_code = loop {

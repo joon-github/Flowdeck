@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ask } from '@tauri-apps/plugin-dialog';
-import { Check, CircleAlert, FolderGit2, FolderOpen, GitBranch, X } from 'lucide-react';
+import { ChartNoAxesColumnIncreasing, Check, CircleAlert, FolderGit2, FolderOpen, GitBranch, House, X } from 'lucide-react';
 import { IconButton } from '../components/ui/IconButton';
-import { clearManagedWorkspace } from '../features/agent-failover/useManagedTasks';
+import { clearManagedWorkspace, selectManagedTask, useManagedOverview } from '../features/agent-failover/useManagedTasks';
+import { HomeDashboard } from '../features/home/HomeDashboard';
+import { waitingTasks } from '../features/home/model';
 import { Settings } from '../features/settings/Settings';
+import { selectTerminal } from '../features/terminal/terminal-runtime';
+import { UsageDashboard } from '../features/usage/UsageDashboard';
 import { ProjectTabs } from '../features/workspace/ProjectTabs';
 import { RenameProject } from '../features/workspace/RenameProject';
 import { api, errorMessage, nativeAvailable } from '../services/tauri/client';
@@ -16,10 +20,23 @@ interface Notice { id: number; message: string; error: boolean }
 
 export default function App() {
   const ready = useWorkspace((state) => state.ready);
+  const repositories = useWorkspace((state) => state.repositories);
   const project = useWorkspace((state) => state.repositories.find(({ id }) => id === state.preferences.activeId));
   const theme = useWorkspace((state) => state.preferences.theme);
   const [rename, setRename] = useState<Repository | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
+  const [screen, setScreen] = useState<'home' | 'usage' | 'workspace'>('home');
+  const repositoryIds = useMemo(() => repositories.map(({ id }) => id), [repositories]);
+  const overview = useManagedOverview(repositoryIds);
+  const tasks = Object.values(overview.tasks).filter((task) => repositoryIds.includes(task.repositoryId));
+  const waiting = waitingTasks(tasks, overview.approvals);
+  const homeTab = <IconButton label={waiting.length ? `홈 (응답 대기 ${waiting.length}개)` : '홈'} aria-pressed={screen === 'home'}
+    onClick={() => setScreen('home')}>
+    <House size={21} />
+    {waiting.length > 0 && <span className="home-tab-count" aria-hidden="true">{Math.min(99, waiting.length)}</span>}
+  </IconButton>;
+  const usageTab = <IconButton label="Agent 사용량" aria-pressed={screen === 'usage'}
+    onClick={() => setScreen((current) => current === 'usage' ? 'workspace' : 'usage')}><ChartNoAxesColumnIncreasing size={21} /></IconButton>;
 
   const addNotice = useCallback((message: string, error: boolean) => {
     const id = Date.now() + Math.random();
@@ -31,6 +48,27 @@ export default function App() {
   const { add, opening, dragging } = useWorkspaceLifecycle(onError);
 
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+
+  function openProject(id: string) {
+    useWorkspace.getState().select(id);
+    setScreen('workspace');
+  }
+
+  function openAgent(repositoryId: string, id: string, kind: 'managed' | 'terminal') {
+    useWorkspace.getState().editLayout(repositoryId, { terminal: true });
+    if (kind === 'managed') {
+      selectManagedTask(repositoryId, id);
+    } else {
+      selectManagedTask(repositoryId);
+      selectTerminal(repositoryId, id);
+    }
+    openProject(repositoryId);
+  }
+
+  const overlay = screen === 'home' ? (
+    <HomeDashboard repositories={repositories} tasks={tasks} activities={overview.activities} waiting={waiting}
+      onOpen={openAgent} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />
+  ) : screen === 'usage' ? <UsageDashboard /> : undefined;
 
   async function remove(repository: Repository) {
     try {
@@ -48,16 +86,20 @@ export default function App() {
 
   return (
     <main className="app-frame">
-      <ProjectTabs onAdd={(path) => { void add(path ? [path] : undefined); }} onRemove={(repository) => { void remove(repository); }} onRename={setRename} />
-      {project ? <ProjectWorkspace key={project.id} repository={project} onError={onError} onNotice={onNotice} /> : (
+      <ProjectTabs onAdd={(path) => { void add(path ? [path] : undefined); }} onRemove={(repository) => { void remove(repository); }} onRename={setRename}
+        onOpenFolder={(repository) => { api.openFolder(repository.id).catch((error: unknown) => onError(errorMessage(error))); }} onSelect={openProject} />
+      {project ? <ProjectWorkspace key={project.id} repository={project} onError={onError} onNotice={onNotice}
+        homeTab={homeTab} usageTab={usageTab} overlay={overlay} onCloseOverlay={() => setScreen('workspace')} /> : (
         <>
           <div className="workspace-core">
             <aside className="activity-bar" aria-label="작업 영역">
+              {homeTab}
               <IconButton label="소스 제어" disabled><GitBranch size={21} /></IconButton>
+              {usageTab}
               <div className="activity-spacer" />
               <Settings />
             </aside>
-            <section className="welcome" aria-label="프로젝트 열기">
+            {overlay ? <div className="workspace-route">{overlay}</div> : <section className="welcome" aria-label="프로젝트 열기">
               <div className="welcome-inner">
                 <div className="welcome-icon"><FolderGit2 size={34} strokeWidth={1.5} /></div>
                 <h1>{ready ? 'Git 프로젝트 열기' : '작업 공간 불러오는 중'}</h1>
@@ -67,7 +109,7 @@ export default function App() {
                 </button>
                 {!nativeAvailable && <small>프로젝트에 접근하려면 Flowdeck 데스크톱 앱에서 열어 주세요.</small>}
               </div>
-            </section>
+            </section>}
           </div>
           <footer className="workspace-status empty-status"><GitBranch size={13} /><span>열린 프로젝트 없음</span></footer>
         </>

@@ -7,12 +7,14 @@ import { getTerminalEmulator } from './terminal-runtime'
 
 interface Props {
   session: TerminalSession
+  fontSize: number
   focused: boolean
   onFocus: () => void
 }
 
-export function TerminalPane({ session, focused, onFocus }: Props) {
+export function TerminalPane({ session, fontSize, focused, onFocus }: Props) {
   const host = useRef<HTMLDivElement>(null)
+  const refitViewport = useRef<(() => void) | null>(null)
   const active = useRef(session.status === 'running')
   active.current = session.status === 'running'
 
@@ -72,6 +74,7 @@ export function TerminalPane({ session, focused, onFocus }: Props) {
     }
     applyTheme()
     const resizeObserver = new ResizeObserver(refit)
+    refitViewport.current = refit
     resizeObserver.observe(place)
     const themeObserver = new MutationObserver(applyTheme)
     themeObserver.observe(document.documentElement, { attributeFilter: ['data-theme', 'class'] })
@@ -98,6 +101,7 @@ export function TerminalPane({ session, focused, onFocus }: Props) {
     terminal.attachCustomKeyEventHandler(keyListener)
     refit()
     return () => {
+      refitViewport.current = null
       detachIme()
       window.cancelAnimationFrame(frame)
       resizeObserver.disconnect()
@@ -106,6 +110,13 @@ export function TerminalPane({ session, focused, onFocus }: Props) {
       if (terminal.element?.parentElement === place) terminal.element.remove()
     }
   }, [session.id, session.repositoryId])
+
+  useLayoutEffect(() => {
+    const terminal = getTerminalEmulator(session.id)?.terminal
+    if (!terminal || terminal.options.fontSize === fontSize) return
+    terminal.options.fontSize = fontSize
+    refitViewport.current?.()
+  }, [session.id, fontSize])
 
   useLayoutEffect(() => {
     if (focused && session.status === 'running') getTerminalEmulator(session.id)?.terminal.focus()

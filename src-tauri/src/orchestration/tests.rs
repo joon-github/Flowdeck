@@ -35,9 +35,40 @@ fn cursor_keeps_a_markdown_block_together_across_cli_chunks() {
         &mut observation,
     );
     protocol.receive(
-        &json!({"id":"gw-session","result":{"sessionId":"cursor-session"}}),
+        &json!({"id":"gw-session","result":{"sessionId":"cursor-session","models":{"currentModelId":"cursor-model"}}}),
         &mut observation,
     );
+    assert_eq!(observation.activity.model.as_deref(), Some("cursor-model"));
+    for (update, expected) in [
+        (
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"discard"}}),
+            ActivityPhase::Thinking,
+        ),
+        (
+            json!({"sessionUpdate":"tool_call","toolCallId":"one","status":"in_progress"}),
+            ActivityPhase::Tool,
+        ),
+        (
+            json!({"sessionUpdate":"tool_call","toolCallId":"two","status":"pending"}),
+            ActivityPhase::Tool,
+        ),
+        (
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"one","status":"completed"}),
+            ActivityPhase::Tool,
+        ),
+        (
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"two","status":"completed"}),
+            ActivityPhase::Running,
+        ),
+    ] {
+        let event = protocol.receive(
+            &json!({"method":"session/update","params":{"sessionId":"cursor-session","update":update}}),
+            &mut observation,
+        );
+        assert!(event.lines.is_empty());
+        assert_eq!(observation.activity.phase, expected);
+    }
+    assert!(observation.transcript.is_empty());
     let code = "example line\n".repeat(800);
     for text in ["```text\n", code.as_str(), "```"] {
         let update = protocol.receive(
@@ -47,6 +78,7 @@ fn cursor_keeps_a_markdown_block_together_across_cli_chunks() {
             &mut observation,
         );
         assert!(update.lines.is_empty());
+        assert_eq!(observation.activity.phase, ActivityPhase::Responding);
     }
     let complete = protocol.receive(
         &json!({"id":"gw-prompt","result":{"stopReason":"end_turn"}}),
@@ -55,6 +87,192 @@ fn cursor_keeps_a_markdown_block_together_across_cli_chunks() {
     assert!(complete.done && observation.complete);
     assert_eq!(complete.lines.len(), 1);
     assert_eq!(complete.lines[0].text, format!("```text\n{code}```"));
+}
+
+#[test]
+fn claude_stream_reports_activity_without_publishing_thoughts_or_partial_output() {
+    let mut observation = Observation::default();
+    for (event, expected) in [
+        (
+            json!({"type":"message_start","message":{"model":"claude-model"}}),
+            ActivityPhase::Running,
+        ),
+        (
+            json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"discard"}}),
+            ActivityPhase::Thinking,
+        ),
+        (
+            json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}),
+            ActivityPhase::Responding,
+        ),
+        (
+            json!({"type":"content_block_start","content_block":{"type":"tool_use","name":"Bash"}}),
+            ActivityPhase::Tool,
+        ),
+    ] {
+        let lines = observation.event(
+            Provider::Claude,
+            &json!({"type":"stream_event","event":event}),
+        );
+        assert!(lines.is_empty());
+        assert_eq!(observation.activity.phase, expected);
+    }
+    assert!(observation.transcript.is_empty());
+    assert_eq!(observation.activity.model.as_deref(), Some("claude-model"));
+}
+
+#[test]
+fn codex_activity_follows_the_current_thread_and_rerouted_model() {
+    use super::protocol::Protocol;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mut protocol = Protocol::new(Provider::Codex, &root, "fixture".into(), None);
+    let mut observation = Observation::default();
+    protocol.receive(&json!({"id":"gw-initialize","result":{}}), &mut observation);
+    protocol.receive(
+        &json!({"id":"gw-session","result":{"cwd":root,"thread":{"id":"thread"},"model":"first-model"}}),
+        &mut observation,
+    );
+    assert_eq!(observation.activity.model.as_deref(), Some("first-model"));
+    for (method, thread, extra, expected) in [
+        (
+            "item/reasoning/summaryTextDelta",
+            "other",
+            json!({"delta":"discard"}),
+            ActivityPhase::Running,
+        ),
+        (
+            "item/reasoning/summaryTextDelta",
+            "thread",
+            json!({"delta":"discard"}),
+            ActivityPhase::Thinking,
+        ),
+        (
+            "model/rerouted",
+            "thread",
+            json!({"toModel":"routed-model"}),
+            ActivityPhase::Thinking,
+        ),
+        (
+            "item/started",
+            "thread",
+            json!({"item":{"id":"tool","type":"mcpToolCall"}}),
+            ActivityPhase::Tool,
+        ),
+        (
+            "item/completed",
+            "thread",
+            json!({"item":{"id":"tool","type":"mcpToolCall"}}),
+            ActivityPhase::Running,
+        ),
+        (
+            "item/agentMessage/delta",
+            "thread",
+            json!({"delta":"discard"}),
+            ActivityPhase::Responding,
+        ),
+    ] {
+        let mut params = extra;
+        params["threadId"] = json!(thread);
+        let event = protocol.receive(&json!({"method":method,"params":params}), &mut observation);
+        assert_eq!(observation.activity.phase, expected);
+        assert!(event.lines.is_empty());
+    }
+    assert!(observation.transcript.is_empty());
+    assert_eq!(observation.activity.model.as_deref(), Some("routed-model"));
+}
+
+#[test]
+fn managed_prompt_sends_image_in_the_provider_input_format() {
+    use super::protocol::Protocol;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let input = [ImageInput {
+        mime_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+    }];
+
+    for provider in PROVIDERS {
+        let mut protocol = Protocol::new(provider, &root, "확인".into(), None).with_images(&input);
+        let mut observation = Observation::default();
+        let reply = match provider {
+            Provider::Claude => protocol.receive(
+                &json!({"type":"control_response","response":{"request_id":"gw-initialize","subtype":"success"}}),
+                &mut observation,
+            ),
+            Provider::Codex => {
+                protocol.receive(&json!({"id":"gw-initialize","result":{}}), &mut observation);
+                protocol.receive(
+                    &json!({"id":"gw-session","result":{"cwd":root,"thread":{"id":"codex-session"}}}),
+                    &mut observation,
+                )
+            }
+            Provider::Cursor => {
+                protocol.receive(
+                    &json!({"id":"gw-initialize","result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}}),
+                    &mut observation,
+                );
+                protocol.receive(
+                    &json!({"id":"gw-session","result":{"sessionId":"cursor-session"}}),
+                    &mut observation,
+                )
+            }
+        };
+        let (content, image) = match provider {
+            Provider::Claude => (
+                &reply.messages[0]["message"]["content"],
+                json!({
+                    "type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}
+                }),
+            ),
+            Provider::Codex => (
+                &reply.messages[0]["params"]["input"],
+                json!({
+                    "type":"image","url":"data:image/png;base64,iVBORw0KGgo="
+                }),
+            ),
+            Provider::Cursor => (
+                &reply.messages[0]["params"]["prompt"],
+                json!({
+                    "type":"image","mimeType":"image/png","data":"iVBORw0KGgo="
+                }),
+            ),
+        };
+        assert_eq!(content[0]["text"], "확인");
+        assert_eq!(content[1], image);
+    }
+
+    let mut cursor =
+        Protocol::new(Provider::Cursor, &root, "확인".into(), None).with_images(&input);
+    let mut observation = Observation::default();
+    let unsupported = cursor.receive(
+        &json!({"id":"gw-initialize","result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":false}}}}),
+        &mut observation,
+    );
+    assert!(unsupported.done && unsupported.messages.is_empty());
+    assert!(observation.failure == Some(super::usage::Failure::ImageInput));
+}
+
+#[test]
+fn attachment_checkpoint_validates_input_and_removes_uncommitted_sets() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = ImageInput {
+        mime_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+    };
+    let forged = ImageInput {
+        mime_type: "image/jpeg".into(),
+        ..image.clone()
+    };
+    assert!(images::Staged::save(directory.path(), &[forged]).is_err());
+    assert!(images::Staged::save(directory.path(), &vec![image.clone(); 5]).is_err());
+
+    let staged = images::Staged::save(directory.path(), &[image]).unwrap();
+    let id = staged.id;
+    assert_eq!(images::load(directory.path(), Some(id)).unwrap().len(), 1);
+    drop(staged);
+    assert!(images::load(directory.path(), Some(id)).is_err());
+    assert!(images::load(directory.path(), None).unwrap().is_empty());
 }
 
 #[test]
@@ -99,6 +317,107 @@ fn codex_requires_explicit_account_status_for_exhaustion_and_recovery() {
     assert_eq!(codex_usage(&blocked).state, UsageState::Exhausted);
     blocked["ordinaryUsageAllowed"] = json!(true);
     assert_eq!(codex_usage(&blocked).state, UsageState::Available);
+}
+
+#[test]
+fn cursor_cli_usage_reports_the_subscription_percent_and_reset_time() {
+    let mut payload = json!({
+        "status": "ok", "period": "monthly", "usedPercent": 3.18181818,
+        "resetsAt": "2026-12-02T04:45:47Z", "payAsYouGo": {"mode":"disabled"}
+    });
+    let status = super::usage::cursor_usage(&payload).unwrap();
+    assert_eq!(status.state, UsageState::Available);
+    assert_eq!(status.authenticated, Some(true));
+    assert_eq!(status.windows[0].used_percent, Some(3.18181818));
+    assert_eq!(status.windows[0].reset_at, Some(1796186747000));
+    assert_eq!(status.windows[0].model_id, None);
+    payload["usedPercent"] = json!(100);
+    assert_eq!(
+        super::usage::cursor_usage(&payload).unwrap().state,
+        UsageState::Exhausted
+    );
+    payload["payAsYouGo"]["mode"] = json!("enabled");
+    let metered = super::usage::cursor_usage(&payload).unwrap();
+    assert_eq!(metered.state, UsageState::Unknown);
+    assert!(metered.windows[0].exhausted);
+    assert!(super::usage::cursor_usage(&json!({"status":"ok"})).is_none());
+}
+
+#[test]
+fn claude_cli_usage_reads_subscription_and_model_windows() {
+    let mut response = json!({
+        "rate_limits_available": true,
+        "rate_limits": {
+            "five_hour": {"utilization": 22, "resets_at": "2026-12-02T04:45:47.488382Z"},
+            "seven_day": {"utilization": 30},
+            "seven_day_sonnet": {"utilization": 100},
+            "seven_day_opus": null,
+            "model_scoped": [{"display_name":"Fable","utilization":18}]
+        }
+    });
+    let status = super::usage::claude_usage(&response).unwrap();
+    assert_eq!(status.remaining_percent, Some(70.0));
+    assert_eq!(status.windows.len(), 4);
+    assert_eq!(status.windows[0].reset_at, Some(1_796_186_747_000));
+    assert!(status.windows[2].exhausted);
+    assert_eq!(status.windows[2].model_id.as_deref(), Some("Sonnet"));
+    assert_eq!(status.windows[3].model_id.as_deref(), Some("Fable"));
+    response["rate_limits_available"] = json!(false);
+    assert!(super::usage::claude_usage(&response).is_none());
+}
+
+#[test]
+fn model_quotas_keep_separate_windows_and_alert_once_per_period() {
+    use super::monitor::{Alert, Tracker};
+    let fixture = json!({
+        "rateLimitsByLimitId": {
+            "codex": {"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":110}},
+            "spark": {"normalModelSlug":"spark","primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":100}}
+        }
+    });
+    let mut status = codex_usage(&fixture);
+    let mut tracker = Tracker::default();
+    let spark = "Codex spark 5시간 한도".to_owned();
+    let account = "Codex 5시간 한도".to_owned();
+    assert_eq!(
+        tracker.update(&[status.clone()], 99_000),
+        vec![Alert::Exhausted(spark.clone())]
+    );
+    assert!(tracker.update(&[status.clone()], 99_500).is_empty());
+    assert_eq!(
+        tracker.update(&[status.clone()], 100_000),
+        vec![Alert::ResetDue(spark.clone())]
+    );
+    assert!(tracker.update(&[status.clone()], 101_000).is_empty());
+    let window = status
+        .windows
+        .iter_mut()
+        .find(|window| window.model_id.is_some())
+        .unwrap();
+    window.reset_at = Some(200_000);
+    assert_eq!(
+        tracker.update(&[status], 110_000),
+        vec![Alert::ResetDue(account), Alert::Exhausted(spark)]
+    );
+}
+
+#[test]
+fn claude_rate_events_capture_model_and_reset_without_using_unreported_percentages() {
+    let mut observed = Observation::default();
+    observed.event(
+        Provider::Claude,
+        &json!({
+            "type":"rate_limit_event","rate_limit_info":{
+                "status":"allowed","rateLimitType":"seven_day_sonnet","resetsAt":150
+            }
+        }),
+    );
+    let window = &observed.windows[0];
+    assert_eq!(window.model_id.as_deref(), Some("Sonnet"));
+    assert_eq!(window.reset_at, Some(150_000));
+    assert_eq!(window.used_percent, None);
+    assert!(!window.exhausted);
+    assert!(observed.limit.is_none());
 }
 
 #[test]
@@ -148,6 +467,7 @@ fn task(root: &Path) -> Task {
         attempts: vec![],
         turn: 0,
         has_prompt: true,
+        attachment_set: None,
         failover_count: 0,
         auto_failover_enabled: true,
         message: None,
@@ -464,6 +784,7 @@ async fn structured_processes_capture_exact_sessions_and_stop_before_handoff() {
             path: &path,
             prompt: &prompt,
             session: None,
+            images: &[],
         }
     };
     for (provider, script) in [
@@ -630,6 +951,7 @@ async fn launch_rejected_before_the_gate_does_not_execute_the_agent() {
         path: OsStr::new("/usr/bin:/bin"),
         prompt: &prompt,
         session: None,
+        images: &[],
     }
     .execute(
         rx,
@@ -683,6 +1005,7 @@ while :; do sleep 1; done
         path: OsStr::new("/usr/bin:/bin"),
         prompt: &prompt,
         session: None,
+        images: &[],
     }
     .execute(
         receiver,
@@ -839,6 +1162,101 @@ fn provider_approvals_reject_hidden_or_missing_details() {
     assert!(cursor.allowed.is_none());
 }
 
+#[test]
+fn questions_require_explicit_replies_in_each_cli_format() {
+    let claude = approval::claude_request(&json!({
+        "type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"header":"기능","question":"어떤 기능을 적용할까요?","multiSelect":true,
+                "options":[{"label":"파일 보기","description":"현재 파일 목록"},{"label":"기록","description":"커밋 이력"}]}]}}
+    })).unwrap();
+    assert!(claude.allowed.is_none() && claude.session_key.is_none());
+    let prompts = claude.questions.unwrap();
+    assert!(prompts.reply(&claude.wire_id, Default::default()).is_err());
+    let reply = prompts.reply(&claude.wire_id, [("0".into(), vec!["파일 보기".into(), "기록".into()])].into()).unwrap();
+    assert_eq!(reply["response"]["request_id"], "ask-1");
+    assert_eq!(reply["response"]["response"]["updatedInput"]["answers"]["어떤 기능을 적용할까요?"], "파일 보기, 기록");
+
+    let codex = approval::codex_request(&json!({"id":71,"method":"item/tool/requestUserInput","params":{
+        "questions":[{"id":"theme","header":"테마","question":"어떤 테마를 사용할까요?","isOther":false,
+            "options":[{"label":"Dark","description":"어두운 테마"}]}]
+    }}), None).unwrap();
+    assert!(codex.allowed.is_none() && codex.session_key.is_none());
+    let prompts = codex.questions.unwrap();
+    assert!(prompts.reply(&codex.wire_id, [("theme".into(), vec!["forged".into()])].into()).is_err());
+    let reply = prompts.reply(&codex.wire_id, [("theme".into(), vec!["Dark".into()])].into()).unwrap();
+    assert_eq!(reply, json!({"id":71,"result":{"answers":{"theme":{"answers":["Dark"]}}}}));
+}
+
+#[test]
+fn session_approval_matches_the_operation_and_exact_agent_session() {
+    use super::approval::{SessionApprovals, SessionPermission, codex_request};
+    let mut wire = json!({
+        "id": 1,
+        "method": "item/commandExecution/requestApproval",
+        "params": {
+            "threadId":"thread","turnId":"turn1","itemId":"item1",
+            "command":"git push origin io","cwd":"/checkout",
+            "availableDecisions":["accept","acceptForSession","decline"]
+        }
+    });
+    let first = codex_request(&wire, None).unwrap();
+    let original = SessionPermission {
+        repository_id: "repository".into(),
+        task_id: "task".into(),
+        provider: Provider::Codex,
+        session_id: "thread".into(),
+        key: first.session_key.unwrap(),
+    };
+    let mut approvals = SessionApprovals::default();
+    assert!(!approvals.contains(&original));
+    approvals.remember(original.clone());
+
+    wire["id"] = json!(2);
+    wire["params"]["turnId"] = json!("turn2");
+    wire["params"]["itemId"] = json!("item2");
+    wire["params"]["reason"] = json!("다시 실행");
+    let repeated = codex_request(&wire, None).unwrap();
+    assert_eq!(
+        repeated.allowed,
+        Some(json!({"id":2,"result":{"decision":"accept"}}))
+    );
+    assert_eq!(repeated.session_key.as_deref(), Some(original.key.as_str()));
+    for (field, changed) in [
+        ("command", json!("git push origin main")),
+        ("cwd", json!("/other-checkout")),
+        ("additionalPermissions", json!({"network":{"enabled":true}})),
+    ] {
+        let mut changed_wire = wire.clone();
+        changed_wire["params"][field] = changed;
+        let request = codex_request(&changed_wire, None).unwrap();
+        assert_ne!(request.session_key.as_deref(), Some(original.key.as_str()));
+    }
+    for permission in [
+        SessionPermission {
+            repository_id: "other".into(),
+            ..original.clone()
+        },
+        SessionPermission {
+            task_id: "other".into(),
+            ..original.clone()
+        },
+        SessionPermission {
+            provider: Provider::Claude,
+            ..original.clone()
+        },
+        SessionPermission {
+            session_id: "other".into(),
+            ..original.clone()
+        },
+    ] {
+        assert!(!approvals.contains(&permission));
+    }
+    approvals.retain_task_session("task", Some((Provider::Codex, "thread")));
+    assert!(approvals.contains(&original));
+    approvals.retain_task_session("task", Some((Provider::Codex, "new-thread")));
+    assert!(!approvals.contains(&original));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn wire_permissions_pause_the_running_cli_until_the_original_request_is_answered() {
@@ -933,15 +1351,16 @@ async fn wire_permissions_pause_the_running_cli_until_the_original_request_is_an
                 path: OsStr::new("/usr/bin:/bin"),
                 prompt: &prompt,
                 session: None,
+                images: &[],
             }
             .run(
                 rx,
                 |_, gate| gate().map_err(|error| error.to_string()),
-                |_, _, _, _| {},
+                |_, _, _, _, _, _| {},
                 Some(Box::new(move |event| {
-                    if let process::ApprovalEvent::Requested(request, reply) = event {
+                    if let process::ApprovalEvent::Requested { request, sink, .. } = event {
                         reported.fetch_add(1, Ordering::Relaxed);
-                        reply.send(request.allowed.unwrap()).unwrap();
+                        sink.send(request.allowed.unwrap()).unwrap();
                     }
                 })),
             ),

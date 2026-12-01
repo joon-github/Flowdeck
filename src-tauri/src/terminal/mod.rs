@@ -28,6 +28,7 @@ const CHUNK_BYTES: usize = 8192;
 const BATCH_BYTES: usize = CHUNK_BYTES * 4;
 const BATCH_TIME: Duration = Duration::from_millis(12);
 const EXIT_DRAIN_TIME: Duration = Duration::from_millis(150);
+const TITLE_REFRESH_TIME: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +59,7 @@ pub struct TerminalSession {
 )]
 pub enum TerminalEvent {
     Output { session_id: String, data: String },
+    Title { session_id: String, title: String },
     Exit { session_id: String, code: u32 },
     Error { session_id: String, message: String },
 }
@@ -180,8 +182,10 @@ impl TerminalManager {
         });
         std::thread::spawn(move || read_output(reader, sender));
         let id = info.id.clone();
+        let follow_process =
+            kind == TerminalKind::Shell && cfg!(any(target_os = "macos", target_os = "linux"));
         let sessions = Arc::clone(&self.sessions);
-        std::thread::spawn(move || stream_output(&id, &sessions, receiver, emit));
+        std::thread::spawn(move || stream_output(&id, &sessions, receiver, emit, follow_process));
         Ok(info)
     }
 
@@ -397,6 +401,7 @@ fn stream_output(
     sessions: &Sessions,
     receiver: mpsc::Receiver<PtyMessage>,
     emit: impl Fn(TerminalEvent) -> bool,
+    follow_process: bool,
 ) {
     let mut batch = Vec::with_capacity(BATCH_BYTES);
     let mut batch_deadline: Option<Instant> = None;
@@ -404,12 +409,13 @@ fn stream_output(
     let mut exit: Option<Result<u32, String>> = None;
     let mut reader_closed = false;
     let mut terminate = false;
+    let mut title_deadline = follow_process.then(Instant::now);
 
     loop {
-        let deadline = match (batch_deadline, exit_deadline) {
-            (Some(batch), Some(exit)) => Some(batch.min(exit)),
-            _ => batch_deadline.or(exit_deadline),
-        };
+        let deadline = [batch_deadline, exit_deadline, title_deadline]
+            .into_iter()
+            .flatten()
+            .min();
         let message = match deadline {
             Some(deadline) => {
                 receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -462,6 +468,18 @@ fn stream_output(
         if finished {
             break;
         }
+        if exit.is_none() && title_deadline.is_some_and(|end| end <= now) {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(title) = refresh_title(id, sessions) {
+                emit(TerminalEvent::Title {
+                    session_id: id.into(),
+                    title,
+                });
+            }
+            title_deadline = Some(Instant::now() + TITLE_REFRESH_TIME);
+        } else if exit.is_some() {
+            title_deadline = None;
+        }
     }
 
     let result = exit.unwrap_or_else(|| Err("터미널 세션이 종료되었습니다.".into()));
@@ -495,4 +513,22 @@ fn stream_output(
         },
     };
     emit(event);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn refresh_title(id: &str, sessions: &Sessions) -> Option<String> {
+    let process = sessions.lock().ok()?.get(id)?.process.clone()?;
+    let title = process.foreground_name()?;
+    let mut sessions = sessions.lock().ok()?;
+    let entry = sessions.get_mut(id)?;
+    if entry.info.title == title
+        || !entry
+            .process
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &process))
+    {
+        return None;
+    }
+    entry.info.title = title.clone();
+    Some(title)
 }

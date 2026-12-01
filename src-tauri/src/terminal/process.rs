@@ -12,6 +12,24 @@ pub(super) struct Process {
 }
 
 impl Process {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn foreground_name(&self) -> Option<String> {
+        let leader = libc::pid_t::try_from(self.pid?).ok()?;
+        let foreground = self.master.lock().ok()?.process_group_leader()?;
+        if foreground <= 1 {
+            return None;
+        }
+        if unsafe { libc::getsid(foreground) } == leader {
+            if let Some(name) = process_name(foreground) {
+                return Some(name);
+            }
+        }
+        session_members(leader)?
+            .into_iter()
+            .filter(|pid| unsafe { libc::getpgid(*pid) } == foreground)
+            .find_map(process_name)
+    }
+
     pub fn terminate(&self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
@@ -25,6 +43,29 @@ impl Process {
             let _ = killer.kill();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn process_name(pid: libc::pid_t) -> Option<String> {
+    let mut buffer = [0u8; 256];
+    let len = unsafe { libc::proc_name(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    let name = buffer.get(..usize::try_from(len).ok()?)?;
+    valid_process_name(std::str::from_utf8(name).ok()?.trim_end_matches('\0'))
+}
+
+#[cfg(target_os = "linux")]
+fn process_name(pid: libc::pid_t) -> Option<String> {
+    valid_process_name(&std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn valid_process_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()
+        && !name.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        }))
+    .then(|| name.chars().take(80).collect())
 }
 
 #[cfg(unix)]

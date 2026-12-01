@@ -36,6 +36,16 @@ export interface AgentUsage {
   resetAt: number | null
   reason: string | null
   updatedAt: number
+  windows?: QuotaWindow[]
+}
+
+export interface QuotaWindow {
+  id: string
+  label: string
+  modelId: string | null
+  usedPercent: number | null
+  resetAt: number | null
+  exhausted: boolean
 }
 
 export interface Attempt {
@@ -63,6 +73,7 @@ export interface ManagedTask {
   activeAgent: Provider | null
   attempts: Attempt[]
   hasPrompt?: boolean
+  attachmentSet?: string
   failoverCount: number
   autoFailoverEnabled: boolean
   message: string | null
@@ -82,6 +93,16 @@ export interface TaskOutput {
   kind: 'assistant' | 'user' | 'status'
 }
 
+export type ActivityPhase = 'running' | 'thinking' | 'responding' | 'tool'
+
+export interface TaskActivity {
+  repositoryId: string
+  taskId: string
+  attemptId: string
+  phase: ActivityPhase
+  model: string | null
+}
+
 export interface ApprovalRequest {
   id: string
   taskId: string
@@ -90,6 +111,18 @@ export interface ApprovalRequest {
   action: string
   detail: string
   canAllow: boolean
+  canAllowForSession: boolean
+  questions?: AgentQuestion[]
+}
+
+export interface AgentQuestion {
+  id: string
+  header: string
+  prompt: string
+  options: { label: string; description: string }[]
+  multiple: boolean
+  allowText: boolean
+  secret: boolean
 }
 
 export interface ApprovalList {
@@ -101,19 +134,28 @@ export interface Launch {
   provider?: Provider
   confirmWorktree?: boolean
   confirmContext?: boolean
+  omitSavedImages?: boolean
+}
+
+export interface ImageInput {
+  mimeType: string
+  data: string
 }
 
 export const failoverApi = {
   settings: () => invoke<FailoverSettings>('failover_get_settings'),
   saveSettings: (settings: FailoverSettings, confirmed: boolean) => invoke<void>('failover_update_settings', { settings, confirmed }),
   status: () => invoke<AgentUsage[]>('failover_get_agent_status'),
-  refresh: (repositoryId: string) => invoke<AgentUsage[]>('failover_refresh_agent_status', { repositoryId }),
+  refresh: (repositoryId?: string) => invoke<AgentUsage[]>('failover_refresh_agent_status', { repositoryId }),
   list: (repositoryId: string) => invoke<ManagedTask[]>('failover_list_tasks', { repositoryId }),
   approvals: (repositoryId: string) => invoke<ApprovalList>('failover_list_approvals', { repositoryId }),
-  answerApproval: (repositoryId: string, taskId: string, approvalId: string, allow: boolean) =>
-    invoke<void>('failover_answer_approval', { repositoryId, taskId, approvalId, allow }),
+  answerApproval: (repositoryId: string, taskId: string, approvalId: string, allow: boolean, forSession?: boolean) =>
+    invoke<void>('failover_answer_approval', { repositoryId, taskId, approvalId, allow, ...(forSession && { forSession }) }),
+  answerQuestion: (repositoryId: string, taskId: string, requestId: string, answers: Record<string, string[]>) =>
+    invoke<void>('failover_answer_question', { repositoryId, taskId, requestId, answers }),
   create: (repositoryId: string, prompt: string | null = null) => invoke<ManagedTask>('failover_create_task', { repositoryId, prompt }),
-  resume: (repositoryId: string, taskId: string, launch: Launch, followup: string) => invoke<ManagedTask>('failover_resume', { repositoryId, taskId, launch, followup }),
+  resume: (repositoryId: string, taskId: string, launch: Launch, followup: string, images?: ImageInput[]) =>
+    invoke<ManagedTask>('failover_resume', { repositoryId, taskId, launch, followup, ...(images?.length ? { images } : {}) }),
   setAutomation: (repositoryId: string, taskId: string, enabled: boolean) => invoke<void>('failover_set_task_automation', { repositoryId, taskId, enabled }),
   pause: (repositoryId: string, taskId: string) => invoke<void>('failover_pause', { repositoryId, taskId }),
   cancel: (repositoryId: string, taskId: string) => invoke<void>('failover_cancel', { repositoryId, taskId }),

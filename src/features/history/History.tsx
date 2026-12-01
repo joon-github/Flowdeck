@@ -47,7 +47,7 @@ export function HistoryList({ id, revision, selected, onSelect }: {
 
   return (
     <section className="history-list" aria-label="커밋 이력">
-      <header>
+      <header data-workspace-dock-header="sidebar">
         <HistoryIcon size={15} aria-hidden="true" /> 커밋 이력
         <IconButton className="history-view-toggle" label="그래프로 보기" title={graph ? '목록으로 보기' : '그래프로 보기'}
           aria-pressed={graph} onClick={() => setGraph((value) => !value)}>
@@ -103,7 +103,7 @@ export function HistoryDiff({ id, hash }: { id: string; hash: string | null }) {
   const diff = response?.key === diffKey ? response : undefined;
   return (
     <section className="history-diff" aria-label="커밋 변경사항">
-      <header><FileDiff size={15} /><strong>{hash ? hash.slice(0, 8) : '커밋 Diff'}</strong>
+      <header data-workspace-dock-header="editor"><FileDiff size={15} /><strong>{hash ? hash.slice(0, 8) : '커밋 Diff'}</strong>
         {current?.data?.length ? <select aria-label="커밋에서 변경된 파일" value={file?.path} onChange={(event) => {
           const changed = current.data?.find((item) => item.path === event.target.value);
           if (hash && changed) setSelected({ hash, file: changed });

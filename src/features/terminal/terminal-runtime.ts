@@ -3,8 +3,10 @@ import { create } from 'zustand'
 import { terminalApi } from './terminal-api'
 import type { CommandConfiguration, TerminalEvent, TerminalKind, TerminalSession } from './terminal-api'
 
+type WorkspaceTerminal = TerminalSession & { customTitle?: true }
+
 interface TerminalWorkspace {
-  sessions: TerminalSession[]
+  sessions: WorkspaceTerminal[]
   primaryId: string | null
   secondaryId: string | null
   focusedId: string | null
@@ -42,6 +44,10 @@ export function useTerminalWorkspace(repositoryId: string) {
   return useWorkspaces((state) => state[repositoryId] ?? emptyWorkspace)
 }
 
+export function useTerminalOverview() {
+  return useWorkspaces()
+}
+
 export function watchTerminalRunning(
   repositoryId: string,
   observer: (repositoryId: string, running: boolean) => void,
@@ -69,9 +75,12 @@ export async function startTerminal(
   const stillRegistered = () => runningObservers.get(repositoryId)?.generation === generation
   const { TerminalEmulator } = await import('./TerminalEmulator')
   if (!stillRegistered()) return
-  const emulator = new TerminalEmulator(repositoryId, (ended) => update(repositoryId, (current) => ({
+  const emulator = new TerminalEmulator(repositoryId, (updated) => update(repositoryId, (current) => ({
     ...current,
-    sessions: current.sessions.map((session) => session.id === ended.id ? ended : session),
+    sessions: current.sessions.map((session) => {
+      if (session.id !== updated.id) return session
+      return session.customTitle ? { ...updated, title: session.title, customTitle: true } : updated
+    }),
   })))
   try {
     const receive = (event: TerminalEvent) => {
@@ -108,7 +117,7 @@ export function setTerminalTitle(repositoryId: string, sessionId: string, title:
   if (!next || next.length > 80) return
   update(repositoryId, (current) => ({
     ...current,
-    sessions: current.sessions.map((session) => session.id === sessionId ? { ...session, title: next } : session),
+    sessions: current.sessions.map((session) => session.id === sessionId ? { ...session, title: next, customTitle: true } : session),
   }))
 }
 

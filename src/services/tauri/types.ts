@@ -138,6 +138,7 @@ export interface CommitAiSettings {
 
 export interface Preferences {
   theme: 'dark' | 'light';
+  terminalFontSize: number;
   separateUntracked: boolean;
   agentCommands: AgentCommands;
   projectAgentCommands: Record<string, AgentCommands>;

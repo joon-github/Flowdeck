@@ -1,4 +1,4 @@
-import type { ManagedTask, Provider, TaskStatus, UsageState } from '../../services/tauri/failover'
+import type { ActivityPhase, ManagedTask, Provider, TaskActivity, TaskStatus, UsageState } from '../../services/tauri/failover'
 
 export const providerLabel: Record<Provider, string> = {
   claude: 'Claude Code',
@@ -19,6 +19,18 @@ export const taskLabel: Record<TaskStatus, string> = {
   completed: '실행 완료',
   cancelled: '취소됨',
   failed: '실행 중단',
+}
+
+export const activityLabel: Record<ActivityPhase, string> = {
+  running: taskLabel.running,
+  thinking: '생각 중',
+  responding: '응답 작성 중',
+  tool: '도구 실행 중',
+}
+
+export function currentActivity(task: ManagedTask, activity?: TaskActivity) {
+  if (task.status === 'running' && activity?.repositoryId === task.repositoryId
+      && activity.attemptId === task.attempts.at(-1)?.id) return activity
 }
 
 export const usageLabel: Record<UsageState, string> = {

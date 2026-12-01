@@ -46,7 +46,8 @@ it('browses folders lazily and opens file contents in the workspace', async () =
   });
   const user = userEvent.setup();
   const ignore = () => {};
-  render(<ProjectWorkspace repository={repository} onError={ignore} onNotice={ignore} />);
+  render(<ProjectWorkspace repository={repository} onError={ignore} onNotice={ignore}
+    usageTab={null} onCloseOverlay={ignore} />);
 
   await user.click(screen.getByRole('button', { name: '파일 탐색기 열기' }));
   const explorer = within(screen.getByRole('region', { name: '파일 탐색기' }));

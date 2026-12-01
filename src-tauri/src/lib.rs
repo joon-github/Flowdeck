@@ -60,6 +60,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
             app.manage(ExitConfirmation {
@@ -81,6 +82,9 @@ pub fn run() {
             if let Err(error) = repository_commands::restore(app.handle()) {
                 tracing::error!(%error, "workspace restore");
             }
+            if app.try_state::<orchestration::Manager>().is_some() {
+                orchestration::Manager::monitor_usage(app.handle().clone());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -93,6 +97,7 @@ pub fn run() {
             repository_commands::repository_list_directory,
             repository_commands::repository_preview_file,
             repository_commands::repository_open_file,
+            repository_commands::repository_open_folder,
             git_commands::git_status,
             git_commands::git_diff,
             git_commands::git_branches,
@@ -119,6 +124,7 @@ pub fn run() {
             failover_commands::failover_list_tasks,
             failover_commands::failover_list_approvals,
             failover_commands::failover_answer_approval,
+            failover_commands::failover_answer_question,
             failover_commands::failover_create_task,
             failover_commands::failover_resume,
             failover_commands::failover_pause,

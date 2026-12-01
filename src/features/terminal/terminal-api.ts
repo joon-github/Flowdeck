@@ -24,6 +24,7 @@ export interface TerminalSession {
 
 export type TerminalEvent =
   | { type: 'output'; sessionId: string; data: string }
+  | { type: 'title'; sessionId: string; title: string }
   | { type: 'exit'; sessionId: string; code: number }
   | { type: 'error'; sessionId: string; message: string }
 

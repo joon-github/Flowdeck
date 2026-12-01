@@ -1,6 +1,7 @@
 use super::{
     approval::{self, Request},
-    model::{OutputBlock, OutputKind},
+    images::ImageInput,
+    model::{ActivityPhase, OutputBlock, OutputKind},
     usage::{OUTPUT_CHAR_LIMIT, Observation},
 };
 use crate::context::AgentProvider as Provider;
@@ -15,6 +16,7 @@ pub(super) struct Protocol {
     provider: Provider,
     cwd: String,
     prompt: String,
+    images: Vec<Value>,
     session: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
@@ -45,6 +47,7 @@ impl Protocol {
             provider,
             cwd: cwd.to_string_lossy().into_owned(),
             prompt,
+            images: Vec::new(),
             session: session.map(str::to_owned),
             thread: None,
             turn: None,
@@ -54,8 +57,30 @@ impl Protocol {
         }
     }
 
+    pub fn with_images(mut self, images: &[ImageInput]) -> Self {
+        self.images = images.iter().map(|image| match self.provider {
+            Provider::Claude => json!({"type":"image","source":{
+                "type":"base64","media_type":image.mime_type,"data":image.data
+            }}),
+            Provider::Codex => json!({"type":"image","url":format!("data:{};base64,{}", image.mime_type, image.data)}),
+            Provider::Cursor => json!({"type":"image","mimeType":image.mime_type,"data":image.data}),
+        }).collect();
+        self
+    }
+
+    fn prompt_content(&mut self) -> Vec<Value> {
+        let mut text = json!({"type":"text","text":self.prompt});
+        if self.provider == Provider::Codex {
+            text["textElements"] = json!([]);
+        }
+        let mut content = vec![text];
+        content.append(&mut self.images);
+        content
+    }
+
     pub fn initialize(&self) -> Value {
-        let client = json!({"name":"gitworkspace","title":"Flowdeck","version":env!("CARGO_PKG_VERSION")});
+        let client =
+            json!({"name":"gitworkspace","title":"Flowdeck","version":env!("CARGO_PKG_VERSION")});
         match self.provider {
             Provider::Claude => claude_control(INIT, json!({"subtype":"initialize"})),
             Provider::Codex => rpc(
@@ -97,9 +122,10 @@ impl Protocol {
                     );
                 }
                 self.phase = Phase::Prompt;
+                let content = self.prompt_content();
                 update.messages.push(json!({
                     "type":"user","session_id":self.session.as_deref().unwrap_or(""),"parent_tool_use_id":null,
-                    "message":{"role":"user","content":[{"type":"text","text":self.prompt}]}
+                    "message":{"role":"user","content":content}
                 }));
             }
             Some("control_request") if self.phase == Phase::Prompt => {
@@ -143,6 +169,17 @@ impl Protocol {
                     return protocol_error(
                         observation,
                         "CLI 승인 프로토콜을 초기화하지 못했습니다.",
+                    );
+                }
+                if self.provider == Provider::Cursor
+                    && !self.images.is_empty()
+                    && value["result"]["agentCapabilities"]["promptCapabilities"]["image"] != true
+                {
+                    observation.failure = Some(super::usage::Failure::ImageInput);
+                    observation.approval_required = true;
+                    return protocol_error(
+                        observation,
+                        super::usage::Failure::ImageInput.message(),
                     );
                 }
                 self.phase = Phase::Session;
@@ -217,19 +254,20 @@ impl Protocol {
                         "CLI가 반환한 세션 ID를 확인할 수 없습니다.",
                     );
                 };
-                self.thread = Some(id.into());
-                observation.session_id = Some(id.into());
-                self.phase = Phase::Prompt;
-                let (method, params) = if self.provider == Provider::Codex {
-                    (
-                        "turn/start",
-                        json!({"threadId":id,"input":[{"type":"text","text":self.prompt,"textElements":[]}]}),
-                    )
+                let id = id.to_owned();
+                self.thread = Some(id.clone());
+                observation.session_id = Some(id.clone());
+                if self.provider == Provider::Codex {
+                    observation.observe_model(&value["result"]["model"]);
                 } else {
-                    (
-                        "session/prompt",
-                        json!({"sessionId":id,"prompt":[{"type":"text","text":self.prompt}]}),
-                    )
+                    observe_cursor_model(observation, &value["result"]);
+                }
+                self.phase = Phase::Prompt;
+                let content = self.prompt_content();
+                let (method, params) = if self.provider == Provider::Codex {
+                    ("turn/start", json!({"threadId":id,"input":content}))
+                } else {
+                    ("session/prompt", json!({"sessionId":id,"prompt":content}))
                 };
                 update
                     .messages
@@ -280,6 +318,11 @@ impl Protocol {
             .as_str()
             .is_none_or(|id| self.turn.as_deref().is_none_or(|turn| id == turn));
         let mut update = Update::default();
+        if self.phase == Phase::Prompt && method == "account/rateLimits/updated" {
+            observation
+                .windows
+                .extend(super::usage::codex_windows(params));
+        }
         if self.phase == Phase::Prompt && matches_thread && matches_turn {
             match method {
                 "turn/started" => {
@@ -287,11 +330,31 @@ impl Protocol {
                         self.turn.get_or_insert(id.into());
                     }
                 }
-                "item/started" => self.remember(params["item"]["id"].as_str(), &params["item"]),
+                "item/started" => {
+                    self.remember(params["item"]["id"].as_str(), &params["item"]);
+                    if let Some(phase) = codex_item_phase(&params["item"]) {
+                        observation.activity.phase = phase;
+                    }
+                }
+                "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                    observation.activity.phase = ActivityPhase::Thinking;
+                }
+                "item/agentMessage/delta" => {
+                    observation.activity.phase = ActivityPhase::Responding;
+                }
+                "model/rerouted" => observation.observe_model(&params["toModel"]),
                 "item/completed" => {
                     let item = &params["item"];
                     if let Some(id) = item["id"].as_str() {
                         self.items.remove(id);
+                    }
+                    if codex_item_phase(item) == Some(observation.activity.phase)
+                        && !self
+                            .items
+                            .values()
+                            .any(|item| codex_item_phase(item) == Some(observation.activity.phase))
+                    {
+                        observation.activity.phase = ActivityPhase::Running;
                     }
                     let lines = match item["type"].as_str() {
                         Some("agentMessage") => json!({"type":"agent_message","text":item["text"]}),
@@ -305,7 +368,7 @@ impl Protocol {
                         &json!({"type":"item.completed","item":lines}),
                     );
                 }
-                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/tool/requestUserInput"
                     if self
                         .turn
                         .as_deref()
@@ -359,7 +422,12 @@ impl Protocol {
                 "session/update" => {
                     let event = &params["update"];
                     match event["sessionUpdate"].as_str() {
+                        Some("agent_thought_chunk") => {
+                            observation.activity.phase = ActivityPhase::Thinking
+                        }
+                        Some("config_option_update") => observe_cursor_model(observation, event),
                         Some("agent_message_chunk") if event["content"]["type"] == "text" => {
+                            observation.activity.phase = ActivityPhase::Responding;
                             if let Some(text) = event["content"]["text"].as_str() {
                                 // Keep each response together through code fences and tables.
                                 let remaining = OUTPUT_CHAR_LIMIT * 4 - self.cursor_text.len();
@@ -370,6 +438,19 @@ impl Protocol {
                         Some("tool_call" | "tool_call_update") => {
                             self.flush_cursor(observation, &mut update.lines);
                             self.remember_cursor(event);
+                            if cursor_tool_active(event)
+                                || (event["sessionUpdate"] == "tool_call"
+                                    && event["status"].is_null())
+                            {
+                                observation.activity.phase = ActivityPhase::Tool;
+                            } else if matches!(
+                                event["status"].as_str(),
+                                Some("completed" | "failed")
+                            ) && observation.activity.phase == ActivityPhase::Tool
+                                && !self.items.values().any(cursor_tool_active)
+                            {
+                                observation.activity.phase = ActivityPhase::Running;
+                            }
                         }
                         _ => {}
                     }
@@ -409,10 +490,20 @@ impl Protocol {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        for field in ["title", "kind", "rawInput", "locations", "content"] {
+        for field in [
+            "title",
+            "kind",
+            "rawInput",
+            "locations",
+            "content",
+            "status",
+        ] {
             if let Some(value) = value.get(field).filter(|value| !value.is_null()) {
                 current.insert(field.into(), value.clone());
             }
+        }
+        if value["sessionUpdate"] == "tool_call" && !current.contains_key("status") {
+            current.insert("status".into(), json!("pending"));
         }
         self.remember(Some(id), &Value::Object(current));
     }
@@ -424,6 +515,39 @@ impl Protocol {
         if let Some(id) = id.filter(|id| valid_id(id)) {
             self.items.insert(id.into(), value.clone());
         }
+    }
+}
+
+fn codex_item_phase(item: &Value) -> Option<ActivityPhase> {
+    match item["type"].as_str() {
+        Some("reasoning") => Some(ActivityPhase::Thinking),
+        Some("agentMessage") => Some(ActivityPhase::Responding),
+        Some(
+            "commandExecution"
+            | "fileChange"
+            | "mcpToolCall"
+            | "dynamicToolCall"
+            | "webSearch"
+            | "imageGeneration"
+            | "collabAgentToolCall",
+        ) => Some(ActivityPhase::Tool),
+        _ => None,
+    }
+}
+
+fn cursor_tool_active(call: &Value) -> bool {
+    matches!(call["status"].as_str(), Some("pending" | "in_progress"))
+}
+
+fn observe_cursor_model(observation: &mut Observation, value: &Value) {
+    if let Some(option) = value["configOptions"].as_array().and_then(|options| {
+        options
+            .iter()
+            .find(|option| option["category"] == "model" || option["id"] == "model")
+    }) {
+        observation.observe_model(&option["currentValue"]);
+    } else {
+        observation.observe_model(&value["models"]["currentModelId"]);
     }
 }
 

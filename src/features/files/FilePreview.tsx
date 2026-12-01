@@ -33,7 +33,7 @@ export function FilePreview({ repositoryId, path, revision, onHide }: Props) {
   const name = path?.slice(path.lastIndexOf('/') + 1) ?? '';
   return (
     <section className="file-preview" aria-label="파일 미리보기">
-      <header className="file-panel-header">
+      <header className="file-panel-header" data-workspace-dock-header="editor">
         <File size={15} aria-hidden="true" />
         <h2 className="truncate" title={path ?? undefined}>{path ?? '파일 미리보기'}</h2>
         <div className="file-preview-actions">

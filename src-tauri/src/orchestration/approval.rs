@@ -1,3 +1,4 @@
+use super::question::{Question, Questions};
 use crate::context::{AgentProvider, redact};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -13,6 +14,9 @@ pub struct Approval {
     pub action: String,
     pub detail: String,
     pub can_allow: bool,
+    pub can_allow_for_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<Question>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -28,6 +32,8 @@ pub(super) struct Request {
     pub detail: String,
     pub allowed: Option<Value>,
     pub denied: Value,
+    pub session_key: Option<String>,
+    pub questions: Option<Questions>,
 }
 
 pub(super) struct Pending {
@@ -35,11 +41,48 @@ pub(super) struct Pending {
     pub attempt: String,
     pub request: Request,
     pub sink: mpsc::UnboundedSender<Value>,
+    pub permission: Option<SessionPermission>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SessionPermission {
+    pub repository_id: String,
+    pub task_id: String,
+    pub provider: AgentProvider,
+    pub session_id: String,
+    pub key: String,
+}
+
+#[derive(Default)]
+pub(super) struct SessionApprovals {
+    granted: Vec<SessionPermission>,
+}
+
+impl SessionApprovals {
+    pub fn contains(&self, permission: &SessionPermission) -> bool {
+        self.granted.contains(permission)
+    }
+
+    pub fn remember(&mut self, permission: SessionPermission) {
+        if self.contains(&permission) {
+            return;
+        }
+        if self.granted.len() >= 256 {
+            self.granted.remove(0);
+        }
+        self.granted.push(permission);
+    }
+
+    pub fn retain_task_session(&mut self, task_id: &str, session: Option<(AgentProvider, &str)>) {
+        self.granted.retain(|grant| {
+            grant.task_id != task_id || session == Some((grant.provider, grant.session_id.as_str()))
+        });
+    }
 }
 
 const HIDDEN: &str = "CLI가 확인 가능한 실행 정보를 제공하지 않았거나 민감정보가 포함되어 있습니다. 이 요청은 현재 화면에서 거절할 수 있습니다.";
 
-fn display(action: Option<&Value>) -> Option<String> {
+pub(super) fn display(action: Option<&Value>) -> Option<String> {
     let action = action?;
     if action.is_null() {
         return None;
@@ -68,6 +111,14 @@ fn rpc_id(event: &Value) -> Option<Value> {
     .then(|| id.clone())
 }
 
+fn session_key(detail: &str, metadata: &Value, ignored: &[&str]) -> Option<String> {
+    let mut metadata = metadata.as_object()?.clone();
+    for key in ignored {
+        metadata.remove(*key);
+    }
+    display(Some(&json!({"operation": detail, "scope": metadata})))
+}
+
 pub(super) fn claude_request(event: &Value) -> Option<Request> {
     let data = &event["request"];
     if event["type"] != "control_request" || data["subtype"] != "can_use_tool" {
@@ -78,6 +129,11 @@ pub(super) fn claude_request(event: &Value) -> Option<Request> {
         .filter(|id| !id.is_empty() && id.len() < 128)?;
     let tool = data["tool_name"].as_str().unwrap_or_default();
     let input = data.get("input").filter(|value| value.is_object());
+    let questions = if tool == "AskUserQuestion" {
+        input.and_then(|input| Questions::parse(input, true))
+    } else {
+        None
+    };
     let detail = if tool == "Bash" {
         input
             .and_then(|v| v.get("command"))
@@ -97,26 +153,43 @@ pub(super) fn claude_request(event: &Value) -> Option<Request> {
     } else {
         Some(reply(json!({"behavior":"allow","updatedInput":input})))
     };
+    let session_key = detail
+        .as_deref()
+        .filter(|_| allowed.is_some())
+        .and_then(|detail| session_key(detail, data, &["tool_use_id", "input"]));
     Some(Request {
         provider: AgentProvider::Claude,
         wire_id: json!(id),
-        action: if tool == "Bash" {
+        action: if questions.is_some() {
+            "Agent 질문"
+        } else if tool == "Bash" {
             "명령 실행"
         } else {
             "도구 실행"
         },
-        detail: detail.unwrap_or_else(|| HIDDEN.into()),
+        detail: if questions.is_some() { String::new() } else { detail.unwrap_or_else(|| HIDDEN.into()) },
         allowed,
         denied: reply(
             json!({"behavior":"deny","message":"사용자가 이 요청을 허용하지 않았습니다."}),
         ),
+        session_key,
+        questions,
     })
 }
 
 pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Request> {
     let id = rpc_id(event)?;
     let params = &event["params"];
-    let (action, detail) = match event["method"].as_str()? {
+    let method = event["method"].as_str()?;
+    if method == "item/tool/requestUserInput" {
+        let questions = Questions::parse(params, false)?;
+        return Some(Request {
+            provider: AgentProvider::Codex, wire_id: id.clone(), action: "Agent 질문",
+            detail: String::new(), allowed: None, session_key: None, questions: Some(questions),
+            denied: json!({"id":id,"error":{"code":-32000,"message":"User declined to answer."}}),
+        });
+    }
+    let (action, detail) = match method {
         "item/commandExecution/requestApproval" => {
             let command = params["command"]
                 .as_str()
@@ -160,6 +233,19 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
     let offered = params["availableDecisions"].as_array();
     let allowed = detail.is_some()
         && offered.is_none_or(|choices| choices.iter().any(|choice| choice == "accept"));
+    let session_key = detail.as_deref().filter(|_| allowed).and_then(|detail| {
+        session_key(
+            &format!("{method}: {detail}"),
+            params,
+            &[
+                "threadId",
+                "turnId",
+                "itemId",
+                "reason",
+                "availableDecisions",
+            ],
+        )
+    });
     Some(Request {
         provider: AgentProvider::Codex,
         wire_id: id.clone(),
@@ -173,6 +259,8 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
                 "decline"
             },
         ),
+        session_key,
+        questions: None,
     })
 }
 
@@ -240,15 +328,38 @@ pub(super) fn cursor_request(event: &Value, previous: Option<&Value>) -> Option<
             }
         })
     };
+    let allowed = detail
+        .as_ref()
+        .and_then(|_| option("allow_once"))
+        .map(|id| reply(Some(id)));
+    let session_key = detail
+        .as_deref()
+        .filter(|_| allowed.is_some())
+        .and_then(|detail| {
+            let mut scope = params.clone();
+            if let Some(tool_call) = scope["toolCall"].as_object_mut() {
+                for key in [
+                    "toolCallId",
+                    "status",
+                    "title",
+                    "kind",
+                    "rawInput",
+                    "locations",
+                    "content",
+                ] {
+                    tool_call.remove(key);
+                }
+            }
+            session_key(detail, &scope, &["sessionId", "options"])
+        });
     Some(Request {
         provider: AgentProvider::Cursor,
         wire_id: id.clone(),
         action: "도구 실행",
-        allowed: detail
-            .as_ref()
-            .and_then(|_| option("allow_once"))
-            .map(|id| reply(Some(id))),
+        allowed,
         detail: detail.unwrap_or_else(|| HIDDEN.into()),
         denied: reply(option("reject_once")),
+        session_key,
+        questions: None,
     })
 }

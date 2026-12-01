@@ -29,6 +29,20 @@ describe('workspace state', () => {
     expect(layout.terminalPosition).toBe('top');
   });
 
+  it('restores terminal font size and bounds adjustments', () => {
+    const workspace = useWorkspace.getState();
+    workspace.initialize([], null);
+    expect(useWorkspace.getState().preferences.terminalFontSize).toBe(12);
+    workspace.initialize([], { terminalFontSize: 27 });
+    workspace.adjustTerminalFontSize(1);
+    workspace.adjustTerminalFontSize(1);
+    expect(useWorkspace.getState().preferences.terminalFontSize).toBe(28);
+    workspace.initialize([], { terminalFontSize: 1 });
+    workspace.adjustTerminalFontSize(-1);
+    expect(useWorkspace.getState().preferences.terminalFontSize).toBe(8);
+    workspace.initialize([], null);
+  });
+
   it('folds the open left panel with Command+B and opens it again', () => {
     const shortcut = { key: 'b', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false };
     expect(isSidebarToggle(shortcut)).toBe(true);

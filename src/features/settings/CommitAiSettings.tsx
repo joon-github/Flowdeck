@@ -4,6 +4,7 @@ import { IconButton } from '../../components/ui/IconButton'
 import { useWorkspace } from '../../stores/workspace'
 import type { CommitAiProvider, CommitAiSettings, Repository } from '../../services/tauri/types'
 import { commitProviders, providerLabel, resolveCommitAi } from '../ai/commit-ai'
+import { ProviderLabel } from '../agent-failover/ProviderIcon'
 
 export function CommitAiSettings({ repository, project }: { repository?: Repository, project: boolean }) {
   const preferences = useWorkspace((state) => state.preferences)
@@ -80,7 +81,7 @@ export function CommitAiSettings({ repository, project }: { repository?: Reposit
                   {draft.order.map((provider, index) => (
                     <li key={provider}>
                       <div className="settings-order-row">
-                        <span>{providerLabel[provider]}</span>
+                        <ProviderLabel provider={provider}>{providerLabel[provider]}</ProviderLabel>
                         <div className="settings-order-controls">
                           <IconButton label={`${providerLabel[provider]} 우선순위 올리기`} disabled={index === 0} onClick={() => move(index, -1)}>
                             <ChevronUp size={14} />
@@ -104,7 +105,7 @@ export function CommitAiSettings({ repository, project }: { repository?: Reposit
                 {commitProviders.map((provider) => (
                   <label key={provider} className="settings-check">
                     <input type="checkbox" checked={draft.allowed.includes(provider)} onChange={(event) => allow(provider, event.target.checked)} />
-                    {providerLabel[provider]}
+                    <ProviderLabel provider={provider}>{providerLabel[provider]}</ProviderLabel>
                   </label>
                 ))}
               </div>

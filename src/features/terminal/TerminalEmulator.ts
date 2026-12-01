@@ -6,7 +6,7 @@ import type { TerminalEvent, TerminalSession } from './terminal-api'
 
 const encoder = new TextEncoder()
 
-type TerminalEnd = Exclude<TerminalEvent, { type: 'output' }>
+type TerminalEnd = Extract<TerminalEvent, { type: 'exit' | 'error' }>
 
 export class TerminalEmulator {
   readonly terminal = new Terminal({
@@ -25,8 +25,9 @@ export class TerminalEmulator {
   private disposed = false
   private session: TerminalSession | null = null
   private ended: TerminalEnd | null = null
+  private startupTitle: Extract<TerminalEvent, { type: 'title' }> | null = null
 
-  constructor(private readonly repositoryId: string, private readonly onExit: (session: TerminalSession) => void) {
+  constructor(private readonly repositoryId: string, private readonly onSessionChange: (session: TerminalSession) => void) {
     this.terminal.loadAddon(this.fit)
     this.terminal.loadAddon(this.search)
     this.terminal.onData((data) => this.write(encoder.encode(data)))
@@ -34,21 +35,33 @@ export class TerminalEmulator {
   }
 
   attach(session: TerminalSession) {
-    this.session = session
+    const initial = this.startupTitle?.sessionId === session.id ? { ...session, title: this.startupTitle.title } : session
+    this.session = initial
+    this.startupTitle = null
     this.startupInput.forEach((input) => this.write(input))
     this.startupInput = []
-    return this.ended ? this.endSession(this.ended) : session
+    return this.ended ? this.endSession(this.ended) : initial
   }
 
   receive(event: TerminalEvent) {
-    if (this.disposed) return
+    if (this.disposed || (this.session && event.sessionId !== this.session.id)) return
     if (event.type === 'output') {
       this.terminal.write(Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0)))
       return
     }
+    if (event.type === 'title') {
+      if (this.ended) return
+      if (this.session) {
+        this.session = { ...this.session, title: event.title }
+        this.onSessionChange(this.session)
+      } else {
+        this.startupTitle = event
+      }
+      return
+    }
     this.ended = event
     if (this.session) {
-      this.onExit(this.endSession(event))
+      this.onSessionChange(this.endSession(event))
     }
   }
 

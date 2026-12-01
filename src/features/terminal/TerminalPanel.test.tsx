@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { TerminalPanel } from './TerminalPanel'
 import type { TerminalEvent } from './terminal-api'
-import { removeTerminalWorkspace } from './terminal-runtime'
+import { removeTerminalWorkspace, setTerminalTitle } from './terminal-runtime'
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
@@ -101,6 +101,31 @@ it('keeps a running terminal open when close is declined', async () => {
   expect(screen.getByRole('tab', { name: '셸' })).toBeTruthy()
 })
 
+it('follows foreground titles before and after attachment and preserves a custom name', async () => {
+  const repositoryId = 'project-one'
+  const sessionId = 'session-one'
+  let emit: (event: TerminalEvent) => void = () => undefined
+  mocks.create.mockImplementation(async (_id, _kind, _configuration, receive) => {
+    emit = receive
+    emit({ type: 'title', sessionId, title: 'vim' })
+    return { id: sessionId, repositoryId, title: 'zsh', type: 'shell', status: 'running' }
+  })
+  const user = userEvent.setup()
+  const ignore = () => undefined
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} onToggleExpanded={ignore}
+    onRunningChange={ignore} agentCommands={{}} onNotice={ignore} onError={ignore} />)
+  await user.click(screen.getByRole('button', { name: '새 터미널' }))
+  expect(await screen.findByRole('tab', { name: 'vim' })).toBeTruthy()
+  act(() => emit({ type: 'title', sessionId, title: 'zsh' }))
+  expect(screen.getByRole('tab', { name: 'zsh' })).toBeTruthy()
+  act(() => {
+    setTerminalTitle(repositoryId, sessionId, '작업 터미널')
+    emit({ type: 'title', sessionId, title: 'node' })
+    emit({ type: 'exit', sessionId, code: 0 })
+  })
+  expect(screen.getByRole('tab', { name: '작업 터미널' }).getAttribute('title')).toContain('종료 코드 0')
+})
+
 it('reorders tabs within a project while keeping the active terminal selected', async () => {
   const titles = ['첫 번째 셸', '두 번째 셸', '세 번째 셸']
   for (const [index, title] of titles.entries()) {
@@ -129,22 +154,22 @@ it('reorders tabs within a project while keeping the active terminal selected', 
 
   const tablist = screen.getByRole('tablist', { name: '터미널 세션' })
   const buttons = screen.getAllByRole('tab')
-  vi.spyOn(tablist, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 34))
+  vi.spyOn(tablist, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 180, 300))
   buttons.forEach((button, index) => {
     button.setPointerCapture = () => undefined
-    vi.spyOn(button.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(index * 100, 0, 100, 34))
+    vi.spyOn(button.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, index * 30, 180, 30))
   })
   const [first, second] = buttons
 
-  const pointer = (clientX: number, clientY = 16) => ({ pointerId: 1, button: 0, isPrimary: true, clientX, clientY })
-  fireEvent.pointerDown(first, pointer(25))
-  fireEvent.pointerMove(first, pointer(275, 60))
-  fireEvent.pointerUp(first, pointer(275, 60))
+  const pointer = (clientY: number, clientX = 90) => ({ pointerId: 1, button: 0, isPrimary: true, clientX, clientY })
+  fireEvent.pointerDown(first, pointer(10))
+  fireEvent.pointerMove(first, pointer(85, 260))
+  fireEvent.pointerUp(first, pointer(85, 260))
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(titles)
 
-  fireEvent.pointerDown(second, pointer(125))
-  fireEvent.pointerMove(second, pointer(25))
-  fireEvent.pointerUp(second, pointer(25))
+  fireEvent.pointerDown(second, pointer(40))
+  fireEvent.pointerMove(second, pointer(5))
+  fireEvent.pointerUp(second, pointer(5))
   fireEvent.click(second, { detail: 1 })
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['두 번째 셸', '첫 번째 셸', '세 번째 셸'])
   expect(screen.getByRole('tab', { selected: true }).textContent).toBe('세 번째 셸')

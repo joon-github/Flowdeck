@@ -1,16 +1,20 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import { ask } from '@tauri-apps/plugin-dialog'
-import { ChevronDown, CirclePause, Play, Send, SlidersHorizontal, SquareTerminal } from 'lucide-react'
+import { ChevronDown, CirclePause, Paperclip, Play, Send, SlidersHorizontal, SquareTerminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { failoverApi, providers } from '../../services/tauri/failover'
-import type { AgentUsage, FailoverSettings, ManagedTask, Provider, WorktreeRef } from '../../services/tauri/failover'
+import type { AgentUsage, FailoverSettings, ManagedTask, Provider, TaskActivity, WorktreeRef } from '../../services/tauri/failover'
 import { AssistantMarkdown } from './AssistantMarkdown'
-import { interactiveResume, providerLabel, runningTask, taskLabel, usageLabel } from './model'
-import { saveFailoverSettings, setTaskPrompt, useApprovals, useTaskOutput, useTaskPrompt } from './useManagedTasks'
+import { AgentRequest } from './AgentRequest'
+import { activityLabel, interactiveResume, providerLabel, runningTask, taskLabel, usageLabel } from './model'
+import { ProviderLabel } from './ProviderIcon'
+import { imageDraftError, imageTypes, PromptImage, readImage } from './PromptImages'
+import { saveFailoverSettings, setTaskPrompt, updateTaskImages, useApprovals, useTaskImages, useTaskOutput, useTaskPrompt } from './useManagedTasks'
 
 interface Props {
   task: ManagedTask
+  activity?: TaskActivity
   usage: AgentUsage[]
   settings?: FailoverSettings
   remember: (task: ManagedTask) => void
@@ -28,13 +32,17 @@ function worktreeLabel(ref: WorktreeRef) {
   return `${branch} · ${ref.head?.slice(0, 8) ?? '커밋 없음'}`
 }
 
-export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onInteractive, onError }: Props) {
+export function ManagedTaskPane({ task, activity, usage, settings, remember, onDelete, onInteractive, onError }: Props) {
   const { id, repositoryId } = task
   const output = useTaskOutput(id)
   const approvals = useApprovals(repositoryId, id)
   const [pending, setPending] = useState(false)
   const [selection, setSelection] = useState<Provider | ''>('')
   const followup = useTaskPrompt(id)
+  const images = useTaskImages(id)
+  const [imageError, setImageError] = useState('')
+  const [omitSavedImages, setOmitSavedImages] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
   const [confirmContext, setConfirmContext] = useState(false)
   const [context, setContext] = useState<string | null>(null)
   const running = runningTask(task)
@@ -45,7 +53,7 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
   const needsWorktreeReview = reviewingWorktree ||
     (task.status === 'awaiting_user' && task.message === worktreeChangedMessage)
   const canSend = (ready || waiting) && !pending && (!task.contextRequiresReview || confirmContext) &&
-    (Boolean(followup.trim()) || (waiting && task.hasPrompt !== false))
+    (Boolean(followup.trim()) || images.length > 0 || (waiting && task.hasPrompt !== false))
   const submitLabel = needsWorktreeReview ? (reviewingWorktree ? '변경 확인 후 재개' : '변경 내용 확인')
     : waiting ? '작업 이어서 진행' : running ? '작업 진행 중' : '보내기'
   const outputView = useRef<HTMLDivElement>(null)
@@ -55,8 +63,8 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
     const view = outputView.current
     if (view && followOutput.current) view.scrollTop = view.scrollHeight
   }, [output])
-  const interactive = interactiveResume(task)
-  const showInteractiveFallback = task.status === 'awaiting_user' && !needsWorktreeReview && !task.contextRequiresReview
+  const interactive = task.attachmentSet && waiting ? undefined : interactiveResume(task)
+  const showInteractiveFallback = task.status === 'awaiting_user' && !needsWorktreeReview && !task.contextRequiresReview && !task.attachmentSet
   const source = task.attempts.at(-1)?.provider
   const order = settings?.priority ?? providers
   const choices = order.map((provider) => {
@@ -68,6 +76,16 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
   })
   const target = choices.some(({ provider, reason }) => provider === selection && !reason) ? selection : ''
   const needsTransfer = choices.some(({ reason }) => reason === transferRequired)
+
+  function addImages(files: File[]) {
+    if (pending || files.length === 0) return
+    updateTaskImages(id, (current) => {
+      const next = [...current, ...files]
+      const error = imageDraftError(next)
+      setImageError(error)
+      return error ? current : next
+    })
+  }
 
   const act = async (operation: () => Promise<unknown>) => {
     setPending(true)
@@ -87,10 +105,15 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
       }
       return
     }
+    const uploads = await Promise.all(images.map(readImage))
     remember(await failoverApi.resume(repositoryId, id, {
       provider: target || undefined, confirmContext, confirmWorktree: reviewingWorktree,
-    }, followup))
+      ...(omitSavedImages && { omitSavedImages: true }),
+    }, followup, uploads))
     setTaskPrompt(id, '', followup)
+    updateTaskImages(id, (current) => current.filter((file) => !images.includes(file)))
+    setImageError('')
+    setOmitSavedImages(false)
     setSelection('')
     setConfirmContext(false)
   })
@@ -103,14 +126,20 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
       {showInteractiveFallback && resumeInTerminal}
     </div>
   )
-  const status = approvals.length > 0 ? '권한 승인 대기' : ready ? '입력 대기' : taskLabel[task.status]
+  const requestStatus = approvals.some((request) => !request.questions?.length) ? '권한 승인 대기'
+    : approvals.length > 0 ? '질문 응답 대기' : null
+  const status = requestStatus ?? (
+    ready ? '입력 대기'
+      : activity ? [activityLabel[activity.phase], activity.model].filter(Boolean).join(' · ') : taskLabel[task.status])
 
   return (
     <div id={`gw-terminal-panel-${id}`} role="tabpanel" aria-labelledby={`gw-terminal-tab-${id}`} className="gw-terminal-managed">
-      <header className="gw-terminal-managed-header">
+      <header className="gw-terminal-managed-header" data-workspace-dock-header="terminal">
         <div className="gw-terminal-managed-heading">
           <h3 title={task.title}>{task.title}</h3>
-          <p role="status" data-status={approvals.length > 0 ? 'awaiting_user' : task.status}>{status}</p>
+          <p role="status" data-status={approvals.length > 0 ? 'awaiting_user' : task.status}>
+            <span title={status}>{status}</span>
+          </p>
         </div>
         <Popover.Root>
           <Popover.Trigger className="gw-terminal-managed-trigger">
@@ -148,12 +177,14 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
                   {order.map((provider) => {
                     const status = usage.find((entry) => entry.provider === provider)
                     const observed = task.attempts.findLast((attempt) => attempt.provider === provider)?.usage
-                    const actual = observed && status?.state !== 'available' ? observed : status
+                    const actual = observed && status?.state !== 'available' && status?.usedPercent == null ? observed : status
+                    const label = actual?.state === 'unknown' && actual.usedPercent != null
+                      ? '사용량 확인됨' : actual ? usageLabel[actual.state] : '미확인'
                     return (
                       <li key={provider}>
-                        <span>{providerLabel[provider]}</span>
-                        <small>{settings?.enabledProviders.includes(provider) === false ? '비활성' : actual ? usageLabel[actual.state] : '미확인'}</small>
-                        {actual?.remainingPercent != null && <small>잔여 {actual.remainingPercent}%</small>}
+                        <ProviderLabel provider={provider} />
+                        <small>{settings?.enabledProviders.includes(provider) === false ? '비활성' : label}</small>
+                        {actual?.remainingPercent != null && <small>잔여 {actual.remainingPercent.toLocaleString('ko-KR', { maximumFractionDigits: 1 })}%</small>}
                         {actual?.resetAt != null && <small>예상 초기화 {new Date(actual.resetAt).toLocaleString()}</small>}
                       </li>
                     )
@@ -174,7 +205,7 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
                     {task.attempts.map((attempt) => (
                       <li key={attempt.id}>
                         <time dateTime={new Date(attempt.startedAt).toISOString()}>{new Date(attempt.startedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
-                        <span>{providerLabel[attempt.provider]} · {attempt.outcome ? taskLabel[attempt.outcome] : '시작'}</span>
+                        <ProviderLabel provider={attempt.provider}>{providerLabel[attempt.provider]} · {attempt.outcome ? taskLabel[attempt.outcome] : '시작'}</ProviderLabel>
                         {attempt.sessionId && <small>세션 {attempt.sessionId}</small>}
                         {attempt.handoffId && <Popover.Close asChild><button type="button" disabled={pending} onClick={() => void act(async () => {
                           setContext(await failoverApi.readContext(repositoryId, id, attempt.handoffId!))
@@ -203,15 +234,15 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
           </Popover.Portal>
         </Popover.Root>
       </header>
-      <div className="gw-terminal-managed-body" ref={outputView} onScroll={({ currentTarget }) => {
+      <div className="gw-terminal-managed-body" ref={outputView} tabIndex={0} role="region" aria-label="Agent 출력" onScroll={({ currentTarget }) => {
         followOutput.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight <= 24
       }}>
         {output?.length ? (
-          <section className="gw-terminal-managed-output gw-terminal-managed-lane" aria-label="Agent 출력">
+          <div className="gw-terminal-managed-output gw-terminal-managed-lane">
             {output.map(({ id, kind, text }) => kind === 'assistant'
               ? <AssistantMarkdown key={id} text={text} />
               : <p key={id} className="gw-terminal-output-line" data-kind={kind}>{text}</p>)}
-          </section>
+          </div>
         ) : (
           <div className="gw-terminal-managed-empty gw-terminal-managed-lane">
             {task.status === 'paused' && <CirclePause size={24} strokeWidth={1.5} aria-hidden="true" />}
@@ -224,23 +255,12 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
       </div>
       <footer className="gw-terminal-managed-footer">
         <div className="gw-terminal-managed-composer">
-          <div className="gw-terminal-managed-feedback">
+          <div className="gw-terminal-managed-feedback" tabIndex={approvals.length ? 0 : undefined}>
             {output?.length ? notice : null}
             {approvals.length > 0 && (
-              <section className="gw-terminal-approvals" aria-label="권한 승인 요청" aria-live="polite">
+              <section className="gw-terminal-approvals" aria-label={requestStatus === '질문 응답 대기' ? 'Agent 질문' : '권한 승인 요청'} aria-live="polite">
                 {approvals.map((request) => (
-                  <div className="gw-terminal-approval" key={request.id}>
-                    <strong>{providerLabel[request.provider]} · {request.action}</strong>
-                    <pre>{request.detail}</pre>
-                    <div className="gw-terminal-managed-controls">
-                      <button type="button" disabled={pending} onClick={() => void act(() =>
-                        failoverApi.answerApproval(repositoryId, id, request.id, false))}>거절</button>
-                      {request.canAllow && (
-                        <button type="button" data-primary disabled={pending} onClick={() => void act(() =>
-                          failoverApi.answerApproval(repositoryId, id, request.id, true))}>한 번 허용</button>
-                      )}
-                    </div>
-                  </div>
+                  <AgentRequest key={request.id} request={request} pending={pending} run={(operation) => void act(operation)} />
                 ))}
               </section>
             )}
@@ -259,16 +279,44 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
                 민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다
               </label>
             )}
-            {!finished && !running && target && <p className="gw-terminal-selected-agent">선택한 Agent · {providerLabel[target]}</p>}
+            {!finished && !running && target && <p className="gw-terminal-selected-agent">선택한 Agent · <ProviderLabel provider={target} /></p>}
+            {waiting && task.attachmentSet && (
+              <label className="gw-terminal-image-option">
+                <input type="checkbox" checked={omitSavedImages} onChange={(event) => setOmitSavedImages(event.target.checked)} disabled={pending} />
+                다시 보낼 때 저장된 이미지 제외
+              </label>
+            )}
+            {images.length > 0 && (
+              <ul className="gw-terminal-prompt-images" aria-label="첨부 이미지">
+                {images.map((file, index) => <PromptImage key={`${index}-${file.name}-${file.size}`} file={file} disabled={pending}
+                  onRemove={() => { updateTaskImages(id, (current) => current.filter((_, item) => item !== index)); setImageError('') }} />)}
+              </ul>
+            )}
+            {imageError && <p role="alert" className="gw-terminal-image-error">{imageError}</p>}
           </div>
           {!finished && (
             <form className="gw-terminal-managed-prompt" onSubmit={(event) => {
               event.preventDefault()
               if (canSend) void move()
             }}>
+              <input ref={picker} type="file" accept={imageTypes.join(',')} multiple hidden onChange={(event) => {
+                addImages(Array.from(event.currentTarget.files ?? []))
+                event.currentTarget.value = ''
+              }} />
+              <button className="gw-terminal-prompt-attach" type="button" aria-label="이미지 첨부" title="이미지 첨부 또는 붙여넣기"
+                disabled={pending} onClick={() => picker.current?.click()}><Paperclip size={16} aria-hidden="true" /></button>
               <textarea aria-label="프롬프트" autoFocus rows={Math.min(5, followup.split('\n').length)} maxLength={12000} value={followup}
                 placeholder={waiting ? '추가 지시가 있으면 입력하세요' : '프롬프트를 입력하세요'}
                 onChange={(event) => setTaskPrompt(id, event.target.value)}
+                onPaste={(event) => {
+                  const files = Array.from(event.clipboardData.items ?? [])
+                    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+                    .map((item) => item.getAsFile()).filter((file): file is File => file !== null)
+                  const candidates = files.length ? files : Array.from(event.clipboardData.files ?? []).filter((file) => file.type.startsWith('image/'))
+                  if (candidates.length === 0) return
+                  event.preventDefault()
+                  addImages(candidates)
+                }}
                 onKeyDown={(event) => {
                   if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
                   event.preventDefault()

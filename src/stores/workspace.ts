@@ -13,6 +13,7 @@ const baseLayout: ProjectLayout = {
 
 const initialPreferences: Preferences = {
   theme: 'dark',
+  terminalFontSize: 12,
   separateUntracked: false,
   agentCommands: {},
   projectAgentCommands: {},
@@ -20,6 +21,12 @@ const initialPreferences: Preferences = {
   projects: {},
   recent: [],
 };
+
+function terminalFontSize(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(8, Math.min(28, Math.round(value)))
+    : initialPreferences.terminalFontSize;
+}
 
 function dockPosition(value: unknown, fallback: DockPosition): DockPosition {
   return value === 'top' || value === 'bottom' || value === 'left' || value === 'right' ? value : fallback;
@@ -75,6 +82,7 @@ interface State {
   agentCommandsFor: (rootPath: string) => AgentCommands;
   saveProjectAgents: (rootPath: string, commands: AgentCommands) => void;
   editPreferences: (patch: Partial<Preferences>) => void;
+  adjustTerminalFontSize: (delta: 1 | -1) => void;
   editProject: (id: string, patch: Partial<ProjectUI>) => void;
   editLayout: (id: string, patch: Partial<ProjectLayout>) => void;
 }
@@ -88,6 +96,7 @@ export const useWorkspace = create<State>()((set, get) => ({
   preferences: initialPreferences,
   initialize: (repositories, saved) => set(() => {
     const preferences = { ...initialPreferences, ...saved };
+    preferences.terminalFontSize = terminalFontSize(preferences.terminalFontSize);
     preferences.activeId = repositories.some(({ id }) => id === preferences.activeId)
       ? preferences.activeId
       : repositories[0]?.id ?? null;
@@ -156,6 +165,11 @@ export const useWorkspace = create<State>()((set, get) => ({
     return { preferences: { ...preferences, projectAgentCommands } };
   }),
   editPreferences: (patch) => set((state) => ({ preferences: { ...state.preferences, ...patch } })),
+  adjustTerminalFontSize: (delta) => set((state) => {
+    const size = terminalFontSize(state.preferences.terminalFontSize + delta);
+    if (size === state.preferences.terminalFontSize) return state;
+    return { preferences: { ...state.preferences, terminalFontSize: size } };
+  }),
   editProject: (id, patch) => set((state) => {
     if (!state.repositories.some((repo) => repo.id === id)) return state;
     const projects = state.preferences.projects;

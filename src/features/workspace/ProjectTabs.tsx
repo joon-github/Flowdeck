@@ -9,13 +9,14 @@ interface Props {
   onAdd: (path?: string) => void;
   onRemove: (repository: Repository) => void;
   onRename: (repository: Repository) => void;
+  onOpenFolder: (repository: Repository) => void;
+  onSelect: (repositoryId: string) => void;
 }
 
-function ProjectTab({ project, onRemove, onRename }: { project: Repository } & Pick<Props, 'onRemove' | 'onRename'>) {
+function ProjectTab({ project, onRemove, onRename, onOpenFolder, onSelect }: { project: Repository } & Pick<Props, 'onRemove' | 'onRename' | 'onOpenFolder' | 'onSelect'>) {
   const active = useWorkspace((state) => state.preferences.activeId === project.id);
   const status = useWorkspace((state) => state.statuses[project.id]);
   const running = useWorkspace((state) => state.running[project.id]);
-  const select = useWorkspace((state) => state.select);
   const count = changeCount(status);
   const tab = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -24,7 +25,7 @@ function ProjectTab({ project, onRemove, onRename }: { project: Repository } & P
   return (
     <Dropdown.Root>
       <div ref={tab} className="project-tab" data-active={active || undefined}>
-        <button type="button" className="project-tab-select" aria-pressed={active} title={project.rootPath} onClick={() => select(project.id)}>
+        <button type="button" className="project-tab-select" aria-pressed={active} title={project.rootPath} onClick={() => onSelect(project.id)}>
           <FolderGit2 size={15} />
           <span className="truncate">{project.name}</span>
           {count > 0 && <span className="tab-count" aria-label={`변경된 파일 ${count}개`}>{count}</span>}
@@ -35,6 +36,7 @@ function ProjectTab({ project, onRemove, onRename }: { project: Repository } & P
       </div>
       <Dropdown.Portal>
         <Dropdown.Content align="end" sideOffset={5} className="workspace-menu">
+          <Dropdown.Item onSelect={() => onOpenFolder(project)}><FolderOpen size={14} /> 폴더 열기</Dropdown.Item>
           <Dropdown.Item onSelect={() => onRename(project)}><Pencil size={14} /> 이름 변경</Dropdown.Item>
           <Dropdown.Item onSelect={() => onRemove(project)}><X size={14} /> 프로젝트 닫기</Dropdown.Item>
         </Dropdown.Content>
@@ -43,14 +45,14 @@ function ProjectTab({ project, onRemove, onRename }: { project: Repository } & P
   );
 }
 
-export function ProjectTabs({ onAdd, onRemove, onRename }: Props) {
+export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect }: Props) {
   const repositories = useWorkspace((state) => state.repositories);
   const recent = useWorkspace((state) => state.preferences.recent);
   return (
     <header className="project-strip">
       <div className="workspace-brand"><Layers size={17} /> <span>Flowdeck</span></div>
       <nav className="project-tabs" aria-label="프로젝트">
-        {repositories.map((project) => <ProjectTab key={project.id} project={project} onRemove={onRemove} onRename={onRename} />)}
+        {repositories.map((project) => <ProjectTab key={project.id} project={project} onRemove={onRemove} onRename={onRename} onOpenFolder={onOpenFolder} onSelect={onSelect} />)}
       </nav>
       <div className="project-actions">
         <IconButton label="프로젝트 추가" onClick={() => onAdd()}><Plus size={18} /></IconButton>

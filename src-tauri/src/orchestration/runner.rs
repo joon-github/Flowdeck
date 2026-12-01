@@ -56,6 +56,7 @@ impl Manager {
             }
             let selected = selected.unwrap();
             let provider = selected.provider;
+            let authenticated = selected.authenticated == Some(true);
             let last = task.attempts.last();
             let switching = source.is_some_and(|source| provider != source);
             if switching && task.failover_count >= MAX_SWITCHES {
@@ -132,6 +133,7 @@ impl Manager {
             let approval_attempt = attempt_id.clone();
             let transcript_path = directory.join(format!("{attempt_id}.md"));
             let checkpoint = transcript_path.clone();
+            let images = images::load(&directory, task.attachment_set)?;
             let run = process::Run {
                 provider,
                 program: &program,
@@ -139,6 +141,7 @@ impl Manager {
                 path: &path,
                 prompt: handoff_prompt.as_deref().unwrap_or(&request),
                 session,
+                images: &images,
             };
             let outcome = run
                 .run(
@@ -196,6 +199,9 @@ impl Manager {
                         let current = entry.clone();
                         store::save(&self.directory, &next)?;
                         inner.journal = next;
+                        inner
+                            .session_approvals
+                            .retain_task_session(&task.id, session.map(|id| (provider, id)));
                         dispatch().map_err(|error| error.to_string())?;
                         drop(inner);
                         drop(git_operation.take());
@@ -203,8 +209,14 @@ impl Manager {
                         emit_task(app, &current);
                         Ok(())
                     },
-                    move |session_id, texts, transcript, sensitive| {
+                    move |session_id, texts, transcript, sensitive, windows, activity| {
                         let manager = event_app.state::<Self>();
+                        if authenticated && !windows.is_empty() {
+                            if let Err(error) = manager.cache_windows(&event_app, provider, windows)
+                            {
+                                tracing::warn!(%error, "agent usage");
+                            }
+                        }
                         if !texts.is_empty() {
                             if let Err(error) =
                                 store::atomic_write(&checkpoint, transcript.as_bytes())
@@ -234,6 +246,17 @@ impl Manager {
                                 });
                             }
                         }
+                        if let Some(activity) = activity {
+                            let _ = event_app.emit(
+                                "task:activity",
+                                ActivityEvent {
+                                    task_id: &event_task.id,
+                                    repository_id: &event_task.repository_id,
+                                    attempt_id: &event_id,
+                                    activity,
+                                },
+                            );
+                        }
                         for block in texts {
                             let _ = event_app.emit(
                                 "task:output",
@@ -256,6 +279,9 @@ impl Manager {
                     })),
                 )
                 .await;
+            if provider == Provider::Cursor {
+                self.usage_refresh_due.notify_one();
+            }
             let unresolved_approval = self.clear_approvals(app, &task);
             if let Some(path) = handoff_prompt {
                 let _ = std::fs::remove_file(path);
@@ -428,11 +454,21 @@ impl Manager {
 
     fn cache_limit(&self, app: &AppHandle, limit: &Usage) -> Result<(), String> {
         self.update(|data| {
+            let mut limit = limit.clone();
+            if let Some(prior) = data
+                .usage
+                .iter()
+                .find(|usage| usage.provider == limit.provider)
+            {
+                if limit.windows.is_empty() {
+                    limit.windows.clone_from(&prior.windows);
+                }
+            }
             data.usage.retain(|usage| usage.provider != limit.provider);
-            data.usage.push(limit.clone());
+            data.usage.push(limit);
             Ok(())
         })?;
-        let _ = app.emit("agent:usage-updated", self.status());
+        self.emit_usage(app);
         Ok(())
     }
 

@@ -5,6 +5,7 @@ import { TerminalPanel } from '../terminal/TerminalPanel'
 import { FailoverSettings } from './FailoverSettings'
 import { clearManagedWorkspace, setFailoverSettings } from './useManagedTasks'
 import { providers } from '../../services/tauri/failover'
+import { useWorkspace } from '../../stores/workspace'
 import type { FailoverSettings as Settings, ManagedTask } from '../../services/tauri/failover'
 
 const ipc = vi.hoisted(() => ({
@@ -71,6 +72,93 @@ afterEach(() => {
   ipc.ask.mockReset()
   ipc.writeText.mockReset()
   ipc.startTerminal.mockReset()
+})
+
+it('shows the model activity for the current attempt and gives permissions precedence', async () => {
+  const attempt = {
+    id: 'attempt-1', provider: 'claude' as const, sessionId: null, startedAt: 1, endedAt: null,
+    handoffId: null, outcome: null, usage: null,
+  }
+  const active = { ...task, attempts: [attempt] }
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [active]
+    return []
+  })
+  const ignore = () => undefined
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={ignore} onRunningChange={ignore} onNotice={ignore} onError={ignore} />)
+  const pane = within(await screen.findByRole('tabpanel'))
+  const tab = screen.getByRole('tab', { name: 'Auto · Claude Code' })
+  const activity = { repositoryId, taskId: task.id, attemptId: attempt.id, phase: 'thinking', model: 'claude-model' }
+  act(() => ipc.listeners.get('task:activity')?.({ payload: activity }))
+  expect(pane.getByRole('status').textContent).toBe('생각 중 · claude-model')
+  expect(within(tab).getByText('생각 중')).toBeTruthy()
+
+  act(() => {
+    ipc.listeners.get('task:updated')?.({ payload: { ...active, revision: 2, attempts: [{ ...attempt, id: 'attempt-2' }] } })
+    ipc.listeners.get('task:activity')?.({ payload: activity })
+  })
+  expect(pane.getByRole('status').textContent).toBe('작업 진행 중')
+  act(() => ipc.listeners.get('task:activity')?.({ payload: { ...activity, attemptId: 'attempt-2', phase: 'tool' } }))
+  expect(pane.getByRole('status').textContent).toBe('도구 실행 중 · claude-model')
+  act(() => ipc.listeners.get('task:approvals')?.({ payload: [repositoryId, { revision: 1, requests: [{
+    id: 'permission', repositoryId, taskId: task.id, provider: 'claude',
+    action: '명령 실행', detail: 'git status', canAllow: true, canAllowForSession: false,
+  }] }] }))
+  expect(pane.getByRole('status').textContent).toBe('권한 승인 대기')
+  expect(within(tab).getByText('승인 대기')).toBeTruthy()
+})
+
+it('pastes images, previews the draft and sends an image-only prompt', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [idleTask]
+    if (command === 'failover_resume') return { ...task, revision: 2, attachmentSet: 'saved-images' }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const prompt = await screen.findByRole('textbox', { name: '프롬프트' })
+  const first = new File([Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])], 'screenshot.png', { type: 'image/png' })
+  const second = new File([Uint8Array.from([255, 216, 255])], 'draft.jpg', { type: 'image/jpeg' })
+  fireEvent.paste(prompt, { clipboardData: { files: [first, second], items: [] } })
+  expect(await screen.findByRole('img', { name: 'screenshot.png' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'draft.jpg 제거' }))
+  await user.click(screen.getByRole('button', { name: '보내기' }))
+  await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', {
+    repositoryId, taskId: task.id, followup: '',
+    launch: { provider: undefined, confirmContext: false, confirmWorktree: false },
+    images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
+  }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'screenshot.png 제거' })).toBeNull())
+})
+
+it('adjusts the text size with Command+plus and Command+minus while editing a prompt', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [idleTask]
+    return []
+  })
+  const preferences = useWorkspace.getState().preferences
+  useWorkspace.getState().editPreferences({ terminalFontSize: 12 })
+  try {
+    const ignore = () => undefined
+    render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+      onToggleExpanded={ignore} onRunningChange={ignore} onNotice={ignore} onError={ignore} />)
+    const prompt = await screen.findByRole('textbox', { name: '프롬프트' })
+    const panel = screen.getByRole('region', { name: '터미널' })
+    expect(fireEvent.keyDown(prompt, { key: '+', metaKey: true, shiftKey: true })).toBe(false)
+    expect(panel.style.getPropertyValue('--gw-terminal-text-size')).toBe('13px')
+    fireEvent.keyDown(prompt, { key: '=', metaKey: true })
+    expect(panel.style.getPropertyValue('--gw-terminal-text-size')).toBe('14px')
+    fireEvent.keyDown(prompt, { key: '-', metaKey: true })
+    fireEvent.keyDown(prompt, { key: '-', metaKey: true, isComposing: true })
+    expect(panel.style.getPropertyValue('--gw-terminal-text-size')).toBe('13px')
+  } finally {
+    act(() => useWorkspace.getState().editPreferences({ terminalFontSize: preferences.terminalFontSize }))
+  }
 })
 
 it('opens one managed terminal tab and keeps its identity across provider changes', async () => {
@@ -418,9 +506,11 @@ it('shows the exact pending operation and sends only the decision the user picks
   await screen.findByRole('tabpanel')
   const entry = {
     id: 'approval-one', repositoryId, taskId: task.id, provider: 'codex',
-    action: '명령 실행', detail: 'git push origin io', canAllow: true,
+    action: '명령 실행', detail: 'git push origin io', canAllow: true, canAllowForSession: true,
   }
   act(() => ipc.listeners.get('task:approvals')?.({ payload: [repositoryId, { revision: 2, requests: [entry] }] }))
+  const waitingTab = await screen.findByRole('tab', { name: 'Auto · Claude Code 승인 대기' })
+  expect(waitingTab.parentElement?.getAttribute('data-attention')).toBe('true')
   const approval = within(await screen.findByRole('region', { name: '권한 승인 요청' }))
   expect(approval.getByText('git push origin io')).toBeTruthy()
   expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_answer_approval')).toBe(false)
@@ -429,10 +519,25 @@ it('shows the exact pending operation and sends only the decision the user picks
   expect(ipc.invoke).toHaveBeenCalledWith('failover_answer_approval', {
     repositoryId, taskId: task.id, approvalId: entry.id, allow: true,
   })
+  const repeated = { ...entry, id: 'approval-two' }
+  const unavailable = { ...entry, id: 'approval-three', canAllowForSession: false }
+  act(() => ipc.listeners.get('task:approvals')?.({
+    payload: [repositoryId, { revision: 3, requests: [repeated, unavailable] }],
+  }))
+  expect(approval.getAllByRole('button', { name: '한 번 허용' })).toHaveLength(2)
+  await user.click(approval.getByRole('button', { name: '이 세션에서 허용' }))
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_answer_approval', {
+    repositoryId, taskId: task.id, approvalId: repeated.id, allow: true, forSession: true,
+  })
   act(() => {
     const listener = ipc.listeners.get('task:approvals')
-    listener?.({ payload: [repositoryId, { revision: 3, requests: [] }] })
+    listener?.({ payload: [repositoryId, { revision: 4, requests: [] }] })
     listener?.({ payload: [repositoryId, { revision: 2, requests: [entry] }] })
   })
   expect(screen.queryByRole('region', { name: '권한 승인 요청' })).toBeNull()
+  expect(waitingTab.parentElement?.hasAttribute('data-attention')).toBe(false)
+  act(() => ipc.listeners.get('task:updated')?.({ payload: { ...task, revision: 2, status: 'awaiting_user' } }))
+  expect(screen.getByRole('tab', { name: 'Auto · Claude Code 확인 대기' }).parentElement?.getAttribute('data-attention')).toBe('true')
+  act(() => ipc.listeners.get('task:updated')?.({ payload: { ...task, revision: 3, status: 'completed' } }))
+  expect(screen.getByRole('tab', { name: 'Auto · Claude Code' }).parentElement?.hasAttribute('data-attention')).toBe(false)
 })

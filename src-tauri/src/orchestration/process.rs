@@ -20,7 +20,11 @@ use tokio::{
 };
 
 pub(super) enum ApprovalEvent {
-    Requested(approval::Request, mpsc::UnboundedSender<Value>),
+    Requested {
+        request: approval::Request,
+        session_id: Option<String>,
+        sink: mpsc::UnboundedSender<Value>,
+    },
     Revoked(Value),
 }
 
@@ -41,6 +45,7 @@ pub struct Run<'a> {
     pub path: &'a OsStr,
     pub prompt: &'a Path,
     pub session: Option<&'a str>,
+    pub images: &'a [super::images::ImageInput],
 }
 
 impl Run<'_> {
@@ -51,14 +56,30 @@ impl Run<'_> {
         register: impl FnOnce(u32, &mut dyn FnMut() -> std::io::Result<()>) -> Result<(), String>,
         report: impl Fn(Option<&str>, &[OutputBlock], &str, bool) + Send + 'static,
     ) -> Result<Outcome, String> {
-        self.run(control, register, report, None).await
+        self.run(
+            control,
+            register,
+            move |session, lines, transcript, sensitive, _, _| {
+                report(session, lines, transcript, sensitive)
+            },
+            None,
+        )
+        .await
     }
 
     pub async fn run(
         &self,
         mut control: watch::Receiver<Stop>,
         register: impl FnOnce(u32, &mut dyn FnMut() -> std::io::Result<()>) -> Result<(), String>,
-        report: impl Fn(Option<&str>, &[OutputBlock], &str, bool) + Send + 'static,
+        report: impl Fn(
+            Option<&str>,
+            &[OutputBlock],
+            &str,
+            bool,
+            &[super::model::QuotaWindow],
+            Option<&super::model::Activity>,
+        ) + Send
+        + 'static,
         approvals: Option<ApprovalHandler>,
     ) -> Result<Outcome, String> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -70,12 +91,10 @@ impl Run<'_> {
         // A closed gate exits on EOF, including when the app dies before journaling the session.
         let protocol = if approvals.is_some() {
             let prompt = std::fs::read_to_string(self.prompt).map_err(|error| error.to_string())?;
-            Some(Protocol::new(
-                self.provider,
-                self.root,
-                prompt,
-                self.session,
-            ))
+            Some(
+                Protocol::new(self.provider, self.root, prompt, self.session)
+                    .with_images(self.images),
+            )
         } else {
             None
         };
@@ -100,6 +119,7 @@ impl Run<'_> {
                     command.args([
                         "--input-format",
                         "stream-json",
+                        "--include-partial-messages",
                         "--permission-prompt-tool",
                         "stdio",
                     ]);
@@ -151,11 +171,18 @@ impl Run<'_> {
         let provider = self.provider;
 
         let managed_protocol = protocol.is_some();
+        let frame_limit = 1024 * 1024
+            + self
+                .images
+                .iter()
+                .map(|image| image.data.len())
+                .sum::<usize>();
         let (confirmed_limit, limit_signal) = oneshot::channel();
         let (protocol_ended, end_signal) = oneshot::channel();
         let mut output_task = tokio::spawn(async move {
             let mut confirmed_limit = Some(confirmed_limit);
             let mut observation = Observation::default();
+            let mut reported_activity = super::model::Activity::default();
             let mut protocol = protocol;
             let (reply_sender, mut replies) = mpsc::unbounded_channel();
             let mut seen = HashSet::new();
@@ -167,13 +194,13 @@ impl Run<'_> {
             }
             loop {
                 let frame = tokio::select! {
-                    frame = frames.read(&mut stdout, 1024 * 1024) => match frame {
+                    frame = frames.read(&mut stdout, frame_limit) => match frame {
                         Ok(frame) => frame,
                         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                             let mut lines = Vec::new();
                             observation.approval_required = managed_protocol;
                             observation.append(OutputKind::Status, "CLI 메시지가 크기 제한을 넘었습니다. 대화형 터미널에서 실행 내용을 확인하세요.", &mut lines);
-                            report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive);
+                            report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive, &[], None);
                             break;
                         }
                         Err(error) => return Err(error),
@@ -185,7 +212,7 @@ impl Run<'_> {
                     _ = &mut startup, if protocol.as_ref().is_some_and(Protocol::is_starting) => {
                         let mut lines = Vec::new();
                         observation.append(OutputKind::Status, "CLI 승인 연결 응답 시간이 초과됐습니다.", &mut lines);
-                        report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive);
+                        report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive, &[], None);
                         break;
                     }
                 };
@@ -206,7 +233,11 @@ impl Run<'_> {
                         if seen.len() >= 1024 {
                             write_message(&mut input, &request.denied).await?;
                         } else if seen.insert(request.wire_id.to_string()) {
-                            handle(ApprovalEvent::Requested(request, reply_sender.clone()));
+                            handle(ApprovalEvent::Requested {
+                                request,
+                                session_id: observation.session_id.clone(),
+                                sink: reply_sender.clone(),
+                            });
                         }
                     }
                     (update.lines, update.done)
@@ -220,13 +251,24 @@ impl Run<'_> {
                         let _ = notify.send(());
                     }
                 }
-                if !lines.is_empty() || (!had_session && observation.session_id.is_some()) {
+                let activity_changed =
+                    managed_protocol && !done && observation.activity != reported_activity;
+                if activity_changed
+                    || !lines.is_empty()
+                    || !observation.windows.is_empty()
+                    || (!had_session && observation.session_id.is_some())
+                {
                     report(
                         observation.session_id.as_deref(),
                         &lines,
                         &observation.transcript,
                         observation.sensitive,
+                        &std::mem::take(&mut observation.windows),
+                        activity_changed.then_some(&observation.activity),
                     );
+                }
+                if activity_changed {
+                    reported_activity.clone_from(&observation.activity);
                 }
                 if done {
                     break;
@@ -241,6 +283,8 @@ impl Run<'_> {
                         &lines,
                         &observation.transcript,
                         observation.sensitive,
+                        &[],
+                        None,
                     );
                 }
             }

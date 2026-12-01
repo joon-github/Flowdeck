@@ -19,8 +19,8 @@ function dropTarget(list: HTMLDivElement, x: number, y: number): DropTarget | nu
   let lastId: string | undefined
   for (const tab of list.querySelectorAll<HTMLElement>('[data-terminal-tab-id]')) {
     lastId = tab.dataset.terminalTabId
-    const { left, width } = tab.getBoundingClientRect()
-    if (lastId && x < left + width / 2) return { id: lastId, side: 'before' }
+    const { top, height } = tab.getBoundingClientRect()
+    if (lastId && y < top + height / 2) return { id: lastId, side: 'before' }
   }
   return lastId ? { id: lastId, side: 'after' } : null
 }

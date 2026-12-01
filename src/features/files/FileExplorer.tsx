@@ -71,7 +71,7 @@ export function FileExplorer(props: TreeProps) {
   const [refresh, setRefresh] = useState(0);
   return (
     <section className="file-explorer" aria-label="파일 탐색기">
-      <header className="file-panel-header">
+      <header className="file-panel-header" data-workspace-dock-header="sidebar">
         <FolderOpen size={15} aria-hidden="true" />
         <h2>파일 탐색기</h2>
         <IconButton label="파일 목록 새로고침" onClick={() => setRefresh((value) => value + 1)}>

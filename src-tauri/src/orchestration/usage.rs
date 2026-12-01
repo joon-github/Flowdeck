@@ -90,7 +90,240 @@ pub async fn probe(provider: Provider, root: &Path, path: &OsStr) -> Usage {
         UsageState::AuthenticationRequired => Some(false),
         _ => data.as_ref().and_then(|value| value[key].as_bool()),
     };
+    if result.authenticated != Some(true) {
+        return result;
+    }
+    let reading = match provider {
+        Provider::Claude => timeout(Duration::from_secs(8), claude_probe(&program, root, path))
+            .await
+            .ok()
+            .flatten(),
+        Provider::Cursor => timeout(Duration::from_secs(8), cursor_probe(&program, root, path))
+            .await
+            .ok()
+            .flatten(),
+        Provider::Codex => unreachable!(),
+    };
+    if let Some(reading) = reading {
+        return reading;
+    }
+    result.reason = Some(
+        match provider {
+            Provider::Claude => "Claude Code CLI에서 구독 사용량을 가져오지 못했습니다.",
+            Provider::Cursor => "Cursor CLI에서 구독 사용량을 가져오지 못했습니다.",
+            Provider::Codex => unreachable!(),
+        }
+        .into(),
+    );
     result
+}
+
+async fn cursor_probe(program: &OsStr, root: &Path, path: &OsStr) -> Option<Usage> {
+    let output = command(program, root, path)
+        .args(["usage", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() || output.stdout.len() >= 32_768 {
+        return None;
+    }
+    cursor_usage(&serde_json::from_slice(&output.stdout).ok()?)
+}
+
+async fn claude_probe(program: &OsStr, root: &Path, path: &OsStr) -> Option<Usage> {
+    let mut child = command(program, root, path)
+        .args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+            "--no-session-persistence",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let mut output = BufReader::new(child.stdout.take()?);
+    let request = json!({
+        "type": "control_request", "request_id": "flowdeck-usage",
+        "request": { "subtype": "get_usage", "skip_behaviors": true }
+    });
+    input
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .ok()?;
+    for _ in 0..48 {
+        let frame = read_frame(&mut output, 256 * 1024).await.ok()??;
+        let value: Value = serde_json::from_slice(&frame).ok()?;
+        let response = &value["response"];
+        if value["type"] == "control_response" && response["request_id"] == "flowdeck-usage" {
+            return (response["subtype"] == "success")
+                .then(|| claude_usage(&response["response"]))
+                .flatten();
+        }
+    }
+    None
+}
+
+pub(super) fn claude_usage(value: &Value) -> Option<Usage> {
+    if value["rate_limits_available"] != true {
+        return None;
+    }
+    let limits = &value["rate_limits"];
+    let window = |id: String, label: &str, model_id: Option<String>, row: &Value| {
+        let used = percent(&row["utilization"]);
+        let reset_at = reset_time(&row["resets_at"]).map(|stamp| stamp / 1000 * 1000);
+        if used.is_none() && reset_at.is_none() {
+            return None;
+        }
+        Some(QuotaWindow {
+            id,
+            label: label.into(),
+            model_id,
+            used_percent: used,
+            reset_at,
+            exhausted: used.is_some_and(|used| used >= 100.0),
+        })
+    };
+    let mut windows: Vec<_> = [
+        "five_hour",
+        "seven_day",
+        "seven_day_opus",
+        "seven_day_sonnet",
+    ]
+    .into_iter()
+    .filter_map(|id| {
+        let (label, model) = claude_limit_label(id)?;
+        window(id.into(), label, model.map(str::to_owned), &limits[id])
+    })
+    .collect();
+    if let Some(scoped) = limits["model_scoped"].as_array() {
+        for row in scoped.iter().take(32) {
+            let Some(model) = quota_name(&row["display_name"]) else {
+                continue;
+            };
+            if windows
+                .iter()
+                .any(|window| window.model_id.as_deref() == Some(model))
+            {
+                continue;
+            }
+            windows.extend(window(
+                format!("model/{model}"),
+                "주간 한도",
+                Some(model.into()),
+                row,
+            ));
+        }
+    }
+    if windows.is_empty() {
+        return None;
+    }
+    let mut status = Usage::new(
+        Provider::Claude,
+        UsageState::Unknown,
+        Confidence::Verified,
+        Source::OfficialApi,
+    );
+    status.authenticated = Some(true);
+    status.limit_scope = LimitScope::Account;
+    if let Some(window) = windows
+        .iter()
+        .filter(|window| window.model_id.is_none())
+        .max_by(|left, right| {
+            left.used_percent
+                .unwrap_or(-1.0)
+                .total_cmp(&right.used_percent.unwrap_or(-1.0))
+        })
+    {
+        status.used_percent = window.used_percent;
+        status.remaining_percent = window.used_percent.map(|used| 100.0 - used);
+        status.reset_at = window.reset_at;
+    }
+    status.windows = windows;
+    Some(status)
+}
+
+pub(super) fn cursor_usage(value: &Value) -> Option<Usage> {
+    if value["status"] != "ok" {
+        return None;
+    }
+    let used = percent(&value["usedPercent"])?;
+    let reset = reset_time(&value["resetsAt"]).or_else(|| epoch_ms(&value["resetsAtMs"]));
+    let state = match (used >= 100.0, &value["payAsYouGo"]["mode"]) {
+        (false, _) => UsageState::Available,
+        (true, mode) if mode == "disabled" => UsageState::Exhausted,
+        _ => UsageState::Unknown,
+    };
+    let mut status = Usage::new(
+        Provider::Cursor,
+        state,
+        Confidence::Verified,
+        Source::OfficialApi,
+    );
+    status.authenticated = Some(true);
+    status.limit_scope = LimitScope::Account;
+    status.used_percent = Some(used);
+    status.remaining_percent = Some(100.0 - used);
+    status.reset_at = reset;
+    let label = match value["period"].as_str() {
+        Some("weekly") => "주간 포함 사용량",
+        Some("monthly") => "월간 포함 사용량",
+        _ => "구독 포함 사용량",
+    };
+    status.windows.push(QuotaWindow {
+        id: "included".into(),
+        label: label.into(),
+        model_id: None,
+        used_percent: Some(used),
+        reset_at: reset,
+        exhausted: used >= 100.0,
+    });
+    Some(status)
+}
+
+fn reset_time(value: &Value) -> Option<u64> {
+    value
+        .as_str()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .and_then(|value| u64::try_from(value.timestamp_millis()).ok())
+        .or_else(|| epoch_ms(value))
+}
+
+fn percent(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .filter(|used| *used >= 0.0)
+        .map(|used| used.min(100.0))
+}
+
+fn epoch_ms(value: &Value) -> Option<u64> {
+    let stamp = value.as_u64().filter(|stamp| *stamp > 0)?;
+    if stamp >= 1_000_000_000_000 {
+        (stamp <= 8_640_000_000_000_000).then_some(stamp)
+    } else {
+        stamp.checked_mul(1000)
+    }
+}
+
+fn quota_name(value: &Value) -> Option<&str> {
+    value.as_str().filter(|name| {
+        !name.is_empty()
+            && name.len() <= 100
+            && !name.chars().any(char::is_control)
+            && redact(name) == *name
+    })
 }
 
 pub fn command(program: &OsStr, root: &Path, path: &OsStr) -> Command {
@@ -243,6 +476,7 @@ pub fn codex_usage(value: &Value) -> Usage {
         .get("rateLimitsByLimitId")
         .and_then(|buckets| buckets.get("codex"))
         .unwrap_or(&value["rateLimits"]);
+    status.windows = codex_windows(value);
     let scope = value["accountId"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 128);
@@ -273,8 +507,89 @@ pub fn codex_usage(value: &Value) -> Usage {
     status
 }
 
+pub(super) fn codex_windows(value: &Value) -> Vec<QuotaWindow> {
+    let mut buckets = value["rateLimitsByLimitId"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let fallback = &value["rateLimits"];
+    let fallback_id = quota_name(&fallback["limitId"]).unwrap_or("codex");
+    if fallback.is_object() && !buckets.contains_key(fallback_id) {
+        buckets.insert(fallback_id.into(), fallback.clone());
+    }
+    let mut windows = Vec::new();
+    for (bucket_id, bucket) in buckets.iter().take(32) {
+        let Some(bucket_id) = quota_name(&Value::String(bucket_id.clone())).map(str::to_owned)
+        else {
+            continue;
+        };
+        let model_id = quota_name(&bucket["normalModelSlug"]).map(str::to_owned);
+        let name = quota_name(&bucket["limitName"]).unwrap_or(&bucket_id);
+        for (slot, fallback) in [("primary", "기본 한도"), ("secondary", "추가 한도")] {
+            let window = &bucket[slot];
+            let Some(used) = percent(&window["usedPercent"]) else {
+                continue;
+            };
+            let period = match window["windowDurationMins"].as_u64() {
+                Some(10_080) => "주간 한도".into(),
+                Some(minutes) if minutes > 0 && minutes % 60 == 0 => {
+                    format!("{}시간 한도", minutes / 60)
+                }
+                Some(minutes) if minutes > 0 => format!("{minutes}분 한도"),
+                _ => fallback.into(),
+            };
+            windows.push(QuotaWindow {
+                id: format!("{bucket_id}/{slot}"),
+                label: if bucket_id == "codex" || model_id.as_deref() == Some(name) {
+                    period
+                } else {
+                    format!("{name} · {period}")
+                },
+                model_id: model_id.clone(),
+                used_percent: Some(used),
+                reset_at: epoch_ms(&window["resetsAt"]),
+                exhausted: used >= 100.0,
+            });
+        }
+    }
+    windows
+}
+
+fn claude_limit_label(id: &str) -> Option<(&'static str, Option<&'static str>)> {
+    Some(match id {
+        "five_hour" => ("5시간 한도", None),
+        "seven_day" => ("주간 한도", None),
+        "seven_day_opus" => ("주간 한도", Some("Opus")),
+        "seven_day_sonnet" => ("주간 한도", Some("Sonnet")),
+        _ => return None,
+    })
+}
+
+fn claude_window(info: &Value) -> Option<QuotaWindow> {
+    let id = info["rateLimitType"].as_str()?;
+    let (label, model_id) = claude_limit_label(id)?;
+    let used = info["utilization"]
+        .as_f64()
+        .filter(|used| *used >= 0.0)
+        .map(|used| (used * 100.0).min(100.0));
+    let exhausted = info["status"] == "rejected";
+    let reset_at = epoch_ms(&info["resetsAt"]);
+    if used.is_none() && reset_at.is_none() && !exhausted {
+        return None;
+    }
+    Some(QuotaWindow {
+        id: id.into(),
+        label: label.into(),
+        model_id: model_id.map(str::to_owned),
+        used_percent: used.or_else(|| exhausted.then_some(100.0)),
+        reset_at,
+        exhausted,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
+    ImageInput,
     Authentication,
     Trust,
     Permission,
@@ -286,6 +601,9 @@ pub enum Failure {
 impl Failure {
     pub fn message(self) -> &'static str {
         match self {
+            Self::ImageInput => {
+                "이 Cursor CLI는 이미지 입력을 지원하지 않습니다. 다른 Agent를 선택하거나 저장된 이미지를 제외한 후 재개하세요."
+            }
             Self::Authentication => "CLI에서 구독 계정 로그인을 확인하세요.",
             Self::Trust => "Cursor CLI를 같은 Worktree에서 열고 작업 폴더 신뢰 여부를 확인하세요.",
             Self::Permission => {
@@ -304,6 +622,8 @@ impl Failure {
 pub struct Observation {
     pub session_id: Option<String>,
     pub limit: Option<Usage>,
+    pub windows: Vec<QuotaWindow>,
+    pub activity: Activity,
     pub complete: bool,
     pub approval_required: bool,
     pub failure: Option<Failure>,
@@ -311,20 +631,41 @@ pub struct Observation {
     pub transcript: String,
 }
 
+fn claude_activity_phase(kind: &Value) -> Option<ActivityPhase> {
+    match kind.as_str() {
+        Some("thinking" | "redacted_thinking") => Some(ActivityPhase::Thinking),
+        Some("text") => Some(ActivityPhase::Responding),
+        Some("tool_use" | "server_tool_use") => Some(ActivityPhase::Tool),
+        _ => None,
+    }
+}
+
 impl Observation {
+    pub fn observe_model(&mut self, model: &Value) {
+        if let Some(model) = quota_name(model) {
+            if self.activity.model.as_deref() != Some(model) {
+                self.activity.model = Some(model.into());
+            }
+        }
+    }
+
     pub fn event(&mut self, provider: Provider, value: &Value) -> Vec<OutputBlock> {
         let mut lines = Vec::new();
         let event = value["type"].as_str().unwrap_or_default();
         match (provider, event) {
             (Provider::Claude, "system") if value["subtype"] == "init" => {
-                self.set_session(&value["session_id"])
+                self.set_session(&value["session_id"]);
+                self.observe_model(&value["model"]);
             }
+            (Provider::Claude, "stream_event") => self.claude_activity(&value["event"]),
+            (Provider::Claude, "tool_progress") => self.activity.phase = ActivityPhase::Tool,
             (Provider::Codex, "thread.started") => self.set_session(&value["thread_id"]),
             (Provider::Cursor, "system") if value["subtype"] == "init" => {
                 self.set_session(&value["session_id"])
             }
             (Provider::Claude, "rate_limit_event") => {
                 let info = &value["rate_limit_info"];
+                self.windows.extend(claude_window(info));
                 if info["status"] == "rejected" {
                     let confirmed = info["errorCode"] == "credits_required";
                     let mut usage = Usage::new(
@@ -367,6 +708,16 @@ impl Observation {
                     };
                 }
                 if let Some(content) = value["message"]["content"].as_array() {
+                    if provider == Provider::Claude {
+                        self.observe_model(&value["message"]["model"]);
+                        if let Some(phase) = content
+                            .iter()
+                            .rev()
+                            .find_map(|part| claude_activity_phase(&part["type"]))
+                        {
+                            self.activity.phase = phase;
+                        }
+                    }
                     for part in content {
                         if part["type"] == "text" {
                             if let Some(text) = part["text"].as_str() {
@@ -437,6 +788,26 @@ impl Observation {
             _ => {}
         }
         lines
+    }
+
+    fn claude_activity(&mut self, event: &Value) {
+        let phase = match event["type"].as_str() {
+            Some("message_start") => {
+                self.observe_model(&event["message"]["model"]);
+                Some(ActivityPhase::Running)
+            }
+            Some("content_block_start") => claude_activity_phase(&event["content_block"]["type"]),
+            Some("content_block_delta") => match event["delta"]["type"].as_str() {
+                Some("thinking_delta") => Some(ActivityPhase::Thinking),
+                Some("text_delta") => Some(ActivityPhase::Responding),
+                Some("input_json_delta") => Some(ActivityPhase::Tool),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(phase) = phase {
+            self.activity.phase = phase;
+        }
     }
 
     pub fn failed_stderr(&mut self, provider: Provider, stderr: &str) {

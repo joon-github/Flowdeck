@@ -1,9 +1,10 @@
 use crate::{
     context::AgentProvider,
-    orchestration::{Launch, Manager, Settings, Stop, Task, Usage},
+    orchestration::{ImageInput, Launch, Manager, Settings, Stop, Task, Usage},
     state::Workspace,
 };
 use tauri::{AppHandle, State};
+use std::collections::BTreeMap;
 
 #[tauri::command]
 pub fn failover_get_settings(manager: State<'_, Manager>) -> Settings {
@@ -29,12 +30,12 @@ pub async fn failover_refresh_agent_status(
     app: AppHandle,
     state: State<'_, Workspace>,
     manager: State<'_, Manager>,
-    repository_id: String,
+    repository_id: Option<String>,
 ) -> Result<Vec<Usage>, String> {
-    let repo = state.repository(&repository_id)?.snapshot();
-    manager
-        .refresh(&app, &repo.root_path, state.path_env(), true)
-        .await
+    if let Some(id) = repository_id {
+        state.repository(&id)?;
+    }
+    manager.refresh_account_usage(&app, state.path_env()).await
 }
 
 #[tauri::command]
@@ -65,7 +66,14 @@ pub async fn failover_create_task(
     }
     let task = manager.create(&app, repo.id, repo.root_path, prompt.as_deref())?;
     if prompt.is_some() {
-        manager.start(&app, &task.repository_id, &task.id, Launch::default(), None)
+        manager.start(
+            &app,
+            &task.repository_id,
+            &task.id,
+            Launch::default(),
+            None,
+            Vec::new(),
+        )
     } else {
         Ok(task)
     }
@@ -80,6 +88,7 @@ pub async fn failover_resume(
     task_id: String,
     launch: Launch,
     followup: Option<String>,
+    images: Option<Vec<ImageInput>>,
 ) -> Result<Task, String> {
     let _registration = state.registration.lock().await;
     let repo = state.repository(&repository_id)?.snapshot();
@@ -95,6 +104,7 @@ pub async fn failover_resume(
             ..launch
         },
         followup,
+        images.unwrap_or_default(),
     )
 }
 
@@ -181,6 +191,26 @@ pub fn failover_answer_approval(
     task_id: String,
     approval_id: String,
     allow: bool,
+    for_session: Option<bool>,
 ) -> Result<(), String> {
-    manager.answer_approval(&app, &repository_id, &task_id, &approval_id, allow)
+    manager.answer_approval(
+        &app,
+        &repository_id,
+        &task_id,
+        &approval_id,
+        allow,
+        for_session.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn failover_answer_question(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    request_id: String,
+    answers: BTreeMap<String, Vec<String>>,
+) -> Result<(), String> {
+    manager.answer_question(&app, &repository_id, &task_id, &request_id, answers)
 }

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { Files, FolderOpen, GitBranch, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Group, Panel, Separator } from 'react-resizable-panels';
@@ -27,6 +27,10 @@ interface Props {
   repository: Repository;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
+  homeTab?: ReactNode;
+  usageTab: ReactNode;
+  overlay?: ReactNode;
+  onCloseOverlay: () => void;
 }
 
 const oppositePosition: Record<DockPosition, DockPosition> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
@@ -47,7 +51,8 @@ function useRestoreSplit(groupRef: RefObject<GroupImperativeHandle | null>, repo
   }, [active, groupRef, position, repositoryId, split]);
 }
 
-export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
+export function ProjectWorkspace({ repository, onError, onNotice, homeTab, usageTab, overlay, onCloseOverlay }: Props) {
+  const overlayOpen = Boolean(overlay);
   const id = repository.id;
   const status = useWorkspace((state) => state.statuses[id] ?? null);
   const saved = useWorkspace((state) => state.preferences.projects[id]);
@@ -176,14 +181,14 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (!isSidebarToggle(event)) return;
+      if (overlayOpen || !isSidebarToggle(event)) return;
       event.preventDefault();
       event.stopPropagation();
       editLayout(id, nextSidebar(sidebar));
     }
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [editLayout, id, sidebar]);
+  }, [editLayout, id, sidebar, overlayOpen]);
 
   const hideDiff = () => editLayout(id, { diff: false });
   const diffContent = activity === 'files'
@@ -250,26 +255,31 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
     <>
       <div className="workspace-core" onPointerDown={panelDock.start} onClickCapture={panelDock.blockDragClick}>
         <aside className="activity-bar" aria-label="작업 영역">
-          <IconButton label={sidebar && activity === 'files' ? '파일 탐색기 접기' : '파일 탐색기 열기'} aria-pressed={sidebar && activity === 'files'}
-            onClick={() => { setActivity('files'); editLayout(id, { sidebar: !sidebar || activity !== 'files', expanded: false }); }}><Files size={21} /></IconButton>
-          <IconButton label={sidebar && activity === 'git' ? '소스 제어 접기' : '소스 제어 열기'} aria-pressed={sidebar && activity === 'git'}
-            onClick={() => { setActivity('git'); editLayout(id, { sidebar: !sidebar || activity !== 'git', expanded: false }); }}><GitBranch size={21} /></IconButton>
-          <IconButton label="커밋 이력" aria-pressed={sidebar && activity === 'history'}
-            onClick={() => { setActivity('history'); editLayout(id, { sidebar: !sidebar || activity !== 'history', expanded: false, diff: true }); }}><HistoryIcon size={21} /></IconButton>
-          <IconButton label={`${activity === 'files' ? '파일 미리보기' : 'Diff'} ${diff ? '접기' : '열기'}`} aria-pressed={diff}
-            onClick={() => editLayout(id, { diff: !diff, expanded: false })}><PanelTopOpen size={21} /></IconButton>
-          <IconButton label={terminal ? '터미널 접기' : '터미널 열기'} aria-pressed={terminal}
-            onClick={() => editLayout(id, { terminal: !terminal, expanded: false })}><SquareTerminal size={21} /></IconButton>
+          {homeTab}
+          <IconButton label={!overlayOpen && sidebar && activity === 'files' ? '파일 탐색기 접기' : '파일 탐색기 열기'} aria-pressed={!overlayOpen && sidebar && activity === 'files'}
+            onClick={() => { onCloseOverlay(); setActivity('files'); editLayout(id, { sidebar: overlayOpen || !sidebar || activity !== 'files', expanded: false }); }}><Files size={21} /></IconButton>
+          <IconButton label={!overlayOpen && sidebar && activity === 'git' ? '소스 제어 접기' : '소스 제어 열기'} aria-pressed={!overlayOpen && sidebar && activity === 'git'}
+            onClick={() => { onCloseOverlay(); setActivity('git'); editLayout(id, { sidebar: overlayOpen || !sidebar || activity !== 'git', expanded: false }); }}><GitBranch size={21} /></IconButton>
+          <IconButton label="커밋 이력" aria-pressed={!overlayOpen && sidebar && activity === 'history'}
+            onClick={() => { onCloseOverlay(); setActivity('history'); editLayout(id, { sidebar: overlayOpen || !sidebar || activity !== 'history', expanded: false, diff: true }); }}><HistoryIcon size={21} /></IconButton>
+          <IconButton label={`${activity === 'files' ? '파일 미리보기' : 'Diff'} ${!overlayOpen && diff ? '접기' : '열기'}`} aria-pressed={!overlayOpen && diff}
+            onClick={() => { onCloseOverlay(); editLayout(id, { diff: overlayOpen || !diff, expanded: false }); }}><PanelTopOpen size={21} /></IconButton>
+          <IconButton label={!overlayOpen && terminal ? '터미널 접기' : '터미널 열기'} aria-pressed={!overlayOpen && terminal}
+            onClick={() => { onCloseOverlay(); editLayout(id, { terminal: overlayOpen || !terminal, expanded: false }); }}><SquareTerminal size={21} /></IconButton>
+          {usageTab}
           <div className="activity-spacer" />
           <Settings repository={repository} />
         </aside>
-        <Group orientation={sidebarHorizontal ? 'horizontal' : 'vertical'} groupRef={workspaceGroup} elementRef={workspaceArea}
-          defaultLayout={sidebar ? layout[sidebarLayout] : undefined}
-          onLayoutChanged={(next, meta) => {
-            if (sidebar && meta.isUserInteraction) editLayout(id, { [sidebarLayout]: meta.requestedLayout ?? next });
-          }} className="workspace-panels workspace-dock-area">
-          {sidebarPosition === 'bottom' || sidebarPosition === 'right' ? outerPanels.reverse() : outerPanels}
-        </Group>
+        <div className="workspace-route">
+          <Group inert={overlayOpen} orientation={sidebarHorizontal ? 'horizontal' : 'vertical'} groupRef={workspaceGroup} elementRef={workspaceArea}
+            defaultLayout={sidebar ? layout[sidebarLayout] : undefined}
+            onLayoutChanged={(next, meta) => {
+              if (sidebar && meta.isUserInteraction) editLayout(id, { [sidebarLayout]: meta.requestedLayout ?? next });
+            }} className="workspace-panels workspace-dock-area">
+            {sidebarPosition === 'bottom' || sidebarPosition === 'right' ? outerPanels.reverse() : outerPanels}
+          </Group>
+          {overlay}
+        </div>
         {panelDock.overlay}
       </div>
       <footer className="workspace-status">

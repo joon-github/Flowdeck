@@ -1,0 +1,31 @@
+.agent-request {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.agent-request pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-request-questions, .agent-request-questions fieldset { display: grid; min-width: 0; gap: 8px; }
+.agent-request-questions fieldset { padding: 0; border: 0; }
+.agent-request-questions fieldset + fieldset { margin-block-start: 7px; }
+.agent-request-questions legend { margin-block-end: 7px; font-weight: 600; overflow-wrap: anywhere; }
+.agent-request-choice { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; overflow-wrap: anywhere; }
+.agent-request-choice input { flex: none; margin-block-start: 3px; }
+.agent-request-choice small { display: block; color: var(--muted); }
+.agent-request-choice input { accent-color: var(--accent); }
+.agent-request-answer {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--canvas);
+}
+.agent-request-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.agent-request-actions button {
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.agent-request-actions button[data-primary] { background: var(--accent); color: var(--accent-ink); }
