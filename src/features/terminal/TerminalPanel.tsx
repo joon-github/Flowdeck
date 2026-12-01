@@ -24,6 +24,8 @@ import {
   toggleTerminalSplit, useTerminalWorkspace, watchTerminalRunning,
 } from './terminal-runtime'
 import { useTerminalTabDrag } from './useTerminalTabDrag'
+import { TerminalDockControl } from './TerminalDockControl'
+import type { TerminalDockProps } from './TerminalDockControl'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
@@ -40,6 +42,7 @@ interface Props {
   repositoryId: string
   rootPath?: string
   expanded: boolean
+  dock?: TerminalDockProps
   onToggleExpanded: () => void
   onRunningChange: (repositoryId: string, running: boolean) => void
   agentCommands: AgentCommands
@@ -60,7 +63,7 @@ function sessionHint(session: TerminalSession) {
   return `${session.title} · 실행 중 · ${session.cwd}`
 }
 
-export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpanded, onRunningChange, agentCommands, onNotice, onError }: Props) {
+export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggleExpanded, onRunningChange, agentCommands, onNotice, onError }: Props) {
   const { sessions, primaryId, secondaryId, focusedId } = useTerminalWorkspace(repositoryId)
   const managed = useManagedTasks(repositoryId)
   const [managedSetup, setManagedSetup] = useState<{ settings?: FailoverSettings; error?: string } | null>(null)
@@ -309,7 +312,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, onToggleExpand
       }}
     >
       <div className="gw-terminal-bar">
-        <span className="gw-terminal-label">터미널</span>
+        {dock ? <TerminalDockControl {...dock} /> : <span className="gw-terminal-label">터미널</span>}
         <div
           className="gw-terminal-tabs"
           ref={tabs}

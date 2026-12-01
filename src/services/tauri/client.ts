@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Branch, Commit, ConflictData, ConflictResolution, FileSelection, GitDiff, GitOperation, GitStatus, HistoryFile, OperationResult, Preferences, Repository, StashAction, StashEntry, WorktreeEntry } from './types';
+import type { Branch, Commit, ConflictData, ConflictResolution, DirectoryEntry, FilePreviewData, FileSelection, GitDiff, GitOperation, GitStatus, HistoryFile, OperationResult, Preferences, Repository, StashAction, StashEntry, WorktreeEntry } from './types';
 
 export const nativeAvailable = isTauri();
 export const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -11,6 +11,8 @@ export const api = {
   remove: (repositoryId: string) => invoke<void>('repository_remove', { repositoryId }),
   activate: (repositoryId: string | null) => invoke<void>('repository_activate', { repositoryId }),
   rename: (repositoryId: string, name: string) => invoke<Repository>('repository_rename', { repositoryId, name }),
+  listDirectory: (repositoryId: string, path: string) => invoke<DirectoryEntry[]>('repository_list_directory', { repositoryId, path }),
+  previewFile: (repositoryId: string, path: string) => invoke<FilePreviewData>('repository_preview_file', { repositoryId, path }),
   openFile: (repositoryId: string, path: string, reveal: boolean) => invoke<void>('repository_open_file', { repositoryId, path, reveal }),
   status: (repositoryId: string) => invoke<GitStatus>('git_status', { repositoryId }),
   diff: (repositoryId: string, selection: FileSelection) => invoke<GitDiff>('git_diff', { repositoryId, ...selection }),

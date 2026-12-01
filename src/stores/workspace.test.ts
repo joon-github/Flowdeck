@@ -16,6 +16,17 @@ describe('workspace state', () => {
   it('loads a complete layout from a partial older saved layout', () => {
     expect(projectLayout({ sidebar: false }).sidebar).toBe(false);
     expect(projectLayout({ sidebar: false }).terminal).toBe(true);
+    const old = projectLayout({ vertical: { diff: 70, terminal: 30 } });
+    expect(old.terminalPosition).toBe('bottom');
+    expect(old.sidebarPosition).toBe('left');
+    expect(old.vertical).toEqual({ diff: 70, terminal: 30 });
+    expect(old.sideBySide.terminal).toBeGreaterThan(0);
+  });
+
+  it('restores saved positions for the sidebar and the terminal', () => {
+    const layout = projectLayout({ sidebarPosition: 'bottom', terminalPosition: 'top' });
+    expect(layout.sidebarPosition).toBe('bottom');
+    expect(layout.terminalPosition).toBe('top');
   });
 
   it('folds the open left panel with Command+B and opens it again', () => {

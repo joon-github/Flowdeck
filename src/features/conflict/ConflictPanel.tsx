@@ -1,5 +1,5 @@
 import { ask } from '@tauri-apps/plugin-dialog'
-import { PanelTopClose } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { IconButton } from '../../components/ui/IconButton'
 import { api, errorMessage } from '../../services/tauri/client'
@@ -152,7 +152,7 @@ export function ConflictPanel({ repositoryId, path, revision, busy, onResolve, o
           <strong>{name || path}</strong>
         </div>
         <span className="gw-conflict__badge">Merge conflict</span>
-        <IconButton label="Hide conflict editor" onClick={onHide}><PanelTopClose size={15} /></IconButton>
+        <IconButton label="Close conflict editor" onClick={onHide}><X size={16} aria-hidden="true" /></IconButton>
       </header>
       {phase === 'loading' && !view && <p className="gw-conflict__status" role="status">Reading conflict…</p>}
       {phase === 'error' && !view && (

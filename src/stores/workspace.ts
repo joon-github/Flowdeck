@@ -1,10 +1,14 @@
 import { create } from 'zustand';
-import type { AgentCommands, GitStatus, Preferences, ProjectLayout, ProjectUI, Repository } from '../services/tauri/types';
+import type { AgentCommands, DockPosition, GitStatus, Preferences, ProjectLayout, ProjectUI, Repository } from '../services/tauri/types';
 
 const baseLayout: ProjectLayout = {
   sidebar: true, terminal: true, diff: true, expanded: false,
   horizontal: { sidebar: 25, workarea: 75 },
   vertical: { diff: 60, terminal: 40 },
+  terminalPosition: 'bottom',
+  sideBySide: { diff: 58, terminal: 42 },
+  sidebarPosition: 'left',
+  sidebarVertical: { sidebar: 30, workarea: 70 },
 };
 
 const initialPreferences: Preferences = {
@@ -17,8 +21,16 @@ const initialPreferences: Preferences = {
   recent: [],
 };
 
+function dockPosition(value: unknown, fallback: DockPosition): DockPosition {
+  return value === 'top' || value === 'bottom' || value === 'left' || value === 'right' ? value : fallback;
+}
+
 export function projectLayout(saved?: Partial<ProjectLayout>): ProjectLayout {
-  return { ...baseLayout, ...saved };
+  return {
+    ...baseLayout, ...saved,
+    terminalPosition: dockPosition(saved?.terminalPosition, baseLayout.terminalPosition),
+    sidebarPosition: dockPosition(saved?.sidebarPosition, baseLayout.sidebarPosition),
+  };
 }
 
 export function isSidebarToggle(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing'>) {

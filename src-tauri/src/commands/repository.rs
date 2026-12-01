@@ -165,6 +165,30 @@ pub fn repository_activate(
 }
 
 #[tauri::command]
+pub async fn repository_list_directory(
+    state: State<'_, Workspace>,
+    repository_id: String,
+    path: String,
+) -> Result<Vec<repository::files::DirectoryEntry>, String> {
+    let root = state.repository(&repository_id)?.snapshot().root_path;
+    tokio::task::spawn_blocking(move || repository::files::list_directory(&root, &path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn repository_preview_file(
+    state: State<'_, Workspace>,
+    repository_id: String,
+    path: String,
+) -> Result<repository::files::FilePreview, String> {
+    let root = state.repository(&repository_id)?.snapshot().root_path;
+    tokio::task::spawn_blocking(move || repository::files::preview_file(&root, &path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub fn repository_open_file(
     app: AppHandle,
     state: State<'_, Workspace>,

@@ -1,3 +1,5 @@
+pub mod files;
+
 use crate::git::{self, GitStatus};
 use notify::RecommendedWatcher;
 use serde::{Deserialize, Serialize};

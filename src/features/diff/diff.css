@@ -154,7 +154,8 @@
 .gw-diff__editor-slot,
 .gw-diff__editor,
 .gw-diff__editor > .cm-mergeView,
-.gw-diff__editor > .cm-editor {
+.gw-diff__editor > .cm-editor,
+.file-preview-editor > .cm-editor {
   height: 100%;
   min-height: 0;
 }
@@ -167,13 +168,13 @@
   border-inline-start: 1px solid var(--line);
 }
 
-.gw-diff__editor .cm-editor,
-.gw-diff__editor .cm-gutters {
+:is(.gw-diff__editor, .file-preview-editor) .cm-editor,
+:is(.gw-diff__editor, .file-preview-editor) .cm-gutters {
   background: var(--canvas);
   color: var(--text);
 }
 
-.gw-diff__editor .cm-scroller,
+:is(.gw-diff__editor, .file-preview-editor) .cm-scroller,
 .gw-diff__preview pre,
 .gw-diff__patch {
   font-family: var(--mono, ui-monospace, SFMono-Regular, Consolas, monospace);
@@ -182,26 +183,26 @@
   scrollbar-width: thin;
 }
 
-.gw-diff__editor .cm-scroller {
+:is(.gw-diff__editor, .file-preview-editor) .cm-scroller {
   overflow-x: auto;
 }
 
-.gw-diff__editor .cm-gutters {
+:is(.gw-diff__editor, .file-preview-editor) .cm-gutters {
   border: 0;
   color: var(--muted);
 }
 
-.gw-diff__editor .cm-content {
+:is(.gw-diff__editor, .file-preview-editor) .cm-content {
   caret-color: var(--text);
   padding-block: 9px;
 }
 
-.gw-diff__editor .cm-content:focus-visible {
+:is(.gw-diff__editor, .file-preview-editor) .cm-content:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
-.gw-diff__editor .cm-line {
+:is(.gw-diff__editor, .file-preview-editor) .cm-line {
   padding-inline: 8px;
 }
 

@@ -90,6 +90,8 @@ pub fn run() {
             repository_commands::repository_remove,
             repository_commands::repository_activate,
             repository_commands::repository_rename,
+            repository_commands::repository_list_directory,
+            repository_commands::repository_preview_file,
             repository_commands::repository_open_file,
             git_commands::git_status,
             git_commands::git_diff,

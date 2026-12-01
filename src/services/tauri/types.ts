@@ -9,6 +9,16 @@ export interface Repository {
   lastOpenedAt: number;
 }
 
+export interface DirectoryEntry {
+  name: string;
+  kind: 'directory' | 'file';
+}
+
+export type FilePreviewData =
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'image'; mime: string; base64: string }
+  | { kind: 'binary' | 'tooLarge' };
+
 export interface GitFile {
   path: string;
   originalPath?: string | null;
@@ -88,6 +98,8 @@ export interface GitViewProps {
 export type Agent = 'cursor' | 'codex' | 'claude' | 'opencode';
 export type AgentCommands = Partial<Record<Agent, { command: string; args: string[] }>>;
 
+export type DockPosition = 'top' | 'bottom' | 'left' | 'right';
+
 export interface ProjectLayout {
   sidebar: boolean;
   terminal: boolean;
@@ -95,6 +107,10 @@ export interface ProjectLayout {
   expanded: boolean;
   horizontal: Record<string, number>;
   vertical: Record<string, number>;
+  terminalPosition: DockPosition;
+  sideBySide: Record<string, number>;
+  sidebarPosition: DockPosition;
+  sidebarVertical: Record<string, number>;
 }
 
 export interface ProjectUI {

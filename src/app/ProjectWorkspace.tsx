@@ -1,15 +1,21 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { FolderOpen, GitBranch, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
+import { Files, FolderOpen, GitBranch, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Group, Panel, Separator } from 'react-resizable-panels';
+import type { GroupImperativeHandle } from 'react-resizable-panels';
 import { DiffPanel } from '../features/diff/DiffPanel';
 import { SourceControl } from '../features/source-control/SourceControl';
 import { GitStatusBar } from '../features/branch/GitStatusBar';
 import { HistoryDiff, HistoryList } from '../features/history/History';
+import { FileExplorer } from '../features/files/FileExplorer';
+import { FilePreview } from '../features/files/FilePreview';
 import { Settings } from '../features/settings/Settings';
+import { usePanelDock } from '../features/workspace/PanelDock';
+import type { DockPanel } from '../features/workspace/PanelDock';
 import { IconButton } from '../components/ui/IconButton';
 import { api, errorMessage } from '../services/tauri/client';
-import type { ConflictResolution, DiffKind, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
+import type { ConflictResolution, DiffKind, DockPosition, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
 import { isSidebarToggle, nextSidebar, projectState, useWorkspace } from '../stores/workspace';
 
 const TerminalPanel = lazy(() => import('../features/terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })));
@@ -23,6 +29,24 @@ interface Props {
   onNotice: (message: string) => void;
 }
 
+const oppositePosition: Record<DockPosition, DockPosition> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+const isHorizontalDock = (position: DockPosition) => position === 'left' || position === 'right';
+
+function useRestoreSplit(groupRef: RefObject<GroupImperativeHandle | null>, repositoryId: string, active: boolean,
+  position: DockPosition, split: 'horizontal' | 'vertical' | 'sideBySide' | 'sidebarVertical') {
+  useEffect(() => {
+    if (!active) return;
+    const frame = requestAnimationFrame(() => {
+      const group = groupRef.current;
+      if (group && Object.keys(group.getLayout()).length === 2) {
+        const { layout } = projectState(useWorkspace.getState().preferences.projects[repositoryId]);
+        group.setLayout(layout[split]);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, groupRef, position, repositoryId, split]);
+}
+
 export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
   const id = repository.id;
   const status = useWorkspace((state) => state.statuses[id] ?? null);
@@ -34,8 +58,13 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
   const setRunning = useWorkspace((state) => state.setRunning);
   const { layout, selection, commitMessage } = projectState(saved);
   const [statusError, setStatusError] = useState(false);
-  const [activity, setActivity] = useState<'git' | 'history'>('git');
+  const [activity, setActivity] = useState<'files' | 'git' | 'history'>('git');
   const [commit, setCommit] = useState<string | null>(null);
+  const [file, setFile] = useState<string | null>(null);
+  const workspaceArea = useRef<HTMLDivElement>(null);
+  const workspaceGroup = useRef<GroupImperativeHandle>(null);
+  const workarea = useRef<HTMLDivElement>(null);
+  const workareaGroup = useRef<GroupImperativeHandle>(null);
 
   const refresh = useCallback(() => {
     void api.status(id).then((next) => {
@@ -124,6 +153,26 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
   const diff = !layout.expanded && layout.diff;
   const sidebar = !layout.expanded && layout.sidebar;
   const center = diff || terminal;
+  const { terminalPosition, sidebarPosition } = layout;
+  const sideBySide = isHorizontalDock(terminalPosition);
+  const sidebarHorizontal = isHorizontalDock(sidebarPosition);
+  const splitLayout = sideBySide ? 'sideBySide' : 'vertical';
+  const sidebarLayout = sidebarHorizontal ? 'horizontal' : 'sidebarVertical';
+
+  function dockPanel(panel: DockPanel, position: DockPosition) {
+    if (panel === 'sidebar') {
+      editLayout(id, { sidebarPosition: position });
+      return;
+    }
+    editLayout(id, {
+      terminalPosition: panel === 'editor' ? oppositePosition[position] : position,
+      terminal: true, diff: true, expanded: false,
+    });
+  }
+
+  const panelDock = usePanelDock(workspaceArea, workarea, dockPanel);
+  useRestoreSplit(workareaGroup, id, diff && terminal, terminalPosition, splitLayout);
+  useRestoreSplit(workspaceGroup, id, sidebar, sidebarPosition, sidebarLayout);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -137,8 +186,9 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
   }, [editLayout, id, sidebar]);
 
   const hideDiff = () => editLayout(id, { diff: false });
-  const diffContent = activity === 'history'
-    ? <HistoryDiff id={id} hash={commit} />
+  const diffContent = activity === 'files'
+    ? <FilePreview repositoryId={id} path={file} revision={status?.revision} onHide={hideDiff} />
+    : activity === 'history' ? <HistoryDiff id={id} hash={commit} />
     : selection?.kind === 'conflict'
       ? <Suspense fallback={<div className="panel-loading" role="status">충돌 편집기를 여는 중</div>}>
           <ConflictPanel key={selection.path} repositoryId={id} path={selection.path} revision={status?.revision}
@@ -146,59 +196,81 @@ export function ProjectWorkspace({ repository, onError, onNotice }: Props) {
         </Suspense>
       : <DiffPanel {...view} onHide={hideDiff} onPartialApply={applyPartial} />;
 
+  const panels = [
+    diff && <Panel key="diff" id="diff" minSize={sideBySide ? '200px' : '145px'}>{diffContent}</Panel>,
+    diff && terminal && <Separator key="separator" className={`resize-handle ${sideBySide ? 'vertical-handle' : 'horizontal-handle'}`}
+      aria-label={sideBySide ? '터미널 너비 조정' : '터미널 높이 조정'} />,
+    terminal && <Panel key="terminal" id="terminal" minSize={sideBySide ? '220px' : '145px'}>
+      <Suspense fallback={<div className="panel-loading" role="status">터미널 패널을 여는 중</div>}>
+        <TerminalPanel repositoryId={id} rootPath={repository.rootPath} expanded={layout.expanded} agentCommands={agentCommands}
+          dock={{ position: terminalPosition, onPositionChange: (position) => dockPanel('terminal', position) }}
+          onToggleExpanded={() => editLayout(id, { expanded: !layout.expanded })} onRunningChange={setRunning} onNotice={onNotice} onError={onError} />
+      </Suspense>
+    </Panel>,
+  ];
+
+  const workareaMinSize = sidebarHorizontal
+    ? (sideBySide && diff && terminal ? '421px' : '280px')
+    : (!sideBySide && diff && terminal ? '291px' : '145px');
+  const outerPanels = [
+    sidebar && <Panel key="sidebar" id="sidebar" minSize={sidebarHorizontal ? '225px' : '145px'} maxSize="48%" className="workspace-sidebar">
+      {activity === 'files' ? <FileExplorer repositoryId={id} selected={file} revision={status?.revision}
+        onSelect={(path) => { setFile(path); editLayout(id, { diff: true, expanded: false }); }} />
+        : activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision} />
+        : <SourceControl {...view} management={
+          <Suspense fallback={null}>
+            <GitManagement repository={repository} revision={status?.revision} busy={busy} onError={onError}
+              onNotice={onNotice} onOpenWorktree={openWorktree} runMutation={runMutation} registeredPaths={registeredPaths} />
+          </Suspense>
+        } />}
+    </Panel>,
+    sidebar && <Separator key="sidebar-separator" className={`resize-handle ${sidebarHorizontal ? 'vertical-handle' : 'horizontal-handle'}`}
+      aria-label={sidebarHorizontal ? '사이드바 너비 조정' : '사이드바 높이 조정'} />,
+    <Panel key="workarea" id="workarea" minSize={workareaMinSize}>
+      <div className="workspace-workarea" ref={workarea}>
+        {center ? (
+          <Group orientation={sideBySide ? 'horizontal' : 'vertical'} groupRef={workareaGroup}
+            defaultLayout={diff && terminal ? layout[splitLayout] : undefined}
+            onLayoutChanged={(next, meta) => {
+              if (diff && terminal && meta.isUserInteraction) editLayout(id, { [splitLayout]: meta.requestedLayout ?? next });
+            }} className="workspace-panels">
+            {terminalPosition === 'left' || terminalPosition === 'top' ? panels.reverse() : panels}
+          </Group>
+        ) : (
+          <div className="blank-workarea">
+            <IconButton label={activity === 'files' ? '파일 미리보기 열기' : 'Diff 열기'} onClick={() => editLayout(id, { diff: true })}><PanelLeftClose size={20} /></IconButton>
+            <IconButton label="터미널 열기" onClick={() => editLayout(id, { terminal: true })}><PanelBottom size={20} /></IconButton>
+          </div>
+        )}
+      </div>
+    </Panel>,
+  ];
+
   return (
     <>
-      <div className="workspace-core">
+      <div className="workspace-core" onPointerDown={panelDock.start} onClickCapture={panelDock.blockDragClick}>
         <aside className="activity-bar" aria-label="작업 영역">
+          <IconButton label={sidebar && activity === 'files' ? '파일 탐색기 접기' : '파일 탐색기 열기'} aria-pressed={sidebar && activity === 'files'}
+            onClick={() => { setActivity('files'); editLayout(id, { sidebar: !sidebar || activity !== 'files', expanded: false }); }}><Files size={21} /></IconButton>
           <IconButton label={sidebar && activity === 'git' ? '소스 제어 접기' : '소스 제어 열기'} aria-pressed={sidebar && activity === 'git'}
             onClick={() => { setActivity('git'); editLayout(id, { sidebar: !sidebar || activity !== 'git', expanded: false }); }}><GitBranch size={21} /></IconButton>
           <IconButton label="커밋 이력" aria-pressed={sidebar && activity === 'history'}
             onClick={() => { setActivity('history'); editLayout(id, { sidebar: !sidebar || activity !== 'history', expanded: false, diff: true }); }}><HistoryIcon size={21} /></IconButton>
-          <IconButton label={diff ? 'Diff 접기' : 'Diff 열기'} aria-pressed={diff}
+          <IconButton label={`${activity === 'files' ? '파일 미리보기' : 'Diff'} ${diff ? '접기' : '열기'}`} aria-pressed={diff}
             onClick={() => editLayout(id, { diff: !diff, expanded: false })}><PanelTopOpen size={21} /></IconButton>
           <IconButton label={terminal ? '터미널 접기' : '터미널 열기'} aria-pressed={terminal}
             onClick={() => editLayout(id, { terminal: !terminal, expanded: false })}><SquareTerminal size={21} /></IconButton>
           <div className="activity-spacer" />
           <Settings repository={repository} />
         </aside>
-        <Group key={id + '-main'} orientation="horizontal" defaultLayout={sidebar ? layout.horizontal : undefined}
+        <Group orientation={sidebarHorizontal ? 'horizontal' : 'vertical'} groupRef={workspaceGroup} elementRef={workspaceArea}
+          defaultLayout={sidebar ? layout[sidebarLayout] : undefined}
           onLayoutChanged={(next, meta) => {
-            if (sidebar && meta.isUserInteraction) editLayout(id, { horizontal: next });
-          }} className="workspace-panels">
-          {sidebar && (
-            <Panel id="sidebar" minSize="225px" maxSize="48%" className="workspace-sidebar">
-              {activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision} /> : <SourceControl {...view} management={
-                <Suspense fallback={null}>
-                  <GitManagement repository={repository} revision={status?.revision} busy={busy} onError={onError}
-                    onNotice={onNotice} onOpenWorktree={openWorktree} runMutation={runMutation} registeredPaths={registeredPaths} />
-                </Suspense>
-              } />}
-            </Panel>
-          )}
-          {sidebar && <Separator className="resize-handle vertical-handle" aria-label="소스 제어 너비 조정" />}
-          <Panel id="workarea" minSize="280px">
-            {center ? (
-              <Group orientation="vertical" defaultLayout={diff && terminal ? layout.vertical : undefined}
-                onLayoutChanged={(next, meta) => {
-                  if (diff && terminal && meta.isUserInteraction) editLayout(id, { vertical: next });
-                }} className="workspace-panels">
-                {diff && <Panel id="diff" minSize="145px">{diffContent}</Panel>}
-                {diff && terminal && <Separator className="resize-handle horizontal-handle" aria-label="터미널 높이 조정" />}
-                {terminal && <Panel id="terminal" minSize="145px">
-                  <Suspense fallback={<div className="panel-loading" role="status">터미널 패널을 여는 중</div>}>
-                    <TerminalPanel repositoryId={id} rootPath={repository.rootPath} expanded={layout.expanded} agentCommands={agentCommands}
-                      onToggleExpanded={() => editLayout(id, { expanded: !layout.expanded })} onRunningChange={setRunning} onNotice={onNotice} onError={onError} />
-                  </Suspense>
-                </Panel>}
-              </Group>
-            ) : (
-              <div className="blank-workarea">
-                <IconButton label="Diff 열기" onClick={() => editLayout(id, { diff: true })}><PanelLeftClose size={20} /></IconButton>
-                <IconButton label="터미널 열기" onClick={() => editLayout(id, { terminal: true })}><PanelBottom size={20} /></IconButton>
-              </div>
-            )}
-          </Panel>
+            if (sidebar && meta.isUserInteraction) editLayout(id, { [sidebarLayout]: meta.requestedLayout ?? next });
+          }} className="workspace-panels workspace-dock-area">
+          {sidebarPosition === 'bottom' || sidebarPosition === 'right' ? outerPanels.reverse() : outerPanels}
         </Group>
+        {panelDock.overlay}
       </div>
       <footer className="workspace-status">
         <GitStatusBar {...view} />

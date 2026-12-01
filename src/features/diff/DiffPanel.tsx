@@ -1,5 +1,5 @@
 import {
-  ChevronDown, ChevronUp, Columns2, Copy, FileCode2, FileDiff, List, ListChecks, Minus, PanelTopClose, Plus,
+  ChevronDown, ChevronUp, Columns2, Copy, FileCode2, FileDiff, List, ListChecks, Minus, Plus, X,
 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { api, errorMessage } from '../../services/tauri/client'
@@ -144,7 +144,7 @@ export function DiffPanel(props: GitViewProps & {
               </button>
             </>
           )}
-          {onHide && <button type="button" className="gw-git-icon" aria-label="Hide diff" title="Hide diff" onClick={onHide}><PanelTopClose size={15} /></button>}
+          {onHide && <button type="button" className="gw-git-icon" aria-label="Close diff" title="Close diff" onClick={onHide}><X size={16} aria-hidden="true" /></button>}
         </div>
       </header>
       {originalPath && <div className="gw-diff__renamed">Renamed from <code>{originalPath}</code></div>}

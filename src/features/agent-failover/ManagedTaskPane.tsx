@@ -1,5 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
+import * as Popover from '@radix-ui/react-popover'
 import { ask } from '@tauri-apps/plugin-dialog'
+import { ChevronDown, CirclePause, Play, Send, SlidersHorizontal, SquareTerminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { failoverApi, providers } from '../../services/tauri/failover'
 import type { AgentUsage, FailoverSettings, ManagedTask, Provider, WorktreeRef } from '../../services/tauri/failover'
@@ -54,6 +56,7 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
     if (view && followOutput.current) view.scrollTop = view.scrollHeight
   }, [output])
   const interactive = interactiveResume(task)
+  const showInteractiveFallback = task.status === 'awaiting_user' && !needsWorktreeReview && !task.contextRequiresReview
   const source = task.attempts.at(-1)?.provider
   const order = settings?.priority ?? providers
   const choices = order.map((provider) => {
@@ -92,155 +95,193 @@ export function ManagedTaskPane({ task, usage, settings, remember, onDelete, onI
     setConfirmContext(false)
   })
 
+  const resumeInTerminal = interactive && <button type="button" disabled={pending} onClick={() => void act(() =>
+    onInteractive(interactive.provider, interactive.args))}>대화형 터미널에서 이어가기</button>
+  const notice = !needsWorktreeReview && (task.message || showInteractiveFallback && resumeInTerminal) && (
+    <div className="gw-terminal-managed-notice">
+      {task.message && <p role="status">{task.message}</p>}
+      {showInteractiveFallback && resumeInTerminal}
+    </div>
+  )
+  const status = approvals.length > 0 ? '권한 승인 대기' : ready ? '입력 대기' : taskLabel[task.status]
+
   return (
     <div id={`gw-terminal-panel-${id}`} role="tabpanel" aria-labelledby={`gw-terminal-tab-${id}`} className="gw-terminal-managed">
-      <div className="gw-terminal-managed-header">
-        <div>
-          <strong>{task.title}</strong>
-          <p role="status">{approvals.length > 0 ? '권한 승인 대기' : ready ? '입력 대기' : taskLabel[task.status]}{task.activeAgent && ` · ${providerLabel[task.activeAgent]}`}</p>
+      <header className="gw-terminal-managed-header">
+        <div className="gw-terminal-managed-heading">
+          <h3 title={task.title}>{task.title}</h3>
+          <p role="status" data-status={approvals.length > 0 ? 'awaiting_user' : task.status}>{status}</p>
         </div>
-        <details>
-          <summary>Auto Agent</summary>
-          <div className="gw-terminal-managed-menu">
-            <ol aria-label="Agent 우선순위 및 사용량">
-              {order.map((provider) => {
-                const status = usage.find((entry) => entry.provider === provider)
-                const observed = task.attempts.findLast((attempt) => attempt.provider === provider)?.usage
-                const actual = observed && status?.state !== 'available' ? observed : status
-                return (
-                  <li key={provider}>
-                    {providerLabel[provider]} <small>{settings?.enabledProviders.includes(provider) === false ? '비활성' : actual ? usageLabel[actual.state] : '미확인'}</small>
-                    {actual?.remainingPercent != null && <small>잔여 {actual.remainingPercent}%</small>}
-                    {actual?.resetAt != null && <small>예상 초기화 {new Date(actual.resetAt).toLocaleString()}</small>}
-                  </li>
-                )
-              })}
-            </ol>
-            {!finished && <button type="button" disabled={pending} onClick={() => void act(() =>
-              failoverApi.setAutomation(repositoryId, id, !task.autoFailoverEnabled))}>
-              {task.autoFailoverEnabled ? '이 작업의 자동 전환 일시 중지' : '이 작업의 자동 전환 사용'}
-            </button>}
-            <button type="button" onClick={openAgentSettings}>자동 전환 설정</button>
-          </div>
-        </details>
-      </div>
+        <Popover.Root>
+          <Popover.Trigger className="gw-terminal-managed-trigger">
+            <SlidersHorizontal size={14} aria-hidden="true" />
+            작업 관리
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content className="gw-terminal-managed-tools" aria-label="작업 관리" align="end" sideOffset={8} collisionPadding={10}>
+              {!finished && (
+                <section className="gw-terminal-tool-section">
+                  <label className="gw-terminal-agent-choice">Agent 선택
+                    <select value={target} onChange={(event) => setSelection(event.target.value as Provider | '')}>
+                      <option value="">{running ? '전환할 Agent 선택' : source ? `${providerLabel[source]}에서 계속` : '우선순위에 따라 선택'}</option>
+                      {choices.map(({ provider, reason }) => (
+                        <option key={provider} value={provider} disabled={Boolean(reason)}>
+                          {providerLabel[provider]}{reason ? ` · ${reason}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {needsTransfer && <Popover.Close asChild><button type="button" className="gw-terminal-tool-link"
+                    onClick={openAgentSettings}>컨텍스트 전달 설정 열기</button></Popover.Close>}
+                  {running && (
+                    <div className="gw-terminal-managed-controls">
+                      <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.pause(repositoryId, id))}>작업 일시 중지</button>
+                      <button type="button" disabled={pending || !target || task.status !== 'running' || (task.contextRequiresReview && !confirmContext)}
+                        onClick={() => void move()}>전환</button>
+                    </div>
+                  )}
+                </section>
+              )}
+              <details className="gw-terminal-tool-section">
+                <summary><ChevronDown size={14} aria-hidden="true" />Agent 우선순위 및 사용량</summary>
+                <ol className="gw-terminal-usage-list" aria-label="Agent 우선순위 및 사용량">
+                  {order.map((provider) => {
+                    const status = usage.find((entry) => entry.provider === provider)
+                    const observed = task.attempts.findLast((attempt) => attempt.provider === provider)?.usage
+                    const actual = observed && status?.state !== 'available' ? observed : status
+                    return (
+                      <li key={provider}>
+                        <span>{providerLabel[provider]}</span>
+                        <small>{settings?.enabledProviders.includes(provider) === false ? '비활성' : actual ? usageLabel[actual.state] : '미확인'}</small>
+                        {actual?.remainingPercent != null && <small>잔여 {actual.remainingPercent}%</small>}
+                        {actual?.resetAt != null && <small>예상 초기화 {new Date(actual.resetAt).toLocaleString()}</small>}
+                      </li>
+                    )
+                  })}
+                </ol>
+                {!finished && <div className="gw-terminal-managed-controls">
+                  {!running && <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.refresh(repositoryId))}>사용량 다시 확인</button>}
+                  <button type="button" disabled={pending} onClick={() => void act(() =>
+                    failoverApi.setAutomation(repositoryId, id, !task.autoFailoverEnabled))}>
+                    {task.autoFailoverEnabled ? '이 작업의 자동 전환 일시 중지' : '이 작업의 자동 전환 사용'}
+                  </button>
+                </div>}
+              </details>
+              {task.attempts.length > 0 && (
+                <details className="gw-terminal-tool-section gw-terminal-managed-history">
+                  <summary><ChevronDown size={14} aria-hidden="true" />작업 이력 ({task.attempts.length})</summary>
+                  <ol>
+                    {task.attempts.map((attempt) => (
+                      <li key={attempt.id}>
+                        <time dateTime={new Date(attempt.startedAt).toISOString()}>{new Date(attempt.startedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
+                        <span>{providerLabel[attempt.provider]} · {attempt.outcome ? taskLabel[attempt.outcome] : '시작'}</span>
+                        {attempt.sessionId && <small>세션 {attempt.sessionId}</small>}
+                        {attempt.handoffId && <Popover.Close asChild><button type="button" disabled={pending} onClick={() => void act(async () => {
+                          setContext(await failoverApi.readContext(repositoryId, id, attempt.handoffId!))
+                        })}>컨텍스트 보기</button></Popover.Close>}
+                      </li>
+                    ))}
+                  </ol>
+                  {!running && <button type="button" data-danger disabled={pending} onClick={() => void act(async () => {
+                    if (await ask('이 작업의 요구사항과 인계 기록을 삭제할까요?', { title: 'Auto Agent 기록 삭제', kind: 'warning' })) {
+                      await failoverApi.deleteTask(repositoryId, id)
+                      onDelete()
+                    }
+                  })}>작업 기록 삭제</button>}
+                </details>
+              )}
+              <div className="gw-terminal-tool-section gw-terminal-managed-controls">
+                {!showInteractiveFallback && resumeInTerminal}
+                <Popover.Close asChild><button type="button" onClick={openAgentSettings}>자동 전환 설정</button></Popover.Close>
+                {!finished && task.status !== 'completed' && <button type="button" data-danger disabled={pending} onClick={() => void act(async () => {
+                  if (await ask('진행 중인 작업을 취소할까요? 인계 기록은 보관합니다.', { title: 'Auto Agent 취소', kind: 'warning' })) {
+                    await failoverApi.cancel(repositoryId, id)
+                  }
+                })}>작업 취소</button>}
+              </div>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      </header>
       <div className="gw-terminal-managed-body" ref={outputView} onScroll={({ currentTarget }) => {
         followOutput.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight <= 24
       }}>
-        {task.message && !needsWorktreeReview && <p className="gw-terminal-managed-message" role="status">{task.message}</p>}
-        {interactive && (
-          <div className="gw-terminal-managed-controls">
-            <button type="button" disabled={pending} onClick={() => void act(() =>
-              onInteractive(interactive.provider, interactive.args))}>대화형 터미널에서 이어가기</button>
-          </div>
-        )}
-        {!finished && (
-          <details open={waiting || undefined}>
-            <summary>Agent 전환 및 작업 제어</summary>
-            <div className="gw-terminal-managed-controls">
-              {running && <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.pause(repositoryId, id))}>작업 일시 중지</button>}
-              <label>Agent 선택
-                <select value={target} onChange={(event) => setSelection(event.target.value as Provider | '')}>
-                  <option value="">{running ? '직접 선택' : source ? `${providerLabel[source]}에서 재개` : '우선순위에 따라 선택'}</option>
-                  {choices.map(({ provider, reason }) => (
-                    <option key={provider} value={provider} disabled={Boolean(reason)}>
-                      {providerLabel[provider]}{reason ? ` · ${reason}` : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {needsTransfer && <button type="button" onClick={openAgentSettings}>컨텍스트 전달 설정 열기</button>}
-              {running && <button type="button" disabled={pending || !target || task.status !== 'running' || (task.contextRequiresReview && !confirmContext)}
-                onClick={() => void move()}>전환</button>}
-              {!running && <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.refresh(repositoryId))}>사용량 다시 확인</button>}
-              <button type="button" disabled={pending} onClick={() => void act(async () => {
-                if (await ask('진행 중인 작업을 취소할까요? 인계 기록은 보관합니다.', { title: 'Auto Agent 취소', kind: 'warning' })) {
-                  await failoverApi.cancel(repositoryId, id)
-                }
-              })}>작업 취소</button>
-            </div>
-          </details>
-        )}
-        {!finished && !running && task.contextRequiresReview && (
-          <details className="gw-terminal-managed-resume" open>
-            <summary>재개 옵션</summary>
-            <label><input type="checkbox" checked={confirmContext} onChange={(event) => setConfirmContext(event.target.checked)} /> 민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다</label>
-          </details>
-        )}
-        {task.attempts.length > 0 && (
-          <details className="gw-terminal-managed-history">
-            <summary>작업 이력 ({task.attempts.length})</summary>
-            <ol>
-              {task.attempts.map((attempt) => (
-                <li key={attempt.id}>
-                  <time dateTime={new Date(attempt.startedAt).toISOString()}>{new Date(attempt.startedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
-                  <span>{providerLabel[attempt.provider]} · {attempt.outcome ? taskLabel[attempt.outcome] : '시작'}</span>
-                  {attempt.sessionId && <small>세션 {attempt.sessionId}</small>}
-                  {attempt.handoffId && <button type="button" disabled={pending} onClick={() => void act(async () => {
-                    setContext(await failoverApi.readContext(repositoryId, id, attempt.handoffId!))
-                  })}>컨텍스트 보기</button>}
-                </li>
-              ))}
-            </ol>
-            {!running && <button type="button" disabled={pending} onClick={() => void act(async () => {
-              if (await ask('이 작업의 요구사항과 인계 기록을 삭제할까요?', { title: 'Auto Agent 기록 삭제', kind: 'warning' })) {
-                await failoverApi.deleteTask(repositoryId, id)
-                onDelete()
-              }
-            })}>작업 기록 삭제</button>}
-          </details>
-        )}
-        {output && (
-          <section className="gw-terminal-managed-output" aria-label="Agent 출력">
+        {output?.length ? (
+          <section className="gw-terminal-managed-output gw-terminal-managed-lane" aria-label="Agent 출력">
             {output.map(({ id, kind, text }) => kind === 'assistant'
               ? <AssistantMarkdown key={id} text={text} />
               : <p key={id} className="gw-terminal-output-line" data-kind={kind}>{text}</p>)}
           </section>
+        ) : (
+          <div className="gw-terminal-managed-empty gw-terminal-managed-lane">
+            {task.status === 'paused' && <CirclePause size={24} strokeWidth={1.5} aria-hidden="true" />}
+            {notice || (task.status === 'idle' && <>
+              <SquareTerminal size={24} strokeWidth={1.5} aria-hidden="true" />
+              <p>프롬프트를 입력하면 우선순위에 따라 Agent가 선택됩니다.</p>
+            </>)}
+          </div>
         )}
       </div>
-      {approvals.length > 0 && (
-        <section className="gw-terminal-approvals" aria-label="권한 승인 요청" aria-live="polite">
-          {approvals.map((request) => (
-            <div className="gw-terminal-approval" key={request.id}>
-              <strong>{providerLabel[request.provider]} · {request.action}</strong>
-              <pre>{request.detail}</pre>
-              <div className="gw-terminal-managed-controls">
-                <button type="button" disabled={pending} onClick={() => void act(() =>
-                  failoverApi.answerApproval(repositoryId, id, request.id, false))}>거절</button>
-                {request.canAllow && (
-                  <button type="button" data-primary disabled={pending} onClick={() => void act(() =>
-                    failoverApi.answerApproval(repositoryId, id, request.id, true))}>한 번 허용</button>
-                )}
-              </div>
-            </div>
-          ))}
-        </section>
-      )}
-      {needsWorktreeReview && (
-        <section className="gw-terminal-worktree-review" aria-label="변경된 브랜치 및 HEAD">
-          <p role="status">{worktreeChangedMessage}</p>
-          <dl>
-            {task.anchor && <><dt>이전</dt><dd title={task.anchor.head ?? undefined}>{worktreeLabel(task.anchor)}</dd></>}
-            {task.worktreeReview && <><dt>현재</dt><dd title={task.worktreeReview.head ?? undefined}>{worktreeLabel(task.worktreeReview)}</dd></>}
-          </dl>
-        </section>
-      )}
-      {!finished && (
-        <form className="gw-terminal-managed-prompt" onSubmit={(event) => {
-          event.preventDefault()
-          if (canSend) void move()
-        }}>
-          <textarea aria-label="프롬프트" autoFocus rows={Math.min(5, followup.split('\n').length)} maxLength={12000} value={followup}
-            placeholder={waiting ? '추가 지시가 있으면 입력하세요' : '프롬프트를 입력하세요'}
-            onChange={(event) => setTaskPrompt(id, event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+      <footer className="gw-terminal-managed-footer">
+        <div className="gw-terminal-managed-composer">
+          <div className="gw-terminal-managed-feedback">
+            {output?.length ? notice : null}
+            {approvals.length > 0 && (
+              <section className="gw-terminal-approvals" aria-label="권한 승인 요청" aria-live="polite">
+                {approvals.map((request) => (
+                  <div className="gw-terminal-approval" key={request.id}>
+                    <strong>{providerLabel[request.provider]} · {request.action}</strong>
+                    <pre>{request.detail}</pre>
+                    <div className="gw-terminal-managed-controls">
+                      <button type="button" disabled={pending} onClick={() => void act(() =>
+                        failoverApi.answerApproval(repositoryId, id, request.id, false))}>거절</button>
+                      {request.canAllow && (
+                        <button type="button" data-primary disabled={pending} onClick={() => void act(() =>
+                          failoverApi.answerApproval(repositoryId, id, request.id, true))}>한 번 허용</button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </section>
+            )}
+            {needsWorktreeReview && (
+              <section className="gw-terminal-worktree-review" aria-label="변경된 브랜치 및 HEAD">
+                <p role="status">{worktreeChangedMessage}</p>
+                <dl>
+                  {task.anchor && <><dt>이전</dt><dd title={task.anchor.head ?? undefined}>{worktreeLabel(task.anchor)}</dd></>}
+                  {task.worktreeReview && <><dt>현재</dt><dd title={task.worktreeReview.head ?? undefined}>{worktreeLabel(task.worktreeReview)}</dd></>}
+                </dl>
+              </section>
+            )}
+            {!finished && !running && task.contextRequiresReview && (
+              <label className="gw-terminal-context-review">
+                <input type="checkbox" checked={confirmContext} onChange={(event) => setConfirmContext(event.target.checked)} />
+                민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다
+              </label>
+            )}
+            {!finished && !running && target && <p className="gw-terminal-selected-agent">선택한 Agent · {providerLabel[target]}</p>}
+          </div>
+          {!finished && (
+            <form className="gw-terminal-managed-prompt" onSubmit={(event) => {
               event.preventDefault()
-              if (canSend && !needsWorktreeReview) event.currentTarget.form?.requestSubmit()
-            }} />
-          <button type="submit" disabled={!canSend}>{submitLabel}</button>
-        </form>
-      )}
+              if (canSend) void move()
+            }}>
+              <textarea aria-label="프롬프트" autoFocus rows={Math.min(5, followup.split('\n').length)} maxLength={12000} value={followup}
+                placeholder={waiting ? '추가 지시가 있으면 입력하세요' : '프롬프트를 입력하세요'}
+                onChange={(event) => setTaskPrompt(id, event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+                  event.preventDefault()
+                  if (canSend && !needsWorktreeReview) event.currentTarget.form?.requestSubmit()
+                }} />
+              <button type="submit" disabled={!canSend}>
+                {waiting ? <Play size={14} aria-hidden="true" /> : !running && <Send size={14} aria-hidden="true" />}
+                {submitLabel}
+              </button>
+            </form>
+          )}
+        </div>
+      </footer>
       <Dialog.Root open={context !== null} onOpenChange={(open) => { if (!open) setContext(null) }}>
         <Dialog.Portal>
           <Dialog.Overlay className="gw-terminal-dialog-overlay" />
