@@ -4,10 +4,11 @@ import { Check, CircleAlert, FolderGit2, FolderOpen, GitBranch, X } from 'lucide
 import { IconButton } from '../components/ui/IconButton';
 import { clearManagedWorkspace, selectManagedTask, useManagedOverview } from '../features/agent-failover/useManagedTasks';
 import { HomeDashboard } from '../features/home/HomeDashboard';
+import { HomeScreen } from '../features/home/HomeScreen';
+import type { HomeTab } from '../features/home/HomeScreen';
 import { waitingTasks } from '../features/home/model';
 import { Settings } from '../features/settings/Settings';
 import { removeTerminalWorkspace, selectTerminal } from '../features/terminal/terminal-runtime';
-import { UsageDashboard } from '../features/usage/UsageDashboard';
 import { ProjectTabs } from '../features/workspace/ProjectTabs';
 import { RenameProject } from '../features/workspace/RenameProject';
 import { api, errorMessage, nativeAvailable } from '../services/tauri/client';
@@ -25,12 +26,13 @@ export default function App() {
   const theme = useWorkspace((state) => state.preferences.theme);
   const [rename, setRename] = useState<Repository | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [screen, setScreen] = useState<'home' | 'usage' | 'workspace'>('home');
+  const [screen, setScreen] = useState<'home' | 'workspace'>('home');
+  const [homeTab, setHomeTab] = useState<HomeTab>('overview');
   const repositoryIds = useMemo(() => repositories.map(({ id }) => id), [repositories]);
   const overview = useManagedOverview(repositoryIds);
   const tasks = Object.values(overview.tasks).filter((task) => repositoryIds.includes(task.repositoryId));
   const waiting = waitingTasks(tasks, overview.approvals);
-  const globalScreen = screen !== 'workspace';
+  const globalScreen = screen === 'home';
 
   const addNotice = useCallback((message: string, error: boolean) => {
     const id = Date.now() + Math.random();
@@ -76,7 +78,7 @@ export default function App() {
     <main className="app-frame">
       <ProjectTabs onAdd={(path) => { void add(path ? [path] : undefined); }} onRemove={(repository) => { void remove(repository); }} onRename={setRename}
         onOpenFolder={(repository) => { api.openFolder(repository.id).catch((error: unknown) => onError(errorMessage(error))); }} onSelect={openProject}
-        screen={screen} onHome={() => setScreen('home')} onUsage={() => setScreen('usage')} waitingCount={waiting.length}
+        homeActive={globalScreen} onHome={() => setScreen('home')} waitingCount={waiting.length}
         globalActions={globalScreen && <Settings />} />
       <div className="app-content">
         <div className="app-workspace" inert={globalScreen} aria-hidden={globalScreen || undefined}>
@@ -105,9 +107,9 @@ export default function App() {
             </>
           )}
         </div>
-        {screen === 'usage' && <UsageDashboard />}
-        {screen === 'home' && <HomeDashboard repositories={repositories} tasks={tasks} activities={overview.activities} waiting={waiting}
-          onOpen={openAgent} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />}
+        {globalScreen && <HomeScreen tab={homeTab} onTab={setHomeTab} overview={
+          <HomeDashboard repositories={repositories} tasks={tasks} activities={overview.activities} waiting={waiting}
+            onOpen={openAgent} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />} />}
       </div>
       {dragging && <div className="drop-overlay"><FolderOpen size={32} />저장소 폴더를 놓아 프로젝트 추가</div>}
       <RenameProject project={rename} onClose={() => setRename(null)} onSave={(name) => {

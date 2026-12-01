@@ -1,12 +1,13 @@
 .usage-screen {
-  grid-area: 1 / 1;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   background: var(--canvas);
   color: var(--text);
 }
 
 .usage-page {
-  max-width: 1280px;
+  max-width: 1440px;
   margin-inline: auto;
   padding: clamp(18px, 3vw, 42px);
 }

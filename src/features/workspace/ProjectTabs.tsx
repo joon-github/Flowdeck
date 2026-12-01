@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { AlertTriangle, ChartNoAxesColumnIncreasing, ChevronDown, FolderGit2, FolderOpen, Layers, Pencil, Plus, TerminalSquare, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, FolderGit2, FolderOpen, Layers, Pencil, Plus, TerminalSquare, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/IconButton';
 import { changeCount, useWorkspace } from '../../stores/workspace';
 import type { Repository } from '../../services/tauri/types';
@@ -12,9 +12,8 @@ interface Props {
   onRename: (repository: Repository) => void;
   onOpenFolder: (repository: Repository) => void;
   onSelect: (repositoryId: string) => void;
-  screen: 'home' | 'usage' | 'workspace';
+  homeActive: boolean;
   onHome: () => void;
-  onUsage: () => void;
   waitingCount: number;
   globalActions?: ReactNode;
 }
@@ -51,23 +50,19 @@ function ProjectTab({ project, workspaceActive, onRemove, onRename, onOpenFolder
   );
 }
 
-export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect, screen, onHome, onUsage, waitingCount, globalActions }: Props) {
+export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect, homeActive, onHome, waitingCount, globalActions }: Props) {
   const repositories = useWorkspace((state) => state.repositories);
   const recent = useWorkspace((state) => state.preferences.recent);
   const homeLabel = waitingCount ? `Flowdeck 홈 (응답 대기 ${waitingCount}개)` : 'Flowdeck 홈';
   return (
     <header className="project-strip">
-      <button type="button" className="workspace-brand" aria-label={homeLabel} aria-pressed={screen === 'home'} title={homeLabel} onClick={onHome}>
+      <button type="button" className="workspace-brand" aria-label={homeLabel} aria-pressed={homeActive} title={homeLabel} onClick={onHome}>
         <Layers size={17} aria-hidden="true" />
         <span>Flowdeck</span>
         {waitingCount > 0 && <span className="workspace-brand-count" aria-hidden="true">{waitingCount > 99 ? '99+' : waitingCount}</span>}
       </button>
-      <button type="button" className="workspace-brand workspace-global-tab" aria-pressed={screen === 'usage'} title="Agent 사용량" onClick={onUsage}>
-        <ChartNoAxesColumnIncreasing size={15} aria-hidden="true" />
-        <span>사용량</span>
-      </button>
       <nav className="project-tabs" aria-label="프로젝트">
-        {repositories.map((project) => <ProjectTab key={project.id} project={project} workspaceActive={screen === 'workspace'}
+        {repositories.map((project) => <ProjectTab key={project.id} project={project} workspaceActive={!homeActive}
           onRemove={onRemove} onRename={onRename} onOpenFolder={onOpenFolder} onSelect={onSelect} />)}
       </nav>
       <div className="project-actions">

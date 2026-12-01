@@ -107,9 +107,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .workspace-brand svg { color: var(--accent); }
-.workspace-global-tab { gap: 6px; padding-inline: 12px; color: var(--muted); font-weight: 600; }
-.workspace-global-tab svg { color: inherit; }
-.workspace-global-tab:hover, .workspace-global-tab[aria-pressed="true"] { color: var(--text); }
 .workspace-brand:hover { background: var(--hover); }
 .workspace-brand[aria-pressed="true"] { background: var(--sidebar); }
 .workspace-brand-count {

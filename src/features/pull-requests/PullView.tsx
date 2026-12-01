@@ -20,6 +20,7 @@ export function PullView({ repository, remote, number, onBack, onChanged }: {
   onChanged: () => void
 }) {
   const detail = useRead(useCallback(() => pullRequestsApi.detail(repository.id, remote.name, number), [repository.id, remote.name, number]))
+  const [notice, setNotice] = useState('')
   return (
     <>
       <div className="pr-detail-toolbar">
@@ -27,16 +28,17 @@ export function PullView({ repository, remote, number, onBack, onChanged }: {
         <span>#{number}</span>
         <IconButton label="PR 상세 새로고침" onClick={detail.reload}><RefreshCw size={15} /></IconButton>
       </div>
+      {notice && <p className="pr-muted" role="status">{notice}</p>}
       {detail.error && <p className="pr-error" role="alert">{detail.error}</p>}
       {!detail.error && !detail.data && <p className="pr-muted" role="status">PR 상세를 불러오는 중…</p>}
       {detail.data && <PullDocument repository={repository} remote={remote} detail={detail.data}
-        onChanged={() => { onChanged(); detail.reload() }} />}
+        onChanged={(message) => { setNotice(message); onChanged(); detail.reload() }} />}
     </>
   )
 }
 
 function PullDocument({ repository, remote, detail, onChanged }: {
-  repository: Repository; remote: PullRemote; detail: PullDetail; onChanged: () => void
+  repository: Repository; remote: PullRemote; detail: PullDetail; onChanged: (message: string) => void
 }) {
   const [section, setSection] = useState<Section>('overview')
   const [pending, setPending] = useState<'ai' | 'review' | 'merge' | null>(null)
@@ -70,7 +72,7 @@ function PullDocument({ repository, remote, detail, onChanged }: {
 
   async function submitReview() {
     await pullRequestsApi.postReview(repository.id, remote.name, number, oid, event, review)
-    onChanged()
+    onChanged('리뷰를 제출했습니다.')
   }
 
   async function mergePull() {
@@ -79,7 +81,7 @@ function PullDocument({ repository, remote, detail, onChanged }: {
     })
     if (!confirmation) return
     await pullRequestsApi.merge(repository.id, remote.name, number, oid, merge)
-    onChanged()
+    onChanged('PR을 머지했습니다.')
   }
 
   const tabs: Array<[Section, string]> = [
@@ -144,8 +146,10 @@ function PullDocument({ repository, remote, detail, onChanged }: {
           {aiText ? <>
             <h3>AI 리뷰 초안{aiAuthor && <small> · {aiAuthor}</small>}</h3>
             <div className="pr-markdown"><AssistantMarkdown text={aiText} /></div>
-            {isOpen && <button type="button" className="pr-button" onClick={() => setReview((previous) => previous.trim()
-              ? `${previous.trimEnd()}\n\n${aiText}` : aiText)}>리뷰 입력란에 추가</button>}
+            {isOpen && <button type="button" className="pr-button" disabled={review.includes(aiText)}
+              onClick={() => setReview((previous) => previous.trim() ? `${previous.trimEnd()}\n\n${aiText}` : aiText)}>
+              리뷰 입력란에 추가
+            </button>}
           </> : pending !== 'ai' && <p className="pr-muted">AI 코드 리뷰를 누르면 이 PR의 Diff를 Agent에 보내 검토합니다.</p>}
         </div>
         {isOpen && <form className="pr-review-form" onSubmit={(submit) => {

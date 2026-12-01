@@ -69,6 +69,10 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   const workarea = useRef<HTMLDivElement>(null);
   const workareaGroup = useRef<GroupImperativeHandle>(null);
 
+  useEffect(() => {
+    if (workspaceHidden) setPullOpen(false);
+  }, [workspaceHidden]);
+
   const refresh = useCallback(() => {
     void api.status(id).then((next) => {
       useWorkspace.getState().putStatus(next);
