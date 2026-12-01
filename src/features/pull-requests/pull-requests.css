@@ -1,0 +1,145 @@
+.pr-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-rows: 46px minmax(0, 1fr);
+  background: var(--canvas);
+  container-type: inline-size;
+}
+
+.pr-toolbar, .pr-toolbar-title, .pr-inline, .pr-path, .pr-document-heading, .pr-detail-toolbar, .pr-form-footer {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.pr-toolbar {
+  min-width: 0;
+  padding-inline: 14px 7px;
+  border-bottom: 1px solid var(--line);
+  background: var(--strip);
+}
+
+.pr-toolbar-title { flex: none; }
+.pr-toolbar-title > svg, .pr-ai svg { color: var(--accent); }
+.pr-toolbar-title h1 { font-size: 14px; font-weight: 650; }
+.pr-toolbar .pr-repo { min-width: 0; color: var(--muted); font-size: 12px; }
+.pr-toolbar .pr-close { margin-inline-start: auto; flex: none; }
+.pr-toolbar select { max-width: 40%; }
+
+.pr-layout { display: grid; grid-template-columns: clamp(228px, 28%, 335px) minmax(0, 1fr); min-height: 0; }
+.pr-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--line); background: var(--surface); }
+.pr-list-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 9px; padding: 13px 12px; border-bottom: 1px solid var(--line); }
+.pr-list-controls > .primary-button { justify-self: start; }
+.pr-filters { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; }
+.pr-list-scroll { overflow: auto; }
+.pr-list-note { color: var(--muted); padding: 13px; }
+.pr-list-scroll > .pr-error { margin: 12px; }
+
+.pr-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+  border-inline-start: 2px solid transparent;
+  padding: 10px 11px;
+  text-align: start;
+}
+.pr-row:hover { background: var(--hover); }
+.pr-row[aria-current="true"] { background: var(--selection); border-inline-start-color: var(--accent); }
+.pr-row-icon { flex: none; margin-block-start: 2px; color: var(--accent); }
+.pr-row-icon[data-state="CLOSED"] { color: var(--muted); }
+.pr-row-icon[data-state="MERGED"] { color: var(--positive); }
+.pr-row-text { display: grid; gap: 4px; min-width: 0; }
+.pr-row-text strong { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+.pr-row-text small, .pr-muted, .pr-inline small { color: var(--muted); }
+
+.pr-main { min-width: 0; min-height: 0; overflow: auto; }
+.pr-main > .pr-error, .pr-main > .pr-muted { margin: 12px 18px; }
+.pr-placeholder { display: grid; place-content: center; justify-items: center; gap: 12px; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
+.pr-placeholder > svg { color: var(--accent); }
+
+.pr-button, .pr-screen :is(input:not([type="checkbox"]), select, textarea) {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  min-width: 0;
+  padding: 6px 9px;
+  color: var(--text);
+  background: var(--surface);
+}
+.pr-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 31px; }
+.pr-button:hover:not(:disabled) { background: var(--hover); }
+.pr-screen select { text-overflow: ellipsis; }
+.pr-screen button:focus-visible { outline-offset: -2px; }
+
+.pr-document {
+  max-width: 1050px;
+  margin-inline: auto;
+  padding: clamp(12px, 2.5cqw, 30px);
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.pr-document-heading h2, .pr-detail-title h2 { font-size: clamp(18px, 2.5cqw, 25px); font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
+.pr-detail-toolbar { position: sticky; top: 0; z-index: 1; padding: 5px 11px; border-bottom: 1px solid var(--line); background: var(--strip); color: var(--muted); }
+.pr-detail-toolbar .icon-button:last-child { margin-inline-start: auto; }
+.pr-detail-title { display: grid; gap: 9px; }
+.pr-inline, .pr-path { flex-wrap: wrap; }
+.pr-path code { background: var(--raised); padding: 3px 7px; border-radius: 4px; overflow-wrap: anywhere; }
+.pr-path span { color: var(--muted); }
+.pr-state { color: var(--accent); border: 1px solid var(--line); border-radius: 4px; padding-inline: 6px; line-height: 21px; }
+.pr-state[data-state="CLOSED"] { color: var(--muted); }
+.pr-state[data-state="MERGED"] { color: var(--positive); }
+
+.pr-source { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 9px 16px; padding: 10px; background: var(--raised); border-radius: 5px; }
+.pr-source label { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--muted); }
+.pr-source strong { color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.pr-source svg { flex: none; }
+.pr-publish, .pr-error { padding: 9px 11px; border: 1px solid var(--line); border-radius: 5px; overflow-wrap: anywhere; }
+.pr-publish { display: flex; align-items: center; justify-content: space-between; gap: 9px; flex-wrap: wrap; background: var(--raised); }
+.pr-error { color: var(--negative); }
+.pr-field, .pr-suggestion, .pr-review-form, .pr-review, .pr-checks, .pr-diff { display: grid; gap: 8px; min-width: 0; }
+.pr-field textarea { width: 100%; resize: vertical; min-height: 72px; }
+.pr-form-footer { justify-content: space-between; flex-wrap: wrap; }
+.pr-form-footer label { display: flex; align-items: center; gap: 7px; }
+.pr-form-footer input[type="checkbox"] { accent-color: var(--accent); }
+.pr-suggestion, .pr-review { background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 11px; }
+.pr-suggestion .pr-button, .pr-review .pr-button { justify-self: start; }
+.pr-suggestion pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+
+.pr-tabs { display: flex; gap: 15px; border-bottom: 1px solid var(--line); }
+.pr-tabs button { padding: 7px 1px; border-bottom: 2px solid transparent; color: var(--muted); }
+.pr-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }
+.pr-checks h3, .pr-review h3 { font-size: 14px; font-weight: 650; }
+.pr-review h3 small { color: var(--muted); font-weight: 400; }
+.pr-checks li { display: flex; justify-content: space-between; gap: 12px; padding-block: 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.pr-checks small { flex: none; color: var(--muted); }
+.pr-checks small[data-tone="success"], .pr-inline .positive { color: var(--positive); }
+.pr-checks small[data-tone="error"], .pr-inline .negative { color: var(--negative); }
+.pr-merge { display: flex; gap: 8px; flex-wrap: wrap; }
+.pr-markdown { overflow-wrap: anywhere; min-width: 0; }
+.pr-markdown .gw-terminal-markdown { max-width: none; color: var(--text); font: inherit; }
+.pr-markdown .gw-terminal-markdown > * + * { margin-block-start: .65em; }
+.pr-markdown .gw-terminal-markdown :is(h1, h2, h3, strong) { font-weight: 650; }
+.pr-markdown .gw-terminal-markdown :is(ul, ol) { padding-inline-start: 1.5em; }
+.pr-markdown .gw-terminal-markdown ul { list-style: disc; }
+.pr-markdown .gw-terminal-markdown ol { list-style: decimal; }
+.pr-markdown .gw-terminal-markdown a { color: var(--accent); text-decoration: underline; }
+.pr-markdown .gw-terminal-code-block { position: relative; }
+.pr-markdown .gw-terminal-code-block pre { overflow: auto; padding: 9px; background: var(--raised); }
+.pr-markdown .gw-terminal-code-block button { position: absolute; inset: 4px 4px auto auto; background: var(--raised); padding: 4px; }
+
+.pr-diff select { max-width: 100%; }
+.pr-patch { overflow: auto; max-height: 62vh; border: 1px solid var(--line); border-radius: 5px; padding: 5px 0; font-family: monospace; font-size: 12px; line-height: 1.55; }
+.pr-patch span { display: block; width: max-content; min-width: 100%; padding-inline: 8px; }
+.pr-patch [data-line="hunk"] { color: var(--accent); background: var(--raised); }
+.pr-patch [data-line="add"] { color: var(--positive); background: color-mix(in srgb, var(--positive) 13%, var(--canvas)); }
+.pr-patch [data-line="delete"] { color: var(--negative); background: color-mix(in srgb, var(--negative) 13%, var(--canvas)); }
+
+@container (max-width: 650px) {
+  .pr-layout { grid-template-columns: minmax(0, 1fr); }
+  .pr-layout[data-detail] .pr-list, .pr-layout:not([data-detail]) .pr-main { display: none; }
+  .pr-list { border-inline-end: 0; }
+}

@@ -52,23 +52,27 @@ export interface GenerateResult {
 }
 
 export function generateCommitMessage(repositoryId: string, settings: CommitAiSettings, scope: 'staged' | 'all', commands: AgentCommands, provider: CommitAiSettings['provider'] = settings.provider) {
-  const language = settings.language === 'custom' ? settings.customLanguage.trim() || 'history' : settings.language
   return invoke<GenerateResult>('ai_generate_commit_message', {
     repositoryId,
-    request: {
-      scope,
-      provider,
-      order: settings.order,
-      allowed: settings.allowed,
-      fallback: settings.fallback,
-      language,
-      style: settings.style,
-      customInstructions: settings.customInstructions,
-      models: settings.models,
-      executables: Object.fromEntries(commitProviders.map((provider) => [provider, commands[provider]?.command ?? ''])),
-      timeoutMs: 60_000,
-    },
+    request: { ...aiRequest(settings, commands), scope, provider },
   })
+}
+
+export function aiRequest(settings: CommitAiSettings, commands: AgentCommands) {
+  const language = settings.language === 'custom' ? settings.customLanguage.trim() || 'history' : settings.language
+  return {
+    scope: 'staged',
+    provider: settings.provider,
+    order: settings.order,
+    allowed: settings.allowed,
+    fallback: settings.fallback,
+    language,
+    style: settings.style,
+    customInstructions: settings.customInstructions,
+    models: settings.models,
+    executables: Object.fromEntries(commitProviders.map((provider) => [provider, commands[provider]?.command ?? ''])),
+    timeoutMs: 60_000,
+  }
 }
 
 export function cancelCommitMessage(repositoryId: string) {

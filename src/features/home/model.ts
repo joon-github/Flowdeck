@@ -10,5 +10,8 @@ export function waitingTasks(tasks: ManagedTask[], approvals: Record<string, App
     if (task.status === 'cancelled') return []
     const requests = (approvals[task.repositoryId]?.requests ?? []).filter((request) => request.taskId === task.id)
     return requests.length || task.status === 'awaiting_user' ? [{ task, requests }] : []
-  }).sort((left, right) => right.task.updatedAt - left.task.updatedAt)
+  }).sort((left, right) =>
+    Number(right.requests.some((request) => request.questions?.length)) -
+    Number(left.requests.some((request) => request.questions?.length)) ||
+    right.task.updatedAt - left.task.updatedAt)
 }

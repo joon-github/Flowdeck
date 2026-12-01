@@ -182,19 +182,24 @@ async fn execute_git(
         .env_remove("GIT_TRACE_PACKET")
         .env_remove("GIT_TRACE2")
         .env_remove("GIT_TRACE2_EVENT")
-        .env_remove("GIT_TRACE2_PERF")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .env_remove("GIT_TRACE2_PERF");
 
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
+    execute_command(command, input, max).await
+}
+
+pub(super) async fn execute_command(
+    mut command: Command,
+    input: Option<&[u8]>,
+    max: usize,
+) -> Result<Output, ExecutionError> {
+    command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let mut child = command.spawn().map_err(io_error)?;
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");

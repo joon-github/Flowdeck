@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import type { ReactNode, RefObject } from 'react';
-import { Files, FolderOpen, GitBranch, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
+import type { RefObject } from 'react';
+import { Files, FolderOpen, GitBranch, GitPullRequest, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import type { GroupImperativeHandle } from 'react-resizable-panels';
@@ -22,15 +22,13 @@ const TerminalPanel = lazy(() => import('../features/terminal/TerminalPanel').th
 
 const ConflictPanel = lazy(() => import('../features/conflict/ConflictPanel').then((module) => ({ default: module.ConflictPanel })));
 const GitManagement = lazy(() => import('../features/git-management/GitManagement').then((module) => ({ default: module.GitManagement })));
+const PullRequests = lazy(() => import('../features/pull-requests/PullRequests').then((module) => ({ default: module.PullRequests })));
 
 interface Props {
   repository: Repository;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
-  homeTab?: ReactNode;
-  usageTab: ReactNode;
-  overlay?: ReactNode;
-  onCloseOverlay: () => void;
+  workspaceHidden?: boolean;
 }
 
 const oppositePosition: Record<DockPosition, DockPosition> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
@@ -51,8 +49,7 @@ function useRestoreSplit(groupRef: RefObject<GroupImperativeHandle | null>, repo
   }, [active, groupRef, position, repositoryId, split]);
 }
 
-export function ProjectWorkspace({ repository, onError, onNotice, homeTab, usageTab, overlay, onCloseOverlay }: Props) {
-  const overlayOpen = Boolean(overlay);
+export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidden = false }: Props) {
   const id = repository.id;
   const status = useWorkspace((state) => state.statuses[id] ?? null);
   const saved = useWorkspace((state) => state.preferences.projects[id]);
@@ -64,6 +61,7 @@ export function ProjectWorkspace({ repository, onError, onNotice, homeTab, usage
   const { layout, selection, commitMessage } = projectState(saved);
   const [statusError, setStatusError] = useState(false);
   const [activity, setActivity] = useState<'files' | 'git' | 'history'>('git');
+  const [pullOpen, setPullOpen] = useState(false);
   const [commit, setCommit] = useState<string | null>(null);
   const [file, setFile] = useState<string | null>(null);
   const workspaceArea = useRef<HTMLDivElement>(null);
@@ -181,14 +179,14 @@ export function ProjectWorkspace({ repository, onError, onNotice, homeTab, usage
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (overlayOpen || !isSidebarToggle(event)) return;
+      if (workspaceHidden || pullOpen || !isSidebarToggle(event)) return;
       event.preventDefault();
       event.stopPropagation();
       editLayout(id, nextSidebar(sidebar));
     }
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [editLayout, id, sidebar, overlayOpen]);
+  }, [editLayout, id, pullOpen, sidebar, workspaceHidden]);
 
   const hideDiff = () => editLayout(id, { diff: false });
   const diffContent = activity === 'files'
@@ -255,30 +253,31 @@ export function ProjectWorkspace({ repository, onError, onNotice, homeTab, usage
     <>
       <div className="workspace-core" onPointerDown={panelDock.start} onClickCapture={panelDock.blockDragClick}>
         <aside className="activity-bar" aria-label="작업 영역">
-          {homeTab}
-          <IconButton label={!overlayOpen && sidebar && activity === 'files' ? '파일 탐색기 접기' : '파일 탐색기 열기'} aria-pressed={!overlayOpen && sidebar && activity === 'files'}
-            onClick={() => { onCloseOverlay(); setActivity('files'); editLayout(id, { sidebar: overlayOpen || !sidebar || activity !== 'files', expanded: false }); }}><Files size={21} /></IconButton>
-          <IconButton label={!overlayOpen && sidebar && activity === 'git' ? '소스 제어 접기' : '소스 제어 열기'} aria-pressed={!overlayOpen && sidebar && activity === 'git'}
-            onClick={() => { onCloseOverlay(); setActivity('git'); editLayout(id, { sidebar: overlayOpen || !sidebar || activity !== 'git', expanded: false }); }}><GitBranch size={21} /></IconButton>
-          <IconButton label="커밋 이력" aria-pressed={!overlayOpen && sidebar && activity === 'history'}
-            onClick={() => { onCloseOverlay(); setActivity('history'); editLayout(id, { sidebar: overlayOpen || !sidebar || activity !== 'history', expanded: false, diff: true }); }}><HistoryIcon size={21} /></IconButton>
-          <IconButton label={`${activity === 'files' ? '파일 미리보기' : 'Diff'} ${!overlayOpen && diff ? '접기' : '열기'}`} aria-pressed={!overlayOpen && diff}
-            onClick={() => { onCloseOverlay(); editLayout(id, { diff: overlayOpen || !diff, expanded: false }); }}><PanelTopOpen size={21} /></IconButton>
-          <IconButton label={!overlayOpen && terminal ? '터미널 접기' : '터미널 열기'} aria-pressed={!overlayOpen && terminal}
-            onClick={() => { onCloseOverlay(); editLayout(id, { terminal: overlayOpen || !terminal, expanded: false }); }}><SquareTerminal size={21} /></IconButton>
-          {usageTab}
+          <IconButton label={!pullOpen && sidebar && activity === 'files' ? '파일 탐색기 접기' : '파일 탐색기 열기'} aria-pressed={!pullOpen && sidebar && activity === 'files'}
+            onClick={() => { setPullOpen(false); setActivity('files'); editLayout(id, { sidebar: pullOpen || !sidebar || activity !== 'files', expanded: false }); }}><Files size={21} /></IconButton>
+          <IconButton label={!pullOpen && sidebar && activity === 'git' ? '소스 제어 접기' : '소스 제어 열기'} aria-pressed={!pullOpen && sidebar && activity === 'git'}
+            onClick={() => { setPullOpen(false); setActivity('git'); editLayout(id, { sidebar: pullOpen || !sidebar || activity !== 'git', expanded: false }); }}><GitBranch size={21} /></IconButton>
+          <IconButton label="커밋 이력" aria-pressed={!pullOpen && sidebar && activity === 'history'}
+            onClick={() => { setPullOpen(false); setActivity('history'); editLayout(id, { sidebar: pullOpen || !sidebar || activity !== 'history', expanded: false, diff: true }); }}><HistoryIcon size={21} /></IconButton>
+          <IconButton label="Pull Requests" aria-pressed={pullOpen} onClick={() => setPullOpen(!pullOpen)}><GitPullRequest size={21} /></IconButton>
+          <IconButton label={`${activity === 'files' ? '파일 미리보기' : 'Diff'} ${!pullOpen && diff ? '접기' : '열기'}`} aria-pressed={!pullOpen && diff}
+            onClick={() => { setPullOpen(false); editLayout(id, { diff: pullOpen || !diff, expanded: false }); }}><PanelTopOpen size={21} /></IconButton>
+          <IconButton label={!pullOpen && terminal ? '터미널 접기' : '터미널 열기'} aria-pressed={!pullOpen && terminal}
+            onClick={() => { setPullOpen(false); editLayout(id, { terminal: pullOpen || !terminal, expanded: false }); }}><SquareTerminal size={21} /></IconButton>
           <div className="activity-spacer" />
-          <Settings repository={repository} />
+          {!workspaceHidden && <Settings repository={repository} />}
         </aside>
         <div className="workspace-route">
-          <Group inert={overlayOpen} orientation={sidebarHorizontal ? 'horizontal' : 'vertical'} groupRef={workspaceGroup} elementRef={workspaceArea}
+          <Group inert={pullOpen} aria-hidden={pullOpen || undefined} orientation={sidebarHorizontal ? 'horizontal' : 'vertical'} groupRef={workspaceGroup} elementRef={workspaceArea}
             defaultLayout={sidebar ? layout[sidebarLayout] : undefined}
             onLayoutChanged={(next, meta) => {
               if (sidebar && meta.isUserInteraction) editLayout(id, { [sidebarLayout]: meta.requestedLayout ?? next });
             }} className="workspace-panels workspace-dock-area">
             {sidebarPosition === 'bottom' || sidebarPosition === 'right' ? outerPanels.reverse() : outerPanels}
           </Group>
-          {overlay}
+          {pullOpen && <Suspense fallback={<div className="panel-loading" role="status">PR 화면을 여는 중…</div>}>
+            <PullRequests repository={repository} onClose={() => setPullOpen(false)} />
+          </Suspense>}
         </div>
         {panelDock.overlay}
       </div>

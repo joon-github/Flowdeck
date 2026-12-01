@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { AlertTriangle, ChevronDown, FolderGit2, FolderOpen, Layers, Pencil, Plus, TerminalSquare, X } from 'lucide-react';
+import { AlertTriangle, ChartNoAxesColumnIncreasing, ChevronDown, FolderGit2, FolderOpen, Layers, Pencil, Plus, TerminalSquare, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/IconButton';
 import { changeCount, useWorkspace } from '../../stores/workspace';
 import type { Repository } from '../../services/tauri/types';
@@ -11,10 +12,15 @@ interface Props {
   onRename: (repository: Repository) => void;
   onOpenFolder: (repository: Repository) => void;
   onSelect: (repositoryId: string) => void;
+  screen: 'home' | 'usage' | 'workspace';
+  onHome: () => void;
+  onUsage: () => void;
+  waitingCount: number;
+  globalActions?: ReactNode;
 }
 
-function ProjectTab({ project, onRemove, onRename, onOpenFolder, onSelect }: { project: Repository } & Pick<Props, 'onRemove' | 'onRename' | 'onOpenFolder' | 'onSelect'>) {
-  const active = useWorkspace((state) => state.preferences.activeId === project.id);
+function ProjectTab({ project, workspaceActive, onRemove, onRename, onOpenFolder, onSelect }: { project: Repository; workspaceActive: boolean } & Pick<Props, 'onRemove' | 'onRename' | 'onOpenFolder' | 'onSelect'>) {
+  const active = useWorkspace((state) => state.preferences.activeId === project.id) && workspaceActive;
   const status = useWorkspace((state) => state.statuses[project.id]);
   const running = useWorkspace((state) => state.running[project.id]);
   const count = changeCount(status);
@@ -45,14 +51,24 @@ function ProjectTab({ project, onRemove, onRename, onOpenFolder, onSelect }: { p
   );
 }
 
-export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect }: Props) {
+export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect, screen, onHome, onUsage, waitingCount, globalActions }: Props) {
   const repositories = useWorkspace((state) => state.repositories);
   const recent = useWorkspace((state) => state.preferences.recent);
+  const homeLabel = waitingCount ? `Flowdeck 홈 (응답 대기 ${waitingCount}개)` : 'Flowdeck 홈';
   return (
     <header className="project-strip">
-      <div className="workspace-brand"><Layers size={17} /> <span>Flowdeck</span></div>
+      <button type="button" className="workspace-brand" aria-label={homeLabel} aria-pressed={screen === 'home'} title={homeLabel} onClick={onHome}>
+        <Layers size={17} aria-hidden="true" />
+        <span>Flowdeck</span>
+        {waitingCount > 0 && <span className="workspace-brand-count" aria-hidden="true">{waitingCount > 99 ? '99+' : waitingCount}</span>}
+      </button>
+      <button type="button" className="workspace-brand workspace-global-tab" aria-pressed={screen === 'usage'} title="Agent 사용량" onClick={onUsage}>
+        <ChartNoAxesColumnIncreasing size={15} aria-hidden="true" />
+        <span>사용량</span>
+      </button>
       <nav className="project-tabs" aria-label="프로젝트">
-        {repositories.map((project) => <ProjectTab key={project.id} project={project} onRemove={onRemove} onRename={onRename} onOpenFolder={onOpenFolder} onSelect={onSelect} />)}
+        {repositories.map((project) => <ProjectTab key={project.id} project={project} workspaceActive={screen === 'workspace'}
+          onRemove={onRemove} onRename={onRename} onOpenFolder={onOpenFolder} onSelect={onSelect} />)}
       </nav>
       <div className="project-actions">
         <IconButton label="프로젝트 추가" onClick={() => onAdd()}><Plus size={18} /></IconButton>
@@ -71,6 +87,7 @@ export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect 
           </Dropdown.Portal>
         </Dropdown.Root>
       </div>
+      {globalActions && <div className="project-actions home-actions">{globalActions}</div>}
     </header>
   );
 }

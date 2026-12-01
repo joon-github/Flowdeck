@@ -1,11 +1,10 @@
-import { useState } from 'react'
-import { ArrowUpRight, CircleDot, MessageCircle, Plus } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
+import { ArrowUpRight, CircleDot, FolderGit2, MessageCircle, Plus } from 'lucide-react'
 import { failoverApi } from '../../services/tauri/failover'
 import type { ApprovalRequest, ManagedTask, TaskActivity } from '../../services/tauri/failover'
 import type { Repository } from '../../services/tauri/types'
 import { AgentRequest } from '../agent-failover/AgentRequest'
-import { AssistantMarkdown } from '../agent-failover/AssistantMarkdown'
-import { activityLabel, currentActivity, providerLabel, runningTask, taskLabel } from '../agent-failover/model'
+import { activityLabel, currentActivity, runningTask, taskLabel } from '../agent-failover/model'
 import { readImage } from '../agent-failover/PromptImages'
 import { isProvider, ProviderIcon, ProviderLabel } from '../agent-failover/ProviderIcon'
 import {
@@ -16,6 +15,8 @@ import type { WaitingTask } from './model'
 import './home.css'
 
 type OpenAgent = (repositoryId: string, id: string, kind: 'managed' | 'terminal') => void
+const AssistantMarkdown = lazy(() => import('../agent-failover/AssistantMarkdown')
+  .then(({ AssistantMarkdown }) => ({ default: AssistantMarkdown })))
 
 function AgentName({ task }: { task: ManagedTask }) {
   const provider = task.activeAgent ?? task.attempts.at(-1)?.provider
@@ -36,7 +37,7 @@ function InlineRequest({ request }: { request: ApprovalRequest }) {
     }
   }
   return <div className="home-request">
-    <AgentRequest request={request} pending={pending} run={(operation) => void run(operation)} />
+    <AgentRequest request={request} pending={pending} showProvider={false} run={(operation) => void run(operation)} />
     {error && <p className="home-error" role="alert">{error}</p>}
   </div>
 }
@@ -47,6 +48,9 @@ function HomeReply({ task }: { task: ManagedTask }) {
   const images = useTaskImages(id)
   const output = useTaskOutput(id)
   const latest = output?.findLast((entry) => entry.kind === 'assistant')?.text
+  const preview = latest && (
+    <Suspense fallback={<p>{latest}</p>}><AssistantMarkdown text={latest} /></Suspense>
+  )
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const needsReview = task.contextRequiresReview || Boolean(task.worktreeReview)
@@ -73,8 +77,8 @@ function HomeReply({ task }: { task: ManagedTask }) {
     <div className="home-reply">
       {task.message && <p>{task.message}</p>}
       {latest && (latest.length > 750
-        ? <details><summary>마지막 Agent 응답 보기</summary><AssistantMarkdown text={latest} /></details>
-        : <AssistantMarkdown text={latest} />)}
+        ? <details><summary>마지막 Agent 응답 보기</summary>{preview}</details>
+        : preview)}
       {needsReview ? <p className="home-muted">작업을 열어 변경 사항이나 Agent 전환을 확인하세요.</p> :
         <form className="home-reply-form" onSubmit={(event) => { event.preventDefault(); void submit() }}>
           <textarea aria-label={`${task.title} 답변`} placeholder="답변 또는 다음 지시 입력" rows={2}
@@ -101,11 +105,15 @@ export function HomeDashboard({ repositories, tasks, activities, waiting, onOpen
   canAdd: boolean
 }) {
   const terminals = useTerminalOverview()
-  const projects = new Map(repositories.map((repository) => [repository.id, repository.name]))
+  const [selectedRepository, setSelectedRepository] = useState('')
+  const projects = new Map(repositories.map(({ id, name }) => [id, name]))
+  const repositoryFilter = projects.has(selectedRepository) ? selectedRepository : ''
+  const inScope = (repositoryId: string) => !repositoryFilter || repositoryId === repositoryFilter
+  const inbox = waiting.filter(({ task }) => inScope(task.repositoryId))
   const queued = new Set(waiting.map(({ task }) => task.id))
-  const managed = tasks.filter((task) => runningTask(task) && !queued.has(task.id))
-  const shellAgents = repositories.flatMap((repository) =>
-    (terminals[repository.id]?.sessions ?? []).filter((session) =>
+  const managed = tasks.filter((task) => inScope(task.repositoryId) && runningTask(task) && !queued.has(task.id))
+  const shellAgents = repositories.filter(({ id }) => inScope(id)).flatMap(({ id }) =>
+    (terminals[id]?.sessions ?? []).filter((session) =>
       session.status === 'running' && session.type !== 'shell' && session.type !== 'custom'))
   const activeCount = managed.length + shellAgents.length
 
@@ -114,6 +122,13 @@ export function HomeDashboard({ repositories, tasks, activities, waiting, onOpen
       <div className="home-page">
         <header className="home-heading">
           <h1 id="home-heading">홈</h1>
+          {repositories.length > 0 && <label className="home-repository-filter">
+            <FolderGit2 size={16} aria-hidden="true" />
+            <select aria-label="저장소" value={repositoryFilter} onChange={(event) => setSelectedRepository(event.target.value)}>
+              <option value="">모든 저장소 ({repositories.length})</option>
+              {repositories.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>}
           {repositories.length === 0 && <button type="button" className="primary-button" onClick={onAdd} disabled={!canAdd}>
             <Plus size={15} aria-hidden="true" /> 프로젝트 추가
           </button>}
@@ -122,11 +137,11 @@ export function HomeDashboard({ repositories, tasks, activities, waiting, onOpen
           <section className="home-inbox" aria-labelledby="home-inbox-title">
             <header className="home-section-heading">
               <h2 id="home-inbox-title"><MessageCircle size={17} aria-hidden="true" /> 응답 대기</h2>
-              <span aria-live="polite" className="home-count" data-waiting={waiting.length > 0}>{waiting.length}</span>
+              <span aria-live="polite" className="home-count" data-waiting={inbox.length > 0}>{inbox.length}</span>
             </header>
-            {waiting.length ? (
+            {inbox.length ? (
               <div className="home-inbox-list">
-                {waiting.map(({ task, requests }) => (
+                {inbox.map(({ task, requests }) => (
                   <article className="home-card" key={task.id} aria-label={task.title}>
                     <header className="home-card-heading">
                       <div>

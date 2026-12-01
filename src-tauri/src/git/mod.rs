@@ -5,6 +5,7 @@ mod executor;
 mod history;
 pub mod management;
 mod operations;
+pub mod pull_requests;
 pub mod partial;
 mod status;
 

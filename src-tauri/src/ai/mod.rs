@@ -4,6 +4,8 @@ mod prompt;
 
 use crate::context::redact;
 use crate::git;
+use git::pull_requests::Patch;
+pub use prompt::PullTask;
 use parse::classify;
 use process::{Cancel, run, stop, temp_dir};
 use serde::{Deserialize, Serialize};
@@ -107,8 +109,7 @@ fn slots() -> &'static Semaphore {
 }
 
 pub fn cancel(repository_id: &str) {
-    let job = jobs().lock().ok().and_then(|mut jobs| jobs.running.remove(repository_id));
-    if let Some(job) = job {
+    if let Ok(jobs) = jobs().lock() && let Some(job) = jobs.running.get(repository_id) {
         job.flag.store(true, Ordering::Release);
         stop(job.pid.load(Ordering::Acquire));
     }
@@ -123,20 +124,39 @@ pub fn shutdown() {
 }
 
 pub async fn generate(root: &Path, path_env: &OsStr, repository_id: &str, request: GenerateRequest) -> Result<GenerateResponse, String> {
+    run_job(path_env, repository_id, request, Task::Commit(root)).await
+}
+
+pub async fn generate_pull_request(path_env: &OsStr, repository_id: &str, request: GenerateRequest, task: PullTask, patch: Patch) -> Result<GenerateResponse, String> {
+    if patch.text.trim().is_empty() {
+        return Err("검토할 변경사항이 없습니다.".into());
+    }
+    let prompt = prompt::pull_prompt(task, &patch, &request.language);
+    run_job(path_env, repository_id, request, Task::PullRequest(prompt)).await
+}
+
+enum Task<'a> {
+    Commit(&'a Path),
+    PullRequest(String),
+}
+
+async fn run_job(path_env: &OsStr, repository_id: &str, request: GenerateRequest, task: Task<'_>) -> Result<GenerateResponse, String> {
     validate(&request)?;
-    let _slot = slots().try_acquire().map_err(|_| "다른 커밋 메시지 생성이 끝난 뒤 다시 시도하세요.".to_string())?;
+    let _slot = slots().try_acquire().map_err(|_| "다른 AI 작업이 끝난 뒤 다시 시도하세요.".to_string())?;
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let pid = Arc::new(AtomicI32::new(0));
     {
         let mut jobs = jobs().lock().map_err(|error| error.to_string())?;
         if jobs.running.contains_key(repository_id) {
-            return Err("이 프로젝트에서 이미 커밋 메시지를 생성하고 있습니다.".into());
+            return Err("이 프로젝트에서 이미 AI 작업이 실행 중입니다.".into());
         }
         jobs.running.insert(repository_id.to_owned(), Cancel { flag: Arc::clone(&cancel_flag), pid: Arc::clone(&pid) });
     }
     let started = Instant::now();
-    let result = generate_inner(root, path_env, &request, &cancel_flag, &pid).await;
-    cancel(repository_id);
+    let result = generate_inner(path_env, &request, task, &cancel_flag, &pid).await;
+    if let Ok(mut jobs) = jobs().lock() {
+        jobs.running.remove(repository_id);
+    }
     let duration = started.elapsed().as_millis() as u64;
     match result {
         Ok(response) => Ok(GenerateResponse { duration_ms: duration, ..response }),
@@ -152,15 +172,20 @@ pub async fn generate(root: &Path, path_env: &OsStr, repository_id: &str, reques
     }
 }
 
-async fn generate_inner(root: &Path, path_env: &OsStr, request: &GenerateRequest, cancel: &AtomicBool, pid: &AtomicI32) -> Result<GenerateResponse, Failure> {
+async fn generate_inner(path_env: &OsStr, request: &GenerateRequest, task: Task<'_>, cancel: &AtomicBool, pid: &AtomicI32) -> Result<GenerateResponse, Failure> {
     let all = request.scope == "all";
-    let before = git::commit_snapshot(root, path_env, all).await.map_err(|message| Failure { kind: "unknown", message, provider: None })?;
-    let prompt = prompt::commit_prompt(&before, &request.language, &request.style, &request.custom_instructions);
+    let (prompt, commit) = match task {
+        Task::Commit(root) => {
+            let before = git::commit_snapshot(root, path_env, all).await.map_err(|message| Failure { kind: "unknown", message, provider: None })?;
+            (prompt::commit_prompt(&before, &request.language, &request.style, &request.custom_instructions), Some((root, before.fingerprint)))
+        }
+        Task::PullRequest(prompt) => (prompt, None),
+    };
     let plan = provider_plan(request, path_env);
     if plan.is_empty() {
         return Err(Failure { kind: "missing", message: "사용할 수 있는 Agent가 없습니다.".into(), provider: None });
     }
-    let mut last = Failure { kind: "unknown", message: "커밋 메시지를 생성하지 못했습니다.".into(), provider: None };
+    let mut last = Failure { kind: "unknown", message: "AI 응답을 생성하지 못했습니다.".into(), provider: None };
     for (index, provider) in plan.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
             return Err(Failure { kind: "cancelled", message: "생성을 취소했습니다.".into(), provider: Some(provider.name().into()) });
@@ -168,14 +193,18 @@ async fn generate_inner(root: &Path, path_env: &OsStr, request: &GenerateRequest
         if index > 0 && !request.fallback {
             break;
         }
-        match run_provider(*provider, request, path_env, &prompt, cancel, pid).await {
+        match run_provider(*provider, request, path_env, &prompt, commit.is_some(), cancel, pid).await {
             Ok(message) => {
-                let after = git::commit_snapshot(root, path_env, all).await.map_err(|message| Failure { kind: "unknown", message, provider: Some(provider.name().into()) })?;
                 let fallback = index > 0;
-                if after.fingerprint != before.fingerprint {
-                    return Ok(GenerateResponse { status: "stale".into(), message: String::new(), provider: Some(provider.name().into()), fingerprint: after.fingerprint, duration_ms: 0, kind: None, fallback });
+                let mut fingerprint = String::new();
+                if let Some((root, before)) = &commit {
+                    let after = git::commit_snapshot(root, path_env, all).await.map_err(|message| Failure { kind: "unknown", message, provider: Some(provider.name().into()) })?;
+                    if &after.fingerprint != before {
+                        return Ok(GenerateResponse { status: "stale".into(), message: String::new(), provider: Some(provider.name().into()), fingerprint: after.fingerprint, duration_ms: 0, kind: None, fallback });
+                    }
+                    fingerprint = before.clone();
                 }
-                return Ok(GenerateResponse { status: "completed".into(), message, provider: Some(provider.name().into()), fingerprint: before.fingerprint, duration_ms: 0, kind: None, fallback });
+                return Ok(GenerateResponse { status: "completed".into(), message, provider: Some(provider.name().into()), fingerprint, duration_ms: 0, kind: None, fallback });
             }
             Err(mut failure) => {
                 failure.provider = Some(provider.name().into());
@@ -227,7 +256,7 @@ fn validate(request: &GenerateRequest) -> Result<(), String> {
     Ok(())
 }
 
-async fn run_provider(provider: Provider, request: &GenerateRequest, path_env: &OsStr, prompt: &str, cancel: &AtomicBool, pid: &AtomicI32) -> Result<String, Failure> {
+async fn run_provider(provider: Provider, request: &GenerateRequest, path_env: &OsStr, prompt: &str, commit: bool, cancel: &AtomicBool, pid: &AtomicI32) -> Result<String, Failure> {
     let program = resolve_program(provider, request, path_env).ok_or_else(|| Failure { kind: "missing", message: format!("{} 실행 파일을 찾을 수 없습니다.", provider.label()), provider: Some(provider.name().into()) })?;
     let directory = temp_dir().map_err(|message| Failure { kind: "unknown", message, provider: Some(provider.name().into()) })?;
     let output_path = directory.join("last.txt");
@@ -237,13 +266,18 @@ async fn run_provider(provider: Provider, request: &GenerateRequest, path_env: &
     let timeout = Duration::from_millis(request.timeout_ms);
     let output = run(&program, &args, &directory, path_env, stdin, (provider == Provider::Codex).then_some(output_path.as_path()), timeout, cancel, pid).await;
     let _ = std::fs::remove_dir_all(&directory);
-    let output = output.map_err(|kind| Failure { kind: if kind == "cancelled" { "cancelled" } else if kind == "timeout" { "timeout" } else { "unknown" }, message: match kind.as_str() { "cancelled" => "생성을 취소했습니다.".into(), "timeout" => "커밋 메시지 생성 시간이 초과되었습니다.".into(), other => other.into() }, provider: Some(provider.name().into()) })?;
+    let output = output.map_err(|kind| Failure { kind: if kind == "cancelled" { "cancelled" } else if kind == "timeout" { "timeout" } else { "unknown" }, message: match kind.as_str() { "cancelled" => "생성을 취소했습니다.".into(), "timeout" => "AI 응답 대기 시간이 초과되었습니다.".into(), other => other.into() }, provider: Some(provider.name().into()) })?;
     if output.code != Some(0) {
         let detail = format!("{}\n{}", output.stderr, output.stdout);
         let kind = classify(&detail);
         return Err(Failure { kind, message: format!("{} 실행이 실패했습니다.", provider.label()), provider: Some(provider.name().into()) });
     }
-    parse::commit_message(provider.name(), &output.stdout, output.last_message.as_deref()).map_err(|message| Failure { kind: "unknown", message, provider: Some(provider.name().into()) })
+    let parsed = if commit {
+        parse::commit_message(provider.name(), &output.stdout, output.last_message.as_deref())
+    } else {
+        parse::response(provider.name(), &output.stdout, output.last_message.as_deref(), 16 * 1024)
+    };
+    parsed.map_err(|message| Failure { kind: "unknown", message, provider: Some(provider.name().into()) })
 }
 
 fn arguments(provider: Provider, model: Option<&str>, prompt: &str, directory: &Path, output: &Path) -> Vec<String> {

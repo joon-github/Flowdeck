@@ -1,4 +1,8 @@
 pub fn commit_message(provider: &str, stdout: &str, last_message: Option<&str>) -> Result<String, String> {
+    response(provider, stdout, last_message, 4 * 1024)
+}
+
+pub fn response(provider: &str, stdout: &str, last_message: Option<&str>, limit: usize) -> Result<String, String> {
     let raw = if provider == "codex" {
         last_message.unwrap_or("").to_owned()
     } else if provider == "claude" {
@@ -6,7 +10,7 @@ pub fn commit_message(provider: &str, stdout: &str, last_message: Option<&str>) 
     } else {
         stdout.to_owned()
     };
-    normalize(&raw)
+    normalize_with_limit(&raw, limit)
 }
 
 fn claude_result(stdout: &str) -> Result<String, String> {
@@ -18,7 +22,12 @@ fn claude_result(stdout: &str) -> Result<String, String> {
     value.get("result").and_then(|item| item.as_str()).map(str::to_owned).ok_or_else(|| "Claude 응답에서 커밋 메시지를 찾지 못했습니다.".into())
 }
 
+#[cfg(test)]
 pub fn normalize(input: &str) -> Result<String, String> {
+    normalize_with_limit(input, 4 * 1024)
+}
+
+fn normalize_with_limit(input: &str, limit: usize) -> Result<String, String> {
     let mut text = strip_ansi(input);
     text = text.trim().to_owned();
     if let Some(inner) = text.strip_prefix("```") {
@@ -33,7 +42,7 @@ pub fn normalize(input: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("커밋 메시지를 생성하지 못했습니다.".into());
     }
-    if text.len() > 4 * 1024 {
+    if text.len() > limit {
         return Err("생성된 메시지가 너무 깁니다.".into());
     }
     Ok(text)

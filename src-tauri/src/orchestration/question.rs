@@ -60,15 +60,18 @@ impl Questions {
                     let mut seen = HashSet::new();
                     let mut options = Vec::new();
                     for row in rows {
-                        let label = display(row.get("label"))?.trim().to_owned();
+                        let label = display(row.get("label"))?;
                         if !seen.insert(label.clone()) {
                             return None;
                         }
                         options.push(OptionLabel {
                             label,
-                            description: row.get("description").and_then(Value::as_str)
+                            description: row
+                                .get("description")
+                                .and_then(Value::as_str)
                                 .filter(|value| !value.trim().is_empty())
-                                .and_then(|_| display(row.get("description"))).unwrap_or_default(),
+                                .and_then(|_| display(row.get("description")))
+                                .unwrap_or_default(),
                         });
                     }
                     options
@@ -76,8 +79,12 @@ impl Questions {
                 None => Vec::new(),
             };
             prompts.push(Question {
-                id, header: entry.get("header").filter(|value| value.is_string())
-                    .and_then(|value| display(Some(value))).unwrap_or_default(),
+                id,
+                header: entry
+                    .get("header")
+                    .filter(|value| value.is_string())
+                    .and_then(|value| display(Some(value)))
+                    .unwrap_or_default(),
                 prompt,
                 multiple: claude && entry["multiSelect"] == true,
                 allow_text: claude || entry["isOther"] == true || options.is_empty(),
@@ -85,7 +92,10 @@ impl Questions {
                 options,
             });
         }
-        Some(Self { prompts, claude_input: claude.then(|| data.clone()) })
+        Some(Self {
+            prompts,
+            claude_input: claude.then(|| data.clone()),
+        })
     }
 
     pub fn reply(&self, wire_id: &Value, answers: Answers) -> Result<Value, String> {
@@ -94,21 +104,32 @@ impl Questions {
         }
         let mut output = serde_json::Map::new();
         for (index, question) in self.prompts.iter().enumerate() {
-            let values = answers.get(&question.id).ok_or("질문에 해당하는 답변이 없습니다.")?;
+            let values = answers
+                .get(&question.id)
+                .ok_or("질문에 해당하는 답변이 없습니다.")?;
             let mut unique = HashSet::new();
-            if values.is_empty() || values.len() > if question.multiple { 13 } else { 1 }
+            let max_values = if question.multiple {
+                question.options.len() + 1
+            } else {
+                1
+            };
+            if values.is_empty()
+                || values.len() > max_values
                 || values.iter().any(|value| {
                     value.trim().is_empty()
                         || value.len() > 8_000
                         || value.contains('\0')
                         || !unique.insert(value)
-                        || (!question.allow_text && !question.options.iter().any(|option| option.label == *value))
+                        || (!question.allow_text
+                            && !question.options.iter().any(|option| option.label == *value))
                 })
             {
                 return Err("질문의 입력 조건에 맞는 답변을 입력해 주세요.".into());
             }
             if let Some(input) = &self.claude_input {
-                let prompt = input["questions"][index]["question"].as_str().expect("validated question");
+                let prompt = input["questions"][index]["question"]
+                    .as_str()
+                    .expect("validated question");
                 output.insert(prompt.into(), json!(values.join(", ")));
             } else {
                 output.insert(question.id.clone(), json!({"answers":values}));

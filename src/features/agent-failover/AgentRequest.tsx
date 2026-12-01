@@ -8,6 +8,7 @@ import './agent-request.css'
 interface Props {
   request: ApprovalRequest
   pending: boolean
+  showProvider?: boolean
   run: (operation: () => Promise<void>) => void
 }
 
@@ -71,11 +72,13 @@ function QuestionForm({ request, pending, run }: Props) {
   )
 }
 
-export function AgentRequest({ request, pending, run }: Props) {
+export function AgentRequest({ request, pending, showProvider = true, run }: Props) {
   const { repositoryId, taskId, id } = request
   return (
     <div className="agent-request gw-terminal-approval">
-      <strong><ProviderLabel provider={request.provider}>{providerLabel[request.provider]} · {request.action}</ProviderLabel></strong>
+      <strong>{showProvider
+        ? <ProviderLabel provider={request.provider}>{providerLabel[request.provider]} · {request.action}</ProviderLabel>
+        : request.action}</strong>
       {request.questions?.length ? <QuestionForm request={request} pending={pending} run={run} /> : (
         <>
           <pre>{request.detail}</pre>

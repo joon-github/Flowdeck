@@ -12,7 +12,7 @@ mod watcher;
 
 use commands::{
     ai as ai_commands, context as context_commands, failover as failover_commands,
-    git as git_commands, repository as repository_commands, session as session_commands,
+    git as git_commands, pull_requests as pr_commands, repository as repository_commands, session as session_commands,
     terminal as terminal_commands,
 };
 use state::Workspace;
@@ -115,6 +115,18 @@ pub fn run() {
             git_commands::git_history,
             git_commands::git_history_files,
             git_commands::git_history_diff,
+            pr_commands::pr_remotes,
+            pr_commands::pr_list,
+            pr_commands::pr_local,
+            pr_commands::pr_detail,
+            pr_commands::pr_diff,
+            pr_commands::pr_open,
+            pr_commands::pr_create,
+            pr_commands::pr_publish,
+            pr_commands::pr_post_review,
+            pr_commands::pr_merge,
+            pr_commands::pr_ai_draft,
+            pr_commands::pr_ai_review,
             settings::settings_load,
             settings::settings_save,
             failover_commands::failover_get_settings,

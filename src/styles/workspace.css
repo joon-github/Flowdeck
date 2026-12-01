@@ -64,11 +64,24 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .app-frame {
   display: grid;
-  grid-template-rows: 46px minmax(0, 1fr) 29px;
+  grid-template-rows: 46px minmax(0, 1fr);
   height: 100%;
   width: 100%;
   background: var(--canvas);
 }
+
+.app-content {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.app-workspace {
+  display: grid;
+  grid-area: 1 / 1;
+  grid-template-rows: minmax(0, 1fr) 29px;
+}
+
+.app-workspace[inert] { visibility: hidden; }
 
 .project-strip {
   min-width: 0;
@@ -90,9 +103,26 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-size: 12px;
   font-weight: 690;
   border-right: 1px solid var(--line);
+  position: relative;
 }
 
 .workspace-brand svg { color: var(--accent); }
+.workspace-global-tab { gap: 6px; padding-inline: 12px; color: var(--muted); font-weight: 600; }
+.workspace-global-tab svg { color: inherit; }
+.workspace-global-tab:hover, .workspace-global-tab[aria-pressed="true"] { color: var(--text); }
+.workspace-brand:hover { background: var(--hover); }
+.workspace-brand[aria-pressed="true"] { background: var(--sidebar); }
+.workspace-brand-count {
+  min-width: 16px;
+  padding-inline: 3px;
+  border-radius: 4px;
+  background: var(--warning);
+  color: var(--canvas);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 
 .project-tabs {
   min-width: 0;
@@ -120,7 +150,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   background: var(--sidebar);
 }
 
-.project-tab[data-active]::after {
+.project-tab[data-active]::after, .workspace-brand[aria-pressed="true"]::after {
   position: absolute;
   content: "";
   height: 2px;
@@ -156,6 +186,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .project-actions { display: flex; align-items: center; flex-shrink: 0; padding: 0 5px; }
+.home-actions { margin-inline-start: auto; border-inline-start: 1px solid var(--line); }
 .icon-button {
   width: 29px;
   height: 29px;
