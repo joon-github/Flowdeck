@@ -5,7 +5,10 @@ use super::model::{
 use super::timing;
 use crate::context::AgentProvider as Provider;
 use crate::orchestration::TaskStatus;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 use uuid::Uuid;
 
 const MAX_SCHEDULES: usize = 64;
@@ -22,6 +25,7 @@ const REPOSITORY_MISSING: &str = "등록된 저장소를 찾을 수 없어 예�
 const TASK_REMOVED: &str = "연결된 작업 기록이 삭제됨";
 const OVERDUE: &str = "실행 시간 제한 초과, 작업은 일시 중지되어 재개 가능";
 const NOT_FOUND: &str = "예약을 찾을 수 없습니다.";
+const MANUAL_BLOCKED: &str = "이전 실행이 아직 끝나지 않아 지금 실행할 수 없습니다.";
 
 #[derive(Debug, Default)]
 pub struct Due {
@@ -94,6 +98,7 @@ fn record(task: &ScheduledTask, at: u64, trigger: Trigger) -> Execution {
         base_head: None,
         waiting_since: None,
         task_removed: false,
+        limit_waived: false,
         error: None,
         outcome_recorded: false,
     }
@@ -193,20 +198,31 @@ impl Book {
     }
 
     pub fn list(&self) -> ScheduleList {
-        let latest = self
-            .schedules
-            .iter()
-            .filter_map(|task| {
+        let mut latest = Vec::new();
+        let mut overlapped = Vec::new();
+        for task in &self.schedules {
+            let mine = || {
                 self.executions
                     .iter()
                     .rev()
-                    .find(|e| e.scheduled_task_id == task.id)
-                    .cloned()
-            })
-            .collect();
+                    .filter(|e| e.scheduled_task_id == task.id)
+            };
+            let representative = mine()
+                .find(|e| e.status == ExecutionStatus::AwaitingConfirmation)
+                .or_else(|| mine().find(|e| e.status.is_open()))
+                .or_else(|| mine().find(|e| e.status == ExecutionStatus::Pending))
+                .or_else(|| mine().next());
+            latest.extend(representative.cloned());
+            if mine().next().is_some_and(|e| {
+                e.status == ExecutionStatus::Skipped && e.error.as_deref() == Some(OVERLAP)
+            }) {
+                overlapped.push(task.id.clone());
+            }
+        }
         ScheduleList {
             schedules: self.schedules.clone(),
             latest,
+            overlapped,
         }
     }
 
@@ -298,6 +314,9 @@ impl Book {
 
     pub fn enqueue_manual(&mut self, id: &str, now: u64) -> Result<String, String> {
         let task = self.schedule(id).ok_or(NOT_FOUND)?.clone();
+        if self.blocker(&task).is_some() {
+            return Err(MANUAL_BLOCKED.into());
+        }
         Ok(self.enqueue(&task, now, Trigger::Manual, now, &mut Vec::new()))
     }
 
@@ -529,6 +548,9 @@ impl Book {
         let execution = &mut self.executions[index];
         if !status.is_final() {
             execution.status = status;
+            if status == ExecutionStatus::AwaitingUser {
+                execution.limit_waived = true;
+            }
             return None;
         }
         finish(execution, status, error, now);
@@ -592,6 +614,27 @@ impl Book {
         finished
     }
 
+    pub fn linked_final(&self) -> Vec<(String, String)> {
+        self.executions
+            .iter()
+            .filter(|e| e.status.is_final() && !e.task_removed)
+            .filter_map(|e| Some((e.repository_id.clone(), e.managed_task_id.clone()?)))
+            .collect()
+    }
+
+    pub fn mark_removed(&mut self, gone: &HashSet<String>) {
+        for execution in &mut self.executions {
+            if execution.status.is_final()
+                && execution
+                    .managed_task_id
+                    .as_ref()
+                    .is_some_and(|managed| gone.contains(managed))
+            {
+                execution.task_removed = true;
+            }
+        }
+    }
+
     pub fn overdue(&mut self, now: u64, alive: impl Fn(&str) -> bool) -> Vec<(String, Finished)> {
         let mut paused = Vec::new();
         for index in 0..self.executions.len() {
@@ -605,6 +648,7 @@ impl Book {
                 continue;
             };
             if execution.status != ExecutionStatus::Running
+                || execution.limit_waived
                 || now.saturating_sub(started) <= limit
                 || !alive(&managed)
             {
@@ -666,7 +710,7 @@ impl Book {
             ExecutionStatus::Pending => e.waiting_since.map(|_| now + RECHECK_MS),
             // overdue settles only strictly past the limit; a deadline already passed
             // means the job was not alive, so waiting on it again would spin.
-            ExecutionStatus::Running => e
+            ExecutionStatus::Running if !e.limit_waived => e
                 .started_at
                 .zip(self.limit_ms(&e.scheduled_task_id))
                 .map(|(started, limit)| started + limit + 1)

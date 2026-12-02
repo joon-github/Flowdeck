@@ -11,7 +11,8 @@ use crate::{
     repository::timestamp,
     state::Workspace,
 };
-use engine::{Finished, GateOutcome, ManagedView};
+use dispatch::Launched;
+use engine::{Finished, Gate, GateOutcome, ManagedView};
 use model::{Book, ExecutionStatus};
 pub use model::{Execution, Schedule, ScheduleInput, ScheduleList, ScheduledTask};
 use std::{
@@ -125,7 +126,17 @@ impl Scheduler {
                 (managed, current)
             })
             .collect();
-        self.book.lock().unwrap().reconcile(views, timestamp())
+        let linked = self.book.lock().unwrap().linked_final();
+        let gone: HashSet<String> = linked
+            .into_iter()
+            .filter(|(repository, managed)| !manager.has_task(repository, managed))
+            .map(|(_, managed)| managed)
+            .collect();
+        let mut book = self.book.lock().unwrap();
+        if !gone.is_empty() {
+            book.mark_removed(&gone);
+        }
+        book.reconcile(views, timestamp())
     }
 
     fn failure(&self, execution: &str) -> Option<(String, String)> {
@@ -212,47 +223,45 @@ async fn tick(app: &AppHandle) {
             continue;
         };
         let gate = dispatch::gate(app, &schedule).await;
-        let outcome = scheduler
-            .book
-            .lock()
-            .unwrap()
-            .apply_gate(&execution, gate, timestamp());
-        match outcome {
-            GateOutcome::Wait => {}
-            GateOutcome::Failed => alerts.extend(scheduler.failure(&execution)),
-            GateOutcome::Dispatch => match dispatch::launch(app, &schedule, &execution).await {
-                Ok(None) => {}
-                Ok(Some((managed, head))) => {
-                    let tracked = scheduler.book.lock().unwrap().started(
-                        &execution,
-                        managed.clone(),
-                        head,
-                        timestamp(),
-                    );
-                    if !tracked {
-                        // Cancelled between the registration check and now; nothing
-                        // would enforce its limit or history, so stop it.
-                        tracing::warn!(execution, "scheduled run cancelled during launch");
-                        if let Err(error) =
-                            manager.stop(app, &schedule.repository_id, &managed, Stop::Pause)
-                        {
-                            tracing::warn!(%error, "scheduled run pause");
-                        }
-                        continue;
+        if !apply_gate(&scheduler, &execution, gate, &mut alerts) {
+            continue;
+        }
+        match dispatch::launch(app, &schedule, &execution).await {
+            Ok(Launched::Withdrawn) => {}
+            Ok(Launched::Busy) => {
+                let busy = Gate::Busy(dispatch::BUSY_WORKTREE.into());
+                apply_gate(&scheduler, &execution, busy, &mut alerts);
+            }
+            Ok(Launched::Started(managed, head)) => {
+                let tracked = scheduler.book.lock().unwrap().started(
+                    &execution,
+                    managed.clone(),
+                    head,
+                    timestamp(),
+                );
+                if !tracked {
+                    // Cancelled between the registration check and now; nothing
+                    // would enforce its limit or history, so stop it.
+                    tracing::warn!(execution, "scheduled run cancelled during launch");
+                    if let Err(error) =
+                        manager.stop(app, &schedule.repository_id, &managed, Stop::Pause)
+                    {
+                        tracing::warn!(%error, "scheduled run pause");
                     }
-                    // Manager::start emits before the managed id is recorded, so an
-                    // early terminal update could not be matched by observe.
-                    finished.extend(scheduler.reconcile(&manager));
+                    continue;
                 }
-                Err(error) => {
-                    scheduler
-                        .book
-                        .lock()
-                        .unwrap()
-                        .start_failed(&execution, error, timestamp());
-                    alerts.extend(scheduler.failure(&execution));
-                }
-            },
+                // Manager::start emits before the managed id is recorded, so an
+                // early terminal update could not be matched by observe.
+                finished.extend(scheduler.reconcile(&manager));
+            }
+            Err(error) => {
+                scheduler
+                    .book
+                    .lock()
+                    .unwrap()
+                    .start_failed(&execution, error, timestamp());
+                alerts.extend(scheduler.failure(&execution));
+            }
         }
     }
 
@@ -287,6 +296,28 @@ async fn tick(app: &AppHandle) {
     if manager.settings().notifications.completion {
         for (title, body) in alerts {
             notify(app, &title, &body);
+        }
+    }
+}
+
+// Returns true when the execution may be dispatched now.
+fn apply_gate(
+    scheduler: &Scheduler,
+    execution: &str,
+    gate: Gate,
+    alerts: &mut Vec<(String, String)>,
+) -> bool {
+    let outcome = scheduler
+        .book
+        .lock()
+        .unwrap()
+        .apply_gate(execution, gate, timestamp());
+    match outcome {
+        GateOutcome::Dispatch => true,
+        GateOutcome::Wait => false,
+        GateOutcome::Failed => {
+            alerts.extend(scheduler.failure(execution));
+            false
         }
     }
 }

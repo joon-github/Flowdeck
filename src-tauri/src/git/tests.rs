@@ -606,4 +606,12 @@ async fn changed_files_unions_worktree_and_new_commits() {
         .await
         .unwrap();
     assert_eq!(invalid, ["b.txt", "c.txt"]);
+    let missing = changed_files(
+        &repo.root,
+        &repo.path_env,
+        Some("0123456789abcdef0123456789abcdef01234567"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(missing, ["b.txt", "c.txt"]);
 }

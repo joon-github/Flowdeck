@@ -7,7 +7,14 @@ use crate::{
 use tauri::{AppHandle, Manager as _};
 
 const MAX_RUNNING: usize = 2;
-const BUSY_WORKTREE: &str = "같은 Worktree에서 Agent가 실행 중";
+pub const BUSY_WORKTREE: &str = "같은 Worktree에서 Agent가 실행 중";
+
+pub enum Launched {
+    Started(String, Option<String>),
+    // The execution was cancelled or deleted while waiting for registration.
+    Withdrawn,
+    Busy,
+}
 
 pub async fn gate(app: &AppHandle, schedule: &ScheduledTask) -> Gate {
     let state = app.state::<Workspace>();
@@ -63,12 +70,11 @@ pub async fn gate(app: &AppHandle, schedule: &ScheduledTask) -> Gate {
     }
 }
 
-// Ok(None): the execution was cancelled or deleted while waiting for registration.
 pub async fn launch(
     app: &AppHandle,
     schedule: &ScheduledTask,
     execution: &str,
-) -> Result<Option<(String, Option<String>)>, String> {
+) -> Result<Launched, String> {
     let state = app.state::<Workspace>();
     let manager = app.state::<Manager>();
     let path = &schedule.worktree_path;
@@ -79,10 +85,10 @@ pub async fn launch(
     let _registration = state.registration.lock().await;
     let scheduler = app.state::<Scheduler>();
     if !scheduler.book.lock().unwrap().dispatchable(execution) {
-        return Ok(None);
+        return Ok(Launched::Withdrawn);
     }
     if state.terminals.has_agent_in(path) || manager.reserves(path) {
-        return Err(BUSY_WORKTREE.into());
+        return Ok(Launched::Busy);
     }
     let task = manager.create_with_provider(
         app,
@@ -99,7 +105,7 @@ pub async fn launch(
         None,
         Vec::new(),
     ) {
-        Ok(task) => Ok(Some((task.id, head))),
+        Ok(task) => Ok(Launched::Started(task.id, head)),
         Err(error) => {
             if let Err(error) = manager.delete(&task.repository_id, &task.id) {
                 tracing::warn!(%error, "scheduled run cleanup");

@@ -12,8 +12,6 @@ import { SchedulePopover } from './SchedulePopover'
 import { useSchedules } from './useSchedules'
 import './scheduler.css'
 
-const overlapError = '이전 실행이 아직 끝나지 않음'
-
 interface Props {
   repositories: Repository[]
   onOpen: OpenAgent
@@ -57,9 +55,10 @@ function ExecutionHistory({ task, version, onOpen, onError }: { task: ScheduledT
   </ul>
 }
 
-function Row({ task, latest, repository, onOpen, onError }: {
+function Row({ task, latest, overlapped, repository, onOpen, onError }: {
   task: ScheduledTask
   latest: ScheduledTaskExecution | undefined
+  overlapped: boolean
   repository: Repository | undefined
   onOpen: OpenAgent
   onError: (message: string) => void
@@ -83,7 +82,6 @@ function Row({ task, latest, repository, onOpen, onError }: {
 
   const toggle = () => run(() => scheduleApi.setEnabled(task.id, !task.enabled))
   const awaiting = latest?.status === 'awaiting_confirmation' ? latest : undefined
-  const overlapped = latest?.status === 'skipped' && latest.error === overlapError
 
   return <li className="scheduled-row" data-enabled={task.enabled}>
     <div className="scheduled-main">
@@ -137,6 +135,7 @@ export function ScheduledTasks({ repositories, onOpen, onError }: Props) {
   if (!list?.schedules.length) return null
   const projects = new Map(repositories.map((repository) => [repository.id, repository]))
   const latest = new Map(list.latest.map((execution) => [execution.scheduledTaskId, execution]))
+  const overlapped = new Set(list.overlapped)
   return <section className="scheduled-tasks" aria-label="예약 작업">
     <header className="scheduled-heading">
       <CalendarClock size={16} aria-hidden="true" />
@@ -144,7 +143,7 @@ export function ScheduledTasks({ repositories, onOpen, onError }: Props) {
       <span className="home-count">{list.schedules.length}</span>
     </header>
     <ul className="scheduled-list">
-      {list.schedules.map((task) => <Row key={task.id} task={task} latest={latest.get(task.id)}
+      {list.schedules.map((task) => <Row key={task.id} task={task} latest={latest.get(task.id)} overlapped={overlapped.has(task.id)}
         repository={projects.get(task.repositoryId)} onOpen={onOpen} onError={onError} />)}
     </ul>
   </section>

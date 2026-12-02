@@ -105,13 +105,15 @@ pub async fn changed_files(
         (4..=64).contains(&base.len()) && base.bytes().all(|byte| byte.is_ascii_hexdigit())
     });
     if let Some(base) = base.filter(|base| status.head.as_deref() != Some(*base)) {
-        let bytes = git(root, path_env, ["diff", "--name-only", "-z", base, "HEAD"]).await?;
-        paths.extend(
-            bytes
-                .split(|byte| *byte == 0)
-                .filter(|path| !path.is_empty())
-                .map(|path| String::from_utf8_lossy(path).into_owned()),
-        );
+        match git(root, path_env, ["diff", "--name-only", "-z", base, "HEAD"]).await {
+            Ok(bytes) => paths.extend(
+                bytes
+                    .split(|byte| *byte == 0)
+                    .filter(|path| !path.is_empty())
+                    .map(|path| String::from_utf8_lossy(path).into_owned()),
+            ),
+            Err(error) => tracing::warn!(%error, "changed files base diff"),
+        }
     }
     paths.sort();
     paths.dedup();

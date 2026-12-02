@@ -65,12 +65,14 @@ export interface ScheduledTaskExecution {
   baseHead: string | null
   waitingSince: number | null
   taskRemoved: boolean
+  limitWaived: boolean
   error: string | null
 }
 
 export interface ScheduleList {
   schedules: ScheduledTask[]
   latest: ScheduledTaskExecution[]
+  overlapped: string[]
 }
 
 export const scheduleApi = {

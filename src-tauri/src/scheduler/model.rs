@@ -140,6 +140,8 @@ pub struct Execution {
     pub base_head: Option<String>,
     pub waiting_since: Option<u64>,
     pub task_removed: bool,
+    #[serde(default)]
+    pub limit_waived: bool,
     pub error: Option<String>,
     #[serde(skip)]
     pub outcome_recorded: bool,
@@ -176,6 +178,7 @@ pub struct Book {
 pub struct ScheduleList {
     pub schedules: Vec<ScheduledTask>,
     pub latest: Vec<Execution>,
+    pub overlapped: Vec<String>,
 }
 
 const MAX_PROMPT_BYTES: usize = 12_000;

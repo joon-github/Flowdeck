@@ -65,7 +65,7 @@ it('answers questions and permissions from another project and opens the origina
   ipc.invoke.mockImplementation(async (command, args) => {
     if (command === 'failover_list_tasks') return args.repositoryId === first.id ? [firstTask] : [secondTask]
     if (command === 'failover_list_approvals') return { revision: 0, requests: [] }
-    if (command === 'schedule_list') return { schedules: [], latest: [] }
+    if (command === 'schedule_list') return { schedules: [], latest: [], overlapped: [] }
     if (command === 'failover_answer_question') emit('task:approvals', [second.id, { revision: 2, requests: [] }])
     if (command === 'failover_answer_approval') emit('task:approvals', [first.id, { revision: 2, requests: [] }])
     if (command === 'failover_resume') return { ...secondTask, revision: 3 }

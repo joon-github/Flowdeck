@@ -881,6 +881,15 @@ impl Manager {
         self.get(repository, id).ok()
     }
 
+    pub fn has_task(&self, repository: &str, id: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .journal
+            .tasks
+            .iter()
+            .any(|task| task.id == id && task.repository_id == repository)
+    }
+
     pub fn job_alive(&self, id: &str) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.jobs.contains_key(id)

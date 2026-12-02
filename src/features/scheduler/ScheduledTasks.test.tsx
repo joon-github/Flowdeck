@@ -40,12 +40,12 @@ const task = (patch: Partial<ScheduledTask> = {}): ScheduledTask => ({
 const execution = (patch: Partial<ScheduledTaskExecution> = {}): ScheduledTaskExecution => ({
   id: 'e1', scheduledTaskId: 's1', managedTaskId: 'm1', repositoryId: 'repo-1', scheduledAt: Date.UTC(2026, 11, 2, 0, 0),
   startedAt: null, completedAt: null, status: 'completed', trigger: 'schedule', providers: [], changedFiles: [],
-  baseHead: null, waitingSince: null, taskRemoved: false, error: null,
+  baseHead: null, waitingSince: null, taskRemoved: false, limitWaived: false, error: null,
   ...patch,
 })
 
-function setup(schedule = task(), latest: ScheduledTaskExecution[] = []) {
-  mocks.list = { schedules: [schedule], latest }
+function setup(schedule = task(), latest: ScheduledTaskExecution[] = [], overlapped: string[] = []) {
+  mocks.list = { schedules: [schedule], latest, overlapped }
   const onOpen = vi.fn()
   const onError = vi.fn()
   render(<ScheduledTasks repositories={[repository]} onOpen={onOpen} onError={onError} />)
@@ -66,7 +66,7 @@ afterEach(() => {
 })
 
 it('renders nothing without schedules', () => {
-  mocks.list = { schedules: [], latest: [] }
+  mocks.list = { schedules: [], latest: [], overlapped: [] }
   const { container } = render(<ScheduledTasks repositories={[repository]} onOpen={vi.fn()} onError={vi.fn()} />)
   expect(container.firstChild).toBeNull()
 })
@@ -84,9 +84,18 @@ it('shows next run, agent, recurrence and last result', () => {
 })
 
 it('shows no upcoming run and the overlap badge', () => {
-  setup(task({ nextRunAt: null }), [execution({ status: 'skipped', error: '이전 실행이 아직 끝나지 않음' })])
+  setup(task({ nextRunAt: null }), [execution({ status: 'skipped', error: '이전 실행이 아직 끝나지 않음' })], ['s1'])
   expect(screen.getByText('예정 없음')).toBeTruthy()
   expect(screen.getByText('이전 실행 확인 필요')).toBeTruthy()
+})
+
+it('keeps the overlap badge next to the open run it refers to', () => {
+  setup(task(), [execution({ status: 'running' })], ['s1'])
+  expect(screen.getByText('실행 중')).toBeTruthy()
+  expect(screen.getByText('이전 실행 확인 필요')).toBeTruthy()
+  cleanup()
+  setup(task(), [execution({ status: 'running' })])
+  expect(screen.queryByText('이전 실행 확인 필요')).toBeNull()
 })
 
 it('pauses, resumes, runs now and deletes after confirmation', async () => {
@@ -115,6 +124,14 @@ it('offers activation for a paused schedule and reports failures', async () => {
   const { onError } = setup(task({ enabled: false }))
   await user.click(screen.getByRole('button', { name: '활성화' }))
   await waitFor(() => expect(onError).toHaveBeenCalledWith('실패함'))
+})
+
+it('reports a rejected run now', async () => {
+  const user = userEvent.setup()
+  mocks.runNow.mockRejectedValue('이전 실행이 아직 끝나지 않아 지금 실행할 수 없습니다.')
+  const { onError } = setup()
+  await user.click(screen.getByRole('button', { name: '지금 실행' }))
+  await waitFor(() => expect(onError).toHaveBeenCalledWith('이전 실행이 아직 끝나지 않아 지금 실행할 수 없습니다.'))
 })
 
 it('opens the editor with the saved prompt', async () => {
@@ -164,7 +181,7 @@ it('reports a history load failure', async () => {
 })
 
 it('disables editing when the repository is missing', () => {
-  mocks.list = { schedules: [task({ repositoryId: 'gone' })], latest: [] }
+  mocks.list = { schedules: [task({ repositoryId: 'gone' })], latest: [], overlapped: [] }
   render(<ScheduledTasks repositories={[repository]} onOpen={vi.fn()} onError={vi.fn()} />)
   const edit = screen.getByRole('button', { name: '수정' }) as HTMLButtonElement
   expect(edit.disabled).toBe(true)
