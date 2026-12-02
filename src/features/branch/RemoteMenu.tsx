@@ -71,7 +71,7 @@ export function RemoteMenu({ repository, status, busy, onOperation, onError, pub
           </button>
         </Dropdown.Trigger>
         <Dropdown.Portal>
-          <Dropdown.Content className="gw-git-menu" side="top" align="end" sideOffset={8}>
+          <Dropdown.Content className="gw-git-menu" side="bottom" align="end" sideOffset={6}>
             <Dropdown.Item className="gw-git-item" onSelect={() => void onOperation({ type: 'fetch' })}><RefreshCw size={14} /> Fetch all remotes</Dropdown.Item>
             {remoteNames.map((name) => (
               <Dropdown.Item className="gw-git-item" key={name} onSelect={() => void onOperation({ type: 'fetch', remote: name })}><ArrowDown size={14} /> Fetch from {name}</Dropdown.Item>

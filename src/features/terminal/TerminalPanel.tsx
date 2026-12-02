@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { ask, save } from '@tauri-apps/plugin-dialog'
-import { ChevronDown, ChevronUp, Columns2, CornerDownRight, ExternalLink, GitFork, Maximize2, Minimize2, Play, Plus, Search, SquareTerminal, X } from 'lucide-react'
+import { Bot, ChevronDown, ChevronUp, Columns2, CornerDownRight, ExternalLink, GitFork, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Play, Plus, Search, SquareTerminal, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, KeyboardEvent } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
@@ -15,6 +15,7 @@ import { hasRunningManagedTask, setFailoverSettings, useManagedTasks, watchManag
 import { AgentHandoffButton } from '../context-handoff/AgentHandoff'
 import { ServerLauncher, serverCommand } from './ServerLauncher'
 import { TerminalHistory } from './TerminalHistory'
+import { useTerminalSidebar } from './useTerminalSidebar'
 import { handoffApi } from '../context-handoff/handoff-api'
 import { SessionForkDialog } from '../session-fork/SessionForkDialog'
 import { forkApi, forkLabel } from '../session-fork/fork-api'
@@ -74,6 +75,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
   const fontSize = useWorkspace((state) => state.preferences.terminalFontSize)
   const adjustFontSize = useWorkspace((state) => state.adjustTerminalFontSize)
   const managed = useManagedTasks(repositoryId)
+  const tabList = useTerminalSidebar()
   const [managedSetup, setManagedSetup] = useState<{ settings?: FailoverSettings; error?: string } | null>(null)
   const visibleTasks = managed.tasks.filter((task) => !managed.hidden.includes(task.id))
   const historyTasks = managed.tasks.filter((task) => managed.hidden.includes(task.id))
@@ -403,6 +405,10 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
           <button type="button" className="gw-terminal-icon" aria-label="터미널 검색" title="터미널 검색" disabled={Boolean(activeTask) || !main} aria-pressed={!activeTask && find && !!main} onClick={() => find ? setFind(false) : openFind()}>
             <Search size={14} />
           </button>
+          <button type="button" className="gw-terminal-icon" aria-label={tabList.collapsed ? '탭 목록 펼치기' : '탭 목록 접기'}
+            title={tabList.collapsed ? '탭 목록 펼치기' : '탭 목록 접기'} aria-pressed={!tabList.collapsed} onClick={tabList.toggle}>
+            {tabList.collapsed ? <PanelRightOpen size={14} /> : <PanelRightClose size={14} />}
+          </button>
           <button type="button" className="gw-terminal-icon" aria-label={expanded ? '터미널 복원' : '터미널 확장'} title={expanded ? '터미널 복원' : '터미널 확장'} onClick={onToggleExpanded}>
             {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
@@ -433,7 +439,8 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
       )}
 
       <div className="gw-terminal-body">
-        <aside className="gw-terminal-sidebar" aria-label="터미널 및 대화 목록">
+        <div className="gw-terminal-sidebar-handle" {...tabList.handle} />
+        <aside className="gw-terminal-sidebar" aria-label="터미널 및 대화 목록" {...tabList.sidebar}>
           <div
             className="gw-terminal-tabs"
             ref={tabs}
@@ -475,7 +482,8 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
                   }}
                 >
                   <span className="gw-terminal-state" data-status={session.status} aria-hidden="true" />
-                  {isProvider(session.type) && <ProviderIcon provider={session.type} size={13} />}
+                  {isProvider(session.type) ? <ProviderIcon provider={session.type} size={13} />
+                    : <SquareTerminal size={13} className="gw-terminal-tab-generic" aria-hidden="true" />}
                 {serverCommand(session.id) && <Play size={11} className="gw-terminal-server-mark" aria-label="서버" />}
                   <span className="gw-terminal-tab-title">{session.title}</span>
                 </button>
@@ -529,7 +537,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
                     tabIndex={selected || (!focusedId && !activeTask) ? 0 : -1}
                     title={`${task.title} · ${waitingLabel ?? runningLabel ?? taskLabel[task.status]}`} onClick={() => managed.select(repositoryId, task.id)}>
                     <span className="gw-terminal-state" data-status={waitingLabel ? 'waiting' : runningTask(task) ? 'running' : task.status === 'failed' ? 'error' : undefined} aria-hidden="true" />
-                    {provider && <ProviderIcon provider={provider} size={13} />}
+                    {provider ? <ProviderIcon provider={provider} size={13} /> : <Bot size={13} className="gw-terminal-tab-generic" aria-hidden="true" />}
                     <span className="gw-terminal-tab-title">{tabName}</span>
                     {waitingLabel && <span className="gw-terminal-tab-attention">{waitingLabel}</span>}
                     {!waitingLabel && runningLabel && <span className="gw-terminal-tab-activity">{runningLabel}</span>}
@@ -556,8 +564,8 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
               )
             })}
           </div>
-          <TerminalHistory tasks={historyTasks} approvals={managed.approvals} onOpen={(id) => managed.select(repositoryId, id)}
-            onDelete={(task) => void deleteHistory(task)} />
+          {!tabList.collapsed && <TerminalHistory tasks={historyTasks} approvals={managed.approvals} onOpen={(id) => managed.select(repositoryId, id)}
+            onDelete={(task) => void deleteHistory(task)} />}
         </aside>
         <div className="gw-terminal-content">
           {!activeTask && find && main && (

@@ -288,3 +288,37 @@
   .gw-status__upstream,
   .gw-status__conflicts { display: none; }
 }
+
+.gw-sync {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 9px 6px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.gw-sync__upstream {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.gw-sync__upstream > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gw-sync__upstream > svg { flex: none; }
+
+.gw-sync .gw-status__button {
+  height: 24px;
+  border-radius: 4px;
+}

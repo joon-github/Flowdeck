@@ -125,9 +125,10 @@ button.gw-terminal-dock-handle:active { cursor: grabbing; }
 
 .gw-terminal-sidebar {
   display: flex;
-  flex: 0 0 clamp(150px, 24%, 240px);
+  flex: 0 1 var(--gw-terminal-sidebar-width, 200px);
   flex-direction: column;
-  order: 1;
+  order: 2;
+  max-width: 60%;
   min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--gw-terminal-border);
@@ -1101,4 +1102,65 @@ button.gw-terminal-dock-handle:active { cursor: grabbing; }
   border-radius: 50%;
   background: var(--positive, #59b8a4);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--positive, #59b8a4) 22%, transparent);
+}
+
+.gw-terminal-sidebar-handle {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 0;
+  order: 1;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.gw-terminal-sidebar-handle::after {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: -3px;
+  content: '';
+}
+
+.gw-terminal-sidebar-handle::before {
+  position: absolute;
+  inset-block: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--gw-terminal-cursor);
+  content: '';
+  opacity: 0;
+  transition: opacity 120ms ease 80ms;
+}
+
+.gw-terminal-sidebar-handle:hover::before,
+.gw-terminal-sidebar-handle:active::before,
+.gw-terminal-sidebar-handle:focus-visible::before { opacity: 1; }
+.gw-terminal-sidebar-handle:focus-visible { outline: none; }
+
+.gw-terminal-tab-generic { display: none; flex: none; }
+
+.gw-terminal-sidebar[data-collapsed='true'] {
+  flex: 0 0 40px;
+}
+
+.gw-terminal-sidebar[data-collapsed='true'] .gw-terminal-tab {
+  padding-right: 0;
+}
+
+.gw-terminal-sidebar[data-collapsed='true'] .gw-terminal-tab > [role='tab'] {
+  position: relative;
+  justify-content: center;
+  padding: 0;
+}
+
+.gw-terminal-sidebar[data-collapsed='true'] .gw-terminal-tab-generic { display: block; }
+
+.gw-terminal-sidebar[data-collapsed='true'] .gw-terminal-state {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+}
+
+.gw-terminal-sidebar[data-collapsed='true'] .gw-terminal-tab > :not([role='tab']),
+.gw-terminal-sidebar[data-collapsed='true'] :is(.gw-terminal-tab-title, .gw-terminal-tab-attention, .gw-terminal-tab-activity, .gw-terminal-server-mark) {
+  display: none;
 }
