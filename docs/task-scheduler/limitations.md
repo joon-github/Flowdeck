@@ -20,6 +20,8 @@
 - 실제 CLI 실행과 사용량 제한 Failover는 사용자 로그인 환경에서 수동으로 검수해야 한다. 자동 테스트는 임시 저장소와 테스트 더블만 사용하며 실제 Agent 실행, 로그인, 소진 이벤트를 검증하지 않는다.
 - `cargo clippy -- -D warnings`는 이 기능과 무관한 기존 파일의 경고로 실패한다(`ai/process.rs`, `commands/git.rs`, `commands/terminal.rs`, `commands/failover.rs`, `context/*`, `git/*`, `lsp`, `orchestration/*`, `terminal/process.rs`, `watcher`). Scheduler 코드(`scheduler/*`, `commands/schedule.rs`)에는 경고가 없다.
 
+- 저장소 없는 예약은 하나의 "예약 작업 공간"을 함께 쓰므로 서로 동시에 실행되지 않고 차례로 실행된다(앞 실행이 30분 넘게 끝나지 않으면 뒤 예약은 실패). 예약별 폴더 사용은 Agent에게 지시할 뿐 강제하지 않는다. 이 프로젝트에도 Auto Agent 허용 설정이 적용되며, 실행 시 붙는 폴더 지시문 때문에 12KB에 가까운 프롬프트는 실행 단계에서 길이 제한에 걸릴 수 있다.
+
 # 구현 중 발견한 문제와 해결
 
 - cron이 366일 안에 발생하지 않는 표현식(예: 2월 30일)을 등록 단계에서 받아들였다. 등록과 미리보기에서 366일 탐색 범위에 발생이 없으면 오류로 거부한다. 입력 시각의 부호 접두어도 거부한다.

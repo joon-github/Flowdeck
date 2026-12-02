@@ -1250,3 +1250,17 @@ fn manual_run_is_rejected_while_blocked() {
     book.observe("m1", view(TaskStatus::Completed), at + 3);
     assert!(book.enqueue_manual(&id, at + 4).is_ok());
 }
+
+#[test]
+fn workspace_prompt_scopes_output_to_a_readable_schedule_folder() {
+    let mut value = daily("2026-12-01", "07:00");
+    value.title = Some("아침 뉴스 / 요약!".into());
+    let (book, id) = created(value, seoul("2026-12-01 06:00"));
+    let task = book.list().schedules.into_iter().find(|task| task.id == id).unwrap();
+
+    let folder = super::dispatch::workspace_folder(&task);
+    assert_eq!(folder, format!("아침-뉴스-요약-{}", &id[..8]));
+    let prompt = super::dispatch::workspace_prompt(&task);
+    assert!(prompt.contains(&format!("`{folder}/`")));
+    assert!(prompt.ends_with("야간 점검을 실행한다"));
+}

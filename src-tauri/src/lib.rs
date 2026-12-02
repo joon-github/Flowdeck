@@ -181,6 +181,8 @@ pub fn run() {
             failover_commands::failover_read_context,
             failover_commands::failover_read_output,
             failover_commands::failover_delete_task,
+            schedule_commands::schedule_workspace_path,
+            schedule_commands::schedule_workspace_prepare,
             schedule_commands::schedule_list,
             schedule_commands::schedule_create,
             schedule_commands::schedule_update,

@@ -4,6 +4,7 @@ use crate::{
     orchestration::{Launch, Manager, UsageState},
     state::Workspace,
 };
+use std::path::Path;
 use tauri::{AppHandle, Manager as _};
 
 const MAX_RUNNING: usize = 2;
@@ -90,11 +91,16 @@ pub async fn launch(
     if state.terminals.has_agent_in(path) || manager.reserves(path) {
         return Ok(Launched::Busy);
     }
+    let prompt = if same_path(path, scheduler.workspace()) {
+        workspace_prompt(schedule)
+    } else {
+        schedule.prompt.clone()
+    };
     let task = manager.create_with_provider(
         app,
         schedule.repository_id.clone(),
         path.clone(),
-        Some(&schedule.prompt),
+        Some(&prompt),
         schedule.agent.provider(),
     )?;
     match manager.start(
@@ -113,4 +119,34 @@ pub async fn launch(
             Err(error)
         }
     }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical(left) == canonical(right)
+}
+
+pub(super) fn workspace_folder(schedule: &ScheduledTask) -> String {
+    let slug: String = schedule
+        .title
+        .chars()
+        .map(|character| if character.is_alphanumeric() { character } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(40)
+        .collect();
+    let suffix: String = schedule.id.chars().take(8).collect();
+    if slug.is_empty() { suffix } else { format!("{slug}-{suffix}") }
+}
+
+pub(super) fn workspace_prompt(schedule: &ScheduledTask) -> String {
+    let folder = workspace_folder(schedule);
+    format!(
+        "이 작업은 저장소 없이 예약된 작업입니다. 결과물은 현재 작업 공간의 `{folder}/` 폴더 안에만 만들고 저장하세요. 폴더가 없으면 만드세요. 다른 예약의 폴더는 수정하지 마세요.\n\n{}",
+        schedule.prompt
+    )
 }

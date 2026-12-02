@@ -6,6 +6,24 @@ use crate::{
 use tauri::{AppHandle, State};
 
 #[tauri::command]
+pub fn schedule_workspace_path(scheduler: State<'_, Scheduler>) -> String {
+    scheduler.workspace().to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+pub async fn schedule_workspace_prepare(
+    state: State<'_, Workspace>,
+    scheduler: State<'_, Scheduler>,
+) -> Result<String, String> {
+    let root = scheduler.workspace().to_path_buf();
+    crate::orchestration::private_dir(&root)?;
+    crate::git::init_workspace(&root, state.path_env()).await?;
+    root.into_os_string()
+        .into_string()
+        .map_err(|_| "예약 작업 공간 경로를 읽을 수 없습니다.".into())
+}
+
+#[tauri::command]
 pub fn schedule_list(scheduler: State<'_, Scheduler>) -> ScheduleList {
     scheduler.list()
 }

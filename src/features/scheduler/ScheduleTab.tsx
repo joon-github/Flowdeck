@@ -1,4 +1,4 @@
-import { ArrowUpRight, CalendarClock, CalendarPlus, Pause, Pencil, Play, PlayCircle, Trash2 } from 'lucide-react'
+import { ArrowUpRight, CalendarPlus, Pause, Pencil, Play, PlayCircle, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { errorMessage } from '../../services/tauri/client'
 import { scheduleApi } from '../../services/tauri/schedule'
@@ -176,12 +176,6 @@ export function ScheduleTab({ repositories, onOpen, onError, onNotice }: Props) 
   const fallback: Pane = ordered[0] ? { kind: 'detail', id: ordered[0].id } : { kind: 'new', key: 0 }
   const current = pane && (pane.kind === 'new' || schedules.some((task) => task.id === pane.id)) ? pane : fallback
   const selected = current.kind !== 'new' ? schedules.find((task) => task.id === current.id) : undefined
-
-  if (!repositories.length) {
-    return <section className="schedule-screen"><div className="schedule-page">
-      <p className="schedule-empty"><CalendarClock size={18} aria-hidden="true" /> 프로젝트를 추가하면 Agent 작업을 예약할 수 있습니다.</p>
-    </div></section>
-  }
 
   return <section className="schedule-screen" aria-labelledby="schedule-heading">
     <div className="schedule-page">

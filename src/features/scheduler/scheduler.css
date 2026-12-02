@@ -46,7 +46,21 @@
 .schedule-field input:not([type='checkbox']):not([type='radio']), .schedule-field select, .schedule-field textarea {
   padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); color: var(--text); font: inherit; font-size: 13px;
 }
-.schedule-field textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
+.schedule-field input:not([type='checkbox']):not([type='radio']), .schedule-field select, .schedule-time-selects select {
+  box-sizing: border-box;
+  height: 34px;
+  margin: 0;
+  padding-block: 0;
+  line-height: 1.2;
+}
+.schedule-field select, .schedule-time-selects select {
+  padding-inline-end: 28px;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 9px center;
+  background-repeat: no-repeat;
+}
+.schedule-field textarea { box-sizing: border-box; min-height: 96px; resize: vertical; line-height: 1.5; }
 .schedule-field input:focus, .schedule-field select:focus, .schedule-field textarea:focus { border-color: var(--accent); outline: 0; }
 
 .schedule-segment { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 7px; background: var(--canvas); width: fit-content; max-width: 100%; }
@@ -82,7 +96,7 @@
 .schedule-calendar-grid button[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
 .schedule-calendar-grid button:disabled { color: var(--line); cursor: default; }
 .schedule-time-selects { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-.schedule-time-selects select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); color: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; }
+.schedule-time-selects select { padding: 0 28px 0 10px; border: 1px solid var(--line); border-radius: 6px; background-color: var(--canvas); color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
 .schedule-check { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 12px; cursor: pointer; }
 
 .schedule-option { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); cursor: pointer; }

@@ -85,4 +85,6 @@ export const scheduleApi = {
   resolveMissed: (executionId: string, run: boolean) => invoke<void>('schedule_resolve_missed', { executionId, run }),
   executions: (id: string) => invoke<ScheduledTaskExecution[]>('schedule_executions', { id }),
   preview: (schedule: Schedule) => invoke<number[]>('schedule_preview', { schedule }),
+  workspacePath: () => invoke<string>('schedule_workspace_path'),
+  prepareWorkspace: () => invoke<string>('schedule_workspace_prepare'),
 }

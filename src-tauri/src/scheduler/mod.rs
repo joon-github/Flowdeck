@@ -17,7 +17,7 @@ use model::{Book, ExecutionStatus};
 pub use model::{Execution, Schedule, ScheduleInput, ScheduleList, ScheduledTask};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
@@ -31,6 +31,7 @@ const FAILED_TITLE: &str = "예약 실행 실패";
 
 pub struct Scheduler {
     directory: PathBuf,
+    workspace: PathBuf,
     book: Mutex<Book>,
     wake: Notify,
     finished: Mutex<Vec<Finished>>,
@@ -41,13 +42,21 @@ impl Scheduler {
     pub fn open(directory: PathBuf) -> Result<Self, String> {
         let book = store::open(&directory)?;
         let saved = serde_json::to_vec(&book).ok();
+        let workspace = directory
+            .parent()
+            .map_or_else(|| directory.join("scheduled-workspace"), |parent| parent.join("scheduled-workspace"));
         Ok(Self {
             directory,
+            workspace,
             book: Mutex::new(book),
             wake: Notify::new(),
             finished: Mutex::new(Vec::new()),
             saved: Mutex::new(saved),
         })
+    }
+
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
     }
 
     pub fn spawn(app: AppHandle) {

@@ -9,6 +9,7 @@ import { providerLabel } from '../agent-failover/model'
 import { ProviderIcon } from '../agent-failover/ProviderIcon'
 import { DatePicker, TimePicker } from './DateTimePickers'
 import type { ScheduleDraft } from './draft'
+import { ensureScheduledWorkspace, isScheduledWorkspace, useScheduledWorkspacePath, WORKSPACE_NAME, WORKSPACE_OPTION } from './workspace'
 import { dateIn, describeSchedule, formatDateLabel, formatRunAt, relativeRun, systemTimezone, timeIn, weekdayLabels } from './model'
 
 interface Props {
@@ -55,7 +56,8 @@ export function ScheduleEditor({ repositories, initial, draft, onSaved, onCancel
   const id = useId()
   const [timezone, setTimezone] = useState(initial?.schedule.timezone ?? systemTimezone())
   const [moment] = useState(() => defaultMoment(timezone))
-  const [repositoryId, setRepositoryId] = useState(initial?.repositoryId ?? draft?.repositoryId ?? repositories[0]?.id ?? '')
+  const workspacePath = useScheduledWorkspacePath()
+  const [repositoryId, setRepositoryId] = useState(initial?.repositoryId ?? draft?.repositoryId ?? repositories[0]?.id ?? WORKSPACE_OPTION)
   const [agent, setAgent] = useState<Agent>(initial?.agent ?? draft?.agent ?? 'auto')
   const [prompt, setPrompt] = useState(initial?.prompt ?? draft?.prompt ?? '')
   const [title, setTitle] = useState(initial?.title ?? '')
@@ -73,7 +75,12 @@ export function ScheduleEditor({ repositories, initial, draft, onSaved, onCancel
   const [saveError, setSaveError] = useState('')
   const [busy, setBusy] = useState(false)
   const today = dateIn(timezone, Date.now())
+  const workspaceRepository = repositories.find((entry) => isScheduledWorkspace(entry, workspacePath))
+  const projects = repositories.filter((entry) => entry !== workspaceRepository)
+  const workspaceValue = workspaceRepository?.id ?? WORKSPACE_OPTION
+  const usesWorkspace = repositoryId === WORKSPACE_OPTION || repositoryId === workspaceRepository?.id
   const repository = repositories.find((entry) => entry.id === repositoryId)
+  const targetName = usesWorkspace ? WORKSPACE_NAME : repository?.name
 
   const schedule = useMemo<Schedule>(() => ({
     kind,
@@ -86,7 +93,7 @@ export function ScheduleEditor({ repositories, initial, draft, onSaved, onCancel
   }), [kind, timezone, startDate, laterStart, today, timeOfDay, weekdays, cron])
 
   const missing = !prompt.trim() ? 'Agent에게 요청할 내용을 입력하세요.'
-    : !repository ? '저장소를 선택하세요.'
+    : !repository && !usesWorkspace ? '저장소를 선택하세요.'
       : kind === 'weekly' && weekdays.length === 0 ? '요일을 하나 이상 고르세요.'
         : kind === 'custom' && !schedule.cron ? 'cron 표현식을 입력하세요.' : ''
 
@@ -113,10 +120,21 @@ export function ScheduleEditor({ repositories, initial, draft, onSaved, onCancel
     if (busy || missing || previewError) return
     setBusy(true)
     setSaveError('')
+    let target = repositoryId
+    try {
+      if (repositoryId === WORKSPACE_OPTION) {
+        target = (await ensureScheduledWorkspace()).id
+        setRepositoryId(target)
+      }
+    } catch (reason) {
+      setSaveError(errorMessage(reason))
+      setBusy(false)
+      return
+    }
     const input: ScheduleInput = {
       title: title.trim() || null,
       prompt: prompt.trim(),
-      repositoryId,
+      repositoryId: target,
       agent,
       schedule,
       missedRunPolicy: missed,
@@ -139,9 +157,11 @@ export function ScheduleEditor({ repositories, initial, draft, onSaved, onCancel
           <h3 id={`${id}-what`}><span>1</span> 무엇을 맡길까요</h3>
           <div className="schedule-two">
             <label className="schedule-field"><span>저장소</span>
-              <select value={repositoryId} onChange={(event) => setRepositoryId(event.target.value)}>
-                {repositories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+              <select value={usesWorkspace ? workspaceValue : repositoryId} onChange={(event) => setRepositoryId(event.target.value)}>
+                {projects.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                <option value={workspaceValue}>저장소 없음 ({WORKSPACE_NAME})</option>
               </select>
+              {usesWorkspace && <small>앱 전용 폴더에서 실행하고 결과물은 예약별 폴더에 저장합니다. 저장소 없는 예약끼리는 차례로 실행됩니다.</small>}
             </label>
             <label className="schedule-field"><span>제목 (선택)</span>
               <input value={title} placeholder="비우면 요청 내용에서 만듭니다" onChange={(event) => setTitle(event.target.value)} />
@@ -244,7 +264,7 @@ export function ScheduleEditor({ repositories, initial, draft, onSaved, onCancel
       <aside className="schedule-summary-card" aria-label="예약 요약">
         <h3><CalendarCheck size={15} aria-hidden="true" /> 요약</h3>
         <p className="schedule-sentence">
-          <strong>{repository?.name ?? '저장소 미선택'}</strong>에서 <strong>{agentName(agent)}</strong>로<br />
+          <strong>{targetName ?? '저장소 미선택'}</strong>에서 <strong>{agentName(agent)}</strong>로<br />
           {kind === 'once' ? `${formatDateLabel(startDate)} ${timeOfDay}에 한 번` : describeSchedule(schedule)} 실행
         </p>
         <p className="schedule-label">다음 실행</p>

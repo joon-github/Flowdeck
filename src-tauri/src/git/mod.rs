@@ -24,6 +24,39 @@ pub use operations::{GitOperation, OperationResult, operate};
 pub use status::GitStatus;
 pub use advanced::InProgress;
 
+pub async fn init_workspace(root: &Path, path_env: &OsStr) -> Result<(), String> {
+    if root.join(".git").exists() {
+        return Ok(());
+    }
+    git(root, path_env, ["init", "--quiet"]).await?;
+    tokio::fs::write(
+        root.join("README.md"),
+        "# 예약 작업 공간\n\n저장소 없이 예약한 Agent 작업의 결과물이 예약별 폴더에 저장됩니다.\n",
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    git(root, path_env, ["add", "README.md"]).await?;
+    git(
+        root,
+        path_env,
+        [
+            "-c",
+            "user.name=Flowdeck",
+            "-c",
+            "user.email=flowdeck@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "-m",
+            "예약 작업 공간을 만든다",
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn discover(
     path: &Path,
     path_env: &OsStr,

@@ -11,7 +11,8 @@ import { scheduleAttention, ScheduleTab } from './ScheduleTab'
 const mocks = vi.hoisted(() => ({
   list: undefined as ScheduleList | undefined,
   preview: vi.fn(), create: vi.fn(), update: vi.fn(), setEnabled: vi.fn(), remove: vi.fn(),
-  runNow: vi.fn(), resolveMissed: vi.fn(), executions: vi.fn(),
+  runNow: vi.fn(), resolveMissed: vi.fn(), executions: vi.fn(), workspacePath: vi.fn(), prepareWorkspace: vi.fn(),
+  add: vi.fn(), rename: vi.fn(),
 }))
 
 vi.mock('./useSchedules', () => ({ useSchedules: () => mocks.list }))
@@ -20,7 +21,12 @@ vi.mock('../../services/tauri/schedule', async (importOriginal) => ({
   scheduleApi: {
     preview: mocks.preview, create: mocks.create, update: mocks.update, setEnabled: mocks.setEnabled, remove: mocks.remove,
     runNow: mocks.runNow, resolveMissed: mocks.resolveMissed, executions: mocks.executions,
+    workspacePath: mocks.workspacePath, prepareWorkspace: mocks.prepareWorkspace,
   },
+}))
+vi.mock('../../services/tauri/client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../services/tauri/client')>(),
+  api: { add: mocks.add, rename: mocks.rename },
 }))
 
 const repositories = [{ id: 'repo-1', name: '첫 번째', rootPath: '/one' }, { id: 'repo-2', name: '두 번째', rootPath: '/two' }] as Repository[]
@@ -49,6 +55,7 @@ function setup() {
 }
 
 beforeEach(() => {
+  mocks.workspacePath.mockResolvedValue('/data/scheduled-workspace')
   mocks.preview.mockResolvedValue([1_800_000_000_000, 1_800_086_400_000, 1_800_172_800_000])
   mocks.executions.mockResolvedValue([])
 })
@@ -202,4 +209,34 @@ it('counts schedules that need attention', () => {
     latest: [execution({ status: 'awaiting_confirmation' }), execution({ id: 'x', scheduledTaskId: 's3', status: 'completed' })],
     overlapped: ['s2'],
   })).toBe(2)
+})
+
+it('schedules without a repository in the app-managed workspace', async () => {
+  const user = userEvent.setup()
+  mocks.list = { schedules: [], latest: [], overlapped: [] }
+  mocks.prepareWorkspace.mockResolvedValue('/data/scheduled-workspace')
+  mocks.add.mockResolvedValue({ id: 'ws', name: 'scheduled-workspace', rootPath: '/data/scheduled-workspace' })
+  mocks.rename.mockResolvedValue({ id: 'ws', name: '예약 작업 공간', rootPath: '/data/scheduled-workspace' })
+  mocks.create.mockResolvedValue(task({ id: 'new', repositoryId: 'ws' }))
+  setup()
+
+  const repository = screen.getByRole('combobox', { name: '저장소' })
+  await user.selectOptions(repository, screen.getByRole('option', { name: '저장소 없음 (예약 작업 공간)' }))
+  expect(screen.getByText(/앱 전용 폴더에서 실행하고/)).toBeTruthy()
+  await user.type(screen.getByRole('textbox', { name: 'Agent에게 요청할 내용' }), '오늘의 기술 뉴스 요약')
+  await user.click(screen.getByRole('button', { name: '예약 등록' }))
+
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ repositoryId: 'ws', prompt: '오늘의 기술 뉴스 요약' })))
+  expect(mocks.prepareWorkspace).toHaveBeenCalledOnce()
+  expect(mocks.rename).toHaveBeenCalledWith('ws', '예약 작업 공간')
+})
+
+it('lists an already registered workspace only as the repository-less option', async () => {
+  mocks.list = { schedules: [], latest: [], overlapped: [] }
+  render(<ScheduleTab repositories={[...repositories, { id: 'ws', name: '예약 작업 공간', rootPath: '/data/scheduled-workspace' } as Repository]}
+    onOpen={vi.fn()} onError={vi.fn()} onNotice={vi.fn()} />)
+
+  const select = screen.getByRole('combobox', { name: '저장소' })
+  await waitFor(() => expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual(['첫 번째', '두 번째', '저장소 없음 (예약 작업 공간)']))
+  expect((within(select).getByRole('option', { name: '저장소 없음 (예약 작업 공간)' }) as HTMLOptionElement).value).toBe('ws')
 })

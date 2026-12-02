@@ -615,3 +615,21 @@ async fn changed_files_unions_worktree_and_new_commits() {
     .unwrap();
     assert_eq!(missing, ["b.txt", "c.txt"]);
 }
+
+#[tokio::test]
+async fn init_workspace_creates_a_committed_repository_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("scheduled-workspace");
+    std::fs::create_dir_all(&root).unwrap();
+    let path_env = env::var_os("PATH").unwrap();
+
+    init_workspace(&root, &path_env).await.unwrap();
+    let head = git(&root, &path_env, ["rev-parse", "HEAD"]).await.unwrap();
+    assert!(!head.is_empty());
+    std::fs::write(root.join("note.md"), "결과").unwrap();
+
+    init_workspace(&root, &path_env).await.unwrap();
+    let after = git(&root, &path_env, ["rev-parse", "HEAD"]).await.unwrap();
+    assert_eq!(head, after);
+    assert!(root.join("note.md").exists());
+}
