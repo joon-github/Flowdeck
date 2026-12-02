@@ -28,6 +28,19 @@ const ConflictPanel = lazy(() => import('../features/conflict/ConflictPanel').th
 const GitManagement = lazy(() => import('../features/git-management/GitManagement').then((module) => ({ default: module.GitManagement })));
 const PullRequests = lazy(() => import('../features/pull-requests/PullRequests').then((module) => ({ default: module.PullRequests })));
 
+type Activity = 'files' | 'search' | 'git' | 'history';
+const activities: readonly Activity[] = ['files', 'search', 'git', 'history'];
+const activityKey = 'flowdeck-activity:';
+
+function storedActivity(repositoryId: string): Activity {
+  try {
+    const saved = localStorage.getItem(`${activityKey}${repositoryId}`);
+    return activities.find((activity) => activity === saved) ?? 'git';
+  } catch {
+    return 'git';
+  }
+}
+
 interface Props {
   repository: Repository;
   onError: (message: string) => void;
@@ -64,7 +77,15 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   const setRunning = useWorkspace((state) => state.setRunning);
   const { layout, selection, commitMessage } = projectState(saved);
   const [statusError, setStatusError] = useState(false);
-  const [activity, setActivity] = useState<'files' | 'search' | 'git' | 'history'>('git');
+  const [activity, setActivityState] = useState<Activity>(() => storedActivity(repository.id));
+  const setActivity = (next: Activity) => {
+    setActivityState(next);
+    try {
+      localStorage.setItem(`${activityKey}${repository.id}`, next);
+    } catch {
+      // The selected sidebar view is a convenience; ignore unavailable storage.
+    }
+  };
   const [quickOpen, setQuickOpen] = useState(false);
   const [searchFocus, setSearchFocus] = useState(0);
   const [pullOpen, setPullOpen] = useState(false);

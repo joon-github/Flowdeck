@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { AgentCommands, DockPosition, GitStatus, Preferences, ProjectLayout, ProjectUI, Repository } from '../services/tauri/types';
 
 const baseLayout: ProjectLayout = {
-  sidebar: true, terminal: true, diff: true, expanded: false,
+  sidebar: false, terminal: true, diff: false, expanded: false,
   horizontal: { sidebar: 25, workarea: 75 },
   vertical: { diff: 60, terminal: 40 },
   terminalPosition: 'bottom',

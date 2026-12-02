@@ -23,6 +23,20 @@ describe('workspace state', () => {
     expect(old.sideBySide.terminal).toBeGreaterThan(0);
   });
 
+  it('shows only the terminal for new projects and keeps each project layout when switching', () => {
+    const repo = (id: string) => ({ id, name: id, path: `/${id}`, rootPath: `/${id}`, gitDir: `/${id}/.git`, commonGitDir: `/${id}/.git`, createdAt: 0, lastOpenedAt: 0 }) as Repository;
+    expect(projectLayout()).toMatchObject({ sidebar: false, diff: false, terminal: true });
+    const store = useWorkspace.getState();
+    store.initialize([repo('one'), repo('two')], null);
+    store.select('two');
+    store.editLayout('two', { sidebar: true, diff: true });
+    store.select('one');
+    store.select('two');
+    expect(useWorkspace.getState().preferences.projects.two.layout).toMatchObject({ sidebar: true, diff: true });
+    expect(useWorkspace.getState().preferences.projects.one.layout).toMatchObject({ sidebar: false, diff: false, terminal: true });
+    store.initialize([], null);
+  });
+
   it('restores saved positions for the sidebar and the terminal', () => {
     const layout = projectLayout({ sidebarPosition: 'bottom', terminalPosition: 'top' });
     expect(layout.sidebarPosition).toBe('bottom');
