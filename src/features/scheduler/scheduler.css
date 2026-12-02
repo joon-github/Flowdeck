@@ -85,3 +85,92 @@
 }
 .schedule-actions .schedule-primary { border-color: var(--accent); background: var(--accent); color: var(--canvas); }
 .schedule-actions button:disabled { opacity: .4; cursor: default; }
+
+.scheduled-tasks { display: grid; gap: 8px; margin-bottom: 16px; min-width: 0; }
+.scheduled-heading { display: flex; align-items: center; gap: 8px; }
+.scheduled-heading h2 { margin: 0; font-size: 14px; }
+.scheduled-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.scheduled-row {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.scheduled-row[data-enabled="false"] .scheduled-info { opacity: .6; }
+.scheduled-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.scheduled-info { display: grid; flex: 1 1 200px; gap: 2px; min-width: 0; }
+.scheduled-info strong { font-size: 13px; overflow-wrap: anywhere; }
+.scheduled-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; color: var(--muted); }
+.scheduled-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.scheduled-badge {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.scheduled-badge[data-status="failed"] { color: var(--negative); border-color: var(--negative); }
+.scheduled-badge[data-status="completed"] { color: var(--positive); }
+.scheduled-badge[data-status="awaiting_confirmation"],
+.scheduled-badge[data-status="warning"] { color: var(--warning); border-color: var(--warning); }
+.scheduled-switch {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--canvas);
+  cursor: pointer;
+}
+.scheduled-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform .12s;
+}
+.scheduled-switch[aria-checked="true"] { border-color: var(--accent); background: var(--accent); }
+.scheduled-switch[aria-checked="true"]::after { background: var(--canvas); transform: translateX(12px); }
+.scheduled-switch:disabled { opacity: .5; cursor: default; }
+.scheduled-actions { display: flex; align-items: center; gap: 2px; }
+.scheduled-actions button,
+.scheduled-missed button,
+.scheduled-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.scheduled-actions button:hover:not(:disabled),
+.scheduled-missed button:hover:not(:disabled),
+.scheduled-text-button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.scheduled-actions button:disabled,
+.scheduled-missed button:disabled,
+.scheduled-text-button:disabled { opacity: .4; cursor: default; }
+.scheduled-actions .scheduled-danger { color: var(--negative); }
+.scheduled-missed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--warning); }
+.scheduled-missed button { border: 1px solid var(--line); color: var(--text); }
+.scheduled-history { display: grid; gap: 6px; margin: 0; padding: 6px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.scheduled-history-main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); }
+.scheduled-history summary { cursor: pointer; color: var(--accent); }
+.scheduled-history ul { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.scheduled-error { margin: 2px 0 0; color: var(--negative); overflow-wrap: anywhere; }
+.scheduled-muted { margin: 0; color: var(--muted); }

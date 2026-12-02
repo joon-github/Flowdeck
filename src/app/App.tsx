@@ -109,7 +109,7 @@ export default function App() {
         </div>
         {globalScreen && <HomeScreen tab={homeTab} onTab={setHomeTab} repositories={repositories} onError={onError} onNotice={onNotice} overview={
           <HomeDashboard repositories={repositories} tasks={tasks} activities={overview.activities} waiting={waiting}
-            onOpen={openAgent} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />} />}
+            onOpen={openAgent} onError={onError} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />} />}
       </div>
       {dragging && <div className="drop-overlay"><FolderOpen size={32} />저장소 폴더를 놓아 프로젝트 추가</div>}
       <RenameProject project={rename} onClose={() => setRename(null)} onSave={(name) => {
