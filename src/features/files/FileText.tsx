@@ -1,27 +1,39 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { nativeAvailable } from '../../services/tauri/client';
+import { languageServerExtension, notifyLanguageServerSaved, subscribeLanguageServer } from '../editor/language-server';
+import { lspLanguage } from '../editor/lsp-support';
+import type { FilePosition, LspStatus } from '../editor/lsp-support';
 import { codeExtensions, fileLanguage, language } from '../editor/read-only';
 
 const mode = new Compartment();
+const lsp = new Compartment();
 const external = Annotation.define<boolean>();
 const editMode = (readOnly: boolean) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
 
 interface Props {
+  repositoryId: string;
   path: string;
   title: string;
   text: string;
   readOnly: boolean;
+  position?: FilePosition;
+  savedFile?: { text: string };
+  lspAttempt: number;
+  onLspStatus: (status: LspStatus | null) => void;
+  onDefinition?: (path: string, position: FilePosition) => void;
   onChange: (text: string) => void;
   onSave: () => void;
 }
 
-export default function FileText({ path, title, text, readOnly, onChange, onSave }: Props) {
+export default function FileText({ repositoryId, path, title, text, readOnly, position, savedFile, lspAttempt,
+  onLspStatus, onDefinition, onChange, onSave }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
-  const latest = useRef({ text, readOnly, onChange, onSave });
-  latest.current = { text, readOnly, onChange, onSave };
+  const latest = useRef({ text, readOnly, onChange, onSave, onDefinition });
+  latest.current = { text, readOnly, onChange, onSave, onDefinition };
 
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -31,6 +43,7 @@ export default function FileText({ path, title, text, readOnly, onChange, onSave
       extensions: [
         ...codeExtensions(`${title} 내용`),
         mode.of(editMode(latest.current.readOnly)),
+        lsp.of([]),
         history(),
         keymap.of([{ key: 'Mod-s', run: () => { latest.current.onSave(); return true; } },
           ...defaultKeymap, ...historyKeymap, indentWithTab]),
@@ -69,6 +82,39 @@ export default function FileText({ path, title, text, readOnly, onChange, onSave
       });
     }
   }, [text]);
+
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view || !position || position.line >= view.state.doc.lines) return;
+    const line = view.state.doc.line(position.line + 1);
+    const anchor = line.from + Math.min(position.character, line.length);
+    view.dispatch({ selection: { anchor }, scrollIntoView: true });
+    view.focus();
+  }, [path, position]);
+
+  useEffect(() => {
+    const view = editor.current;
+    const language = lspLanguage(path);
+    if (!view || !nativeAvailable || !language || readOnly) {
+      onLspStatus(null);
+      return;
+    }
+    const unsubscribe = subscribeLanguageServer(repositoryId, (state) => {
+      onLspStatus(state);
+      view.dispatch({ effects: lsp.reconfigure(state.kind === 'ready'
+        ? languageServerExtension(state, repositoryId, path, language,
+          (file, target) => latest.current.onDefinition?.(file, target))
+        : []) });
+    });
+    return () => {
+      unsubscribe();
+      if (editor.current === view) view.dispatch({ effects: lsp.reconfigure([]) });
+    };
+  }, [repositoryId, path, readOnly, lspAttempt, onLspStatus]);
+
+  useEffect(() => {
+    if (editor.current && savedFile) notifyLanguageServerSaved(editor.current, savedFile.text);
+  }, [savedFile]);
 
   return <div className="file-preview-editor" ref={host} />;
 }

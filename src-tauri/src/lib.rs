@@ -2,6 +2,7 @@ mod ai;
 mod commands;
 mod context;
 mod git;
+mod lsp;
 mod orchestration;
 mod repository;
 mod session;
@@ -12,7 +13,7 @@ mod watcher;
 
 use commands::{
     ai as ai_commands, context as context_commands, failover as failover_commands,
-    git as git_commands, pull_requests as pr_commands, repository as repository_commands, session as session_commands,
+    git as git_commands, pull_requests as pr_commands, repository as repository_commands, search as search_commands, session as session_commands,
     terminal as terminal_commands,
 };
 use state::Workspace;
@@ -99,6 +100,12 @@ pub fn run() {
             repository_commands::repository_save_file,
             repository_commands::repository_open_file,
             repository_commands::repository_open_folder,
+            search_commands::search_files,
+            search_commands::search_text,
+            lsp::editor_lsp_start,
+            lsp::editor_lsp_send,
+            lsp::editor_lsp_stop,
+            lsp::editor_lsp_resolve_file,
             git_commands::git_status,
             git_commands::git_diff,
             git_commands::git_branches,
@@ -200,6 +207,7 @@ pub fn run() {
                     manager.shutdown();
                 }
                 ai::shutdown();
+                workspace.language_servers.close_all();
                 workspace.terminals.close_all();
             }
             _ => {}

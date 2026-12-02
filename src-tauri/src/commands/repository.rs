@@ -119,6 +119,7 @@ pub async fn repository_remove(
         entry.watcher.lock().unwrap().take();
     }
     state.terminals.close_repository(&repository_id);
+    state.language_servers.close_repository(&repository_id);
     crate::ai::cancel(&repository_id);
     if let Some(manager) = app.try_state::<crate::orchestration::Manager>() {
         manager.cancel_repository(&repository_id);

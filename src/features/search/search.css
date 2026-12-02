@@ -1,0 +1,316 @@
+:is(.quick-open-field, .search-field, .search-filters, .file-filter) input:focus-visible { outline: none; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.quick-open-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgb(10 17 21 / 28%);
+}
+
+.quick-open {
+  position: fixed;
+  z-index: 41;
+  top: 12vh;
+  left: 50%;
+  display: flex;
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(520px, 76vh);
+  flex-direction: column;
+  overflow: hidden;
+  transform: translateX(-50%);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 18px 48px var(--shadow);
+}
+
+.quick-open-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.quick-open-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.quick-open-section,
+.quick-open-status {
+  margin: 0;
+  padding: 7px 12px 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.quick-open-status { padding-block: 12px; }
+
+.quick-open-results {
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+}
+
+.quick-open-results:empty { display: none; }
+
+.quick-open-results li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.quick-open-results li > svg { flex: none; align-self: center; color: var(--muted); }
+.quick-open-results li[aria-selected="true"] { background: var(--selection); }
+.quick-open-name { flex: none; white-space: nowrap; }
+
+.quick-open-dir,
+.search-file-dir {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+:is(.quick-open, .search-panel) mark {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+  font-weight: 650;
+}
+
+.search-panel {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--sidebar);
+}
+
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 9px 9px 4px;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--canvas);
+  color: var(--muted);
+}
+
+.search-field[data-invalid] { border-color: var(--negative); }
+
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  margin-inline-start: 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.search-option {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.search-option:hover { background: var(--hover); color: var(--text); }
+
+.search-option[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+
+.search-summary,
+.search-note {
+  margin: 0;
+  padding: 2px 12px 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.search-summary:empty { display: none; }
+.search-summary[data-busy] { opacity: 0.7; }
+.search-note { color: var(--warning); }
+.search-error { color: var(--negative); white-space: pre-wrap; }
+
+.search-results {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 12px;
+  overflow: auto;
+  list-style: none;
+}
+
+.search-results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-file-header,
+.search-match {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.search-file-header {
+  padding: 4px 10px 4px 6px;
+  font-size: 12.5px;
+}
+
+.search-file-header > svg { flex: none; color: var(--muted); }
+.search-file-name { flex: none; font-weight: 600; white-space: nowrap; }
+.search-file-dir { flex: 1; }
+
+.search-count {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.search-match {
+  padding: 3px 10px 3px 26px;
+  font-size: 12px;
+}
+
+.search-file-header:hover,
+.search-match:hover { background: var(--hover); }
+.search-match[aria-current] { background: var(--selection); }
+
+.search-line {
+  flex: none;
+  min-width: 28px;
+  color: var(--muted);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 10.5px;
+  text-align: right;
+}
+
+.search-match code {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.search-filters-toggle {
+  display: flex;
+  justify-content: flex-end;
+  margin: -2px 9px 0;
+}
+
+.search-filters {
+  display: grid;
+  gap: 6px;
+  margin: 0 9px 6px;
+}
+
+.search-filters label {
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.search-filters input {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--canvas);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.file-filter {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin: 7px 8px 3px;
+  padding: 2px 3px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--canvas);
+  color: var(--muted);
+}
+
+.file-filter input {
+  flex: 1;
+  min-width: 0;
+  padding-block: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.file-filter-row { align-items: baseline; }
+.file-filter-row > svg { align-self: center; }
+.file-filter-name { flex: none; white-space: nowrap; }
+
+.file-filter-dir {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-tree mark {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+  font-weight: 650;
+}

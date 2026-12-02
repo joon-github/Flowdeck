@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import type { Repository } from '../../services/tauri/types'
+import { isTerminalToggle } from '../../stores/workspace'
 import { UsageDashboard } from '../usage/UsageDashboard'
 import { HomeConsole } from './HomeConsole'
 
@@ -63,7 +64,8 @@ export function HomeScreen({ tab, onTab, overview, repositories, onError, onNoti
 
   useEffect(() => {
     const toggle = (event: globalThis.KeyboardEvent) => {
-      if (!event.ctrlKey || event.metaKey || event.altKey || event.code !== 'Backquote') return
+      const backquote = event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Backquote'
+      if (!backquote && !isTerminalToggle(event)) return
       event.preventDefault()
       event.stopPropagation()
       setOpen((current) => {

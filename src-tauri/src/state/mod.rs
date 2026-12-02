@@ -1,5 +1,6 @@
 use crate::{
     git::{self, GitStatus},
+    lsp::LanguageServers,
     repository::RegisteredRepository,
     terminal::TerminalManager,
 };
@@ -20,6 +21,7 @@ pub struct Workspace {
     pub active: RwLock<Option<String>>,
     pub registration: Mutex<()>,
     pub terminals: TerminalManager,
+    pub language_servers: LanguageServers,
     fallback_path: OsString,
     login_path: Arc<OnceLock<OsString>>,
     shared_operations: SyncMutex<HashMap<PathBuf, Weak<Mutex<()>>>>,
@@ -45,6 +47,7 @@ impl Workspace {
             fallback_path,
             login_path,
             terminals: TerminalManager::default(),
+            language_servers: LanguageServers::default(),
             repositories: RwLock::default(),
             active: RwLock::default(),
             registration: Mutex::new(()),

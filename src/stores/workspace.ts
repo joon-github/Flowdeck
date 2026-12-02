@@ -45,6 +45,11 @@ export function isSidebarToggle(event: Pick<KeyboardEvent, 'key' | 'metaKey' | '
   return (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'b';
 }
 
+export function isTerminalToggle(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing'>) {
+  if (event.repeat || event.altKey || event.shiftKey || event.ctrlKey || event.isComposing) return false;
+  return event.metaKey && event.key.toLowerCase() === 'j';
+}
+
 export function nextSidebar(open: boolean): Partial<ProjectLayout> {
   return open ? { sidebar: false } : { sidebar: true, expanded: false };
 }

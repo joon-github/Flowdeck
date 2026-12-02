@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { IconButton } from '../../components/ui/IconButton';
 import { api, errorMessage } from '../../services/tauri/client';
 import type { FilePreviewData } from '../../services/tauri/types';
+import type { FilePosition, LspStatus } from '../editor/lsp-support';
 import { diskText, editorText, setFileDraft, useFileDrafts } from './drafts';
 import type { FileDraft } from './drafts';
 import './files.css';
@@ -13,7 +14,9 @@ const FileText = lazy(() => import('./FileText'));
 interface Props {
   repositoryId: string;
   path: string | null;
+  position?: FilePosition;
   revision?: number;
+  onDefinition?: (path: string, position: FilePosition) => void;
   onHide: () => void;
 }
 
@@ -21,13 +24,16 @@ export function FilePreview(props: Props) {
   return <FilePane key={JSON.stringify([props.repositoryId, props.path])} {...props} />;
 }
 
-function FilePane({ repositoryId, path, revision, onHide }: Props) {
+function FilePane({ repositoryId, path, position, revision, onDefinition, onHide }: Props) {
   const key = JSON.stringify([repositoryId, path]);
   const draft = useFileDrafts((drafts) => drafts.get(key));
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<{ data?: FilePreviewData; error?: string }>();
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState(false);
+  const [savedFile, setSavedFile] = useState<{ text: string }>();
+  const [lsp, setLsp] = useState<LspStatus | null>(null);
+  const [lspAttempt, setLspAttempt] = useState(0);
   const discardOnRead = useRef<FileDraft>(undefined);
   const saving = !!draft?.saving;
 
@@ -77,6 +83,7 @@ function FilePane({ repositoryId, path, revision, onHide }: Props) {
       setResult({ data: { kind: 'text', text, truncated: false } });
       setFileDraft(key, editorText(text) === latest ? undefined : { original: text, text: latest });
       setSaved(true);
+      setSavedFile({ text });
     } catch (error) {
       const latest = useFileDrafts.getState().get(key)?.text ?? activeDraft.text;
       setSaveError(errorMessage(error));
@@ -110,6 +117,13 @@ function FilePane({ repositoryId, path, revision, onHide }: Props) {
         {saving && <span className="file-save-status" role="status">저장 중</span>}
         {saved && !draft && <span className="file-save-status" role="status">저장됨</span>}
         <div className="file-preview-actions">
+          {lsp?.kind === 'unavailable' && <button type="button" className="file-lsp-status is-unavailable"
+            title={lsp.message} aria-label={`언어 서버 다시 연결. ${lsp.message}`}
+            onClick={() => setLspAttempt((attempt) => attempt + 1)}>LSP 다시 연결</button>}
+          {lsp && lsp.kind !== 'unavailable' && <span className="file-lsp-status" role="status"
+            data-ready={lsp.kind === 'ready'} title={lsp.kind === 'ready' ? 'TypeScript 언어 서버 연결됨' : 'TypeScript 언어 서버 연결 중'}>
+            {lsp.kind === 'ready' ? 'LSP' : 'LSP 연결 중'}
+          </span>}
           {(draft || onDisk !== undefined) && <IconButton label="파일 저장" className="file-save-button"
             title={navigator.platform.includes('Mac') ? '파일 저장 (⌘S)' : '파일 저장 (Ctrl+S)'}
             disabled={!draft || saving || !!externalChange} onClick={() => void save()}>
@@ -137,7 +151,8 @@ function FilePane({ repositoryId, path, revision, onHide }: Props) {
         {!draft && data?.kind === 'text' && data.truncated &&
           <p className="file-preview-note" role="status">512 KB를 넘는 파일은 앞부분만 읽기 전용으로 표시합니다.</p>}
         <Suspense fallback={<p className="file-preview-message" role="status">파일을 여는 중</p>}>
-          <FileText path={path} title={name} text={text} readOnly={!draft && onDisk === undefined}
+          <FileText repositoryId={repositoryId} path={path} title={name} text={text} readOnly={!draft && onDisk === undefined}
+            position={position} savedFile={savedFile} lspAttempt={lspAttempt} onLspStatus={setLsp} onDefinition={onDefinition}
             onChange={changeText} onSave={() => void save()} />
         </Suspense>
       </>}

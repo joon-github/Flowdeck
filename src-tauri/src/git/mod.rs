@@ -7,6 +7,7 @@ pub mod management;
 mod operations;
 pub mod pull_requests;
 pub mod partial;
+pub mod search;
 mod status;
 
 use executor::{OUTPUT_LIMIT, execute, git};

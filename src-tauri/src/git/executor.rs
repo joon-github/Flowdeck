@@ -157,6 +157,18 @@ async fn execute_git(
     max: usize,
     index: Option<&Path>,
 ) -> Result<Output, ExecutionError> {
+    let mut command = git_command(root, path_env, arguments);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    execute_command(command, input, max).await
+}
+
+pub(super) fn git_command(
+    root: &Path,
+    path_env: &OsStr,
+    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+) -> Command {
     let mut command = Command::new("git");
     command
         .arg("--no-pager")
@@ -183,11 +195,7 @@ async fn execute_git(
         .env_remove("GIT_TRACE2")
         .env_remove("GIT_TRACE2_EVENT")
         .env_remove("GIT_TRACE2_PERF");
-
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
-    execute_command(command, input, max).await
+    command
 }
 
 pub(super) async fn execute_command(

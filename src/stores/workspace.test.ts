@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSidebarToggle, latestStatus, nextSidebar, projectLayout, useWorkspace } from './workspace';
+import { isSidebarToggle, isTerminalToggle, latestStatus, nextSidebar, projectLayout, useWorkspace } from './workspace';
 import type { GitStatus, Repository } from '../services/tauri/types';
 
 const baseline: GitStatus = {
@@ -49,6 +49,8 @@ describe('workspace state', () => {
     expect(isSidebarToggle({ ...shortcut, key: 'B', metaKey: false, ctrlKey: true })).toBe(true);
     expect(isSidebarToggle({ ...shortcut, shiftKey: true })).toBe(false);
     expect(isSidebarToggle({ ...shortcut, repeat: true })).toBe(false);
+    expect(isTerminalToggle({ ...shortcut, key: 'j' })).toBe(true);
+    expect(isTerminalToggle({ ...shortcut, key: 'j', metaKey: false, ctrlKey: true })).toBe(false);
     expect(nextSidebar(true)).toEqual({ sidebar: false });
     expect(nextSidebar(false)).toEqual({ sidebar: true, expanded: false });
   });

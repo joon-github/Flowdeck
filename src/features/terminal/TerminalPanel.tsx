@@ -49,6 +49,7 @@ interface Props {
   expanded: boolean
   dock?: TerminalDockProps
   onToggleExpanded: () => void
+  onClose?: () => void
   onRunningChange: (repositoryId: string, running: boolean) => void
   agentCommands: AgentCommands
   onNotice: (message: string) => void
@@ -68,7 +69,7 @@ function sessionHint(session: TerminalSession) {
   return `${session.title} · 실행 중 · ${session.cwd}`
 }
 
-export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggleExpanded, onRunningChange, agentCommands, onNotice, onError }: Props) {
+export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggleExpanded, onClose, onRunningChange, agentCommands, onNotice, onError }: Props) {
   const { sessions, primaryId, secondaryId, focusedId } = useTerminalWorkspace(repositoryId)
   const fontSize = useWorkspace((state) => state.preferences.terminalFontSize)
   const adjustFontSize = useWorkspace((state) => state.adjustTerminalFontSize)
@@ -405,6 +406,11 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
           <button type="button" className="gw-terminal-icon" aria-label={expanded ? '터미널 복원' : '터미널 확장'} title={expanded ? '터미널 복원' : '터미널 확장'} onClick={onToggleExpanded}>
             {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
+          {onClose && (
+            <button type="button" className="gw-terminal-icon" aria-label="터미널 닫기" title="터미널 닫기 (⌘J)" onClick={onClose}>
+              <X size={14} />
+            </button>
+          )}
         </div>
       </div>
 

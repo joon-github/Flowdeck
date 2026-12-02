@@ -157,7 +157,7 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
           <ArrowUp size={15} aria-hidden="true" />
         </button>
         <button type="button" className="home-console-toggle" aria-expanded={open} aria-controls="home-console-terminal"
-          aria-label={open ? '콘솔 접기' : '콘솔 펼치기'} title={`${open ? '콘솔 접기' : '콘솔 펼치기'} (Ctrl+\`)`} onClick={() => onOpenChange(!open)}>
+          aria-label={open ? '콘솔 접기' : '콘솔 펼치기'} title={`${open ? '콘솔 접기' : '콘솔 펼치기'} (⌘J)`} onClick={() => onOpenChange(!open)}>
           {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
         </button>
       </form>

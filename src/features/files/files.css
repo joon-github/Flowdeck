@@ -25,6 +25,25 @@
 .file-panel-header h2 { flex: 1; min-width: 0; font-size: 13px; font-weight: 650; }
 .file-panel-header .icon-button { width: 25px; height: 25px; }
 .file-preview-actions { display: flex; flex: none; gap: 2px; }
+.file-lsp-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 6px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.file-lsp-status[data-ready="true"]::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  content: '';
+}
+.file-lsp-status.is-unavailable { color: var(--warning); }
+.file-lsp-status.is-unavailable:hover { background: var(--hover); }
 .file-dirty-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--warning); }
 .file-save-status { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .file-preview-actions .file-save-button:not(:disabled) { color: var(--accent); }
@@ -76,6 +95,21 @@
 .file-preview-editor,
 .file-preview-image { flex: 1; min-height: 0; }
 .file-preview-editor .cm-content[contenteditable="true"] { caret-color: var(--accent); }
+.file-preview-editor .cm-tooltip {
+  border-color: var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+}
+.file-preview-editor .cm-tooltip-autocomplete ul li[aria-selected] {
+  background: var(--selection);
+  color: var(--text);
+}
+.file-preview-editor :is(.cm-lsp-documentation, .cm-tooltip-lint) {
+  max-width: min(420px, 80vw);
+  overflow-wrap: anywhere;
+}
+.file-preview-editor .cm-lsp-documentation pre { white-space: pre-wrap; }
 
 .file-preview-image {
   display: grid;

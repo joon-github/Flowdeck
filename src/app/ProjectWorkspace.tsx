@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { Files, FolderOpen, GitBranch, GitPullRequest, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, SquareTerminal } from 'lucide-react';
+import { Files, FolderOpen, GitBranch, GitPullRequest, History as HistoryIcon, PanelBottom, PanelLeftClose, PanelTopOpen, Search, SquareTerminal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import type { GroupImperativeHandle } from 'react-resizable-panels';
@@ -10,13 +10,17 @@ import { GitStatusBar } from '../features/branch/GitStatusBar';
 import { HistoryDiff, HistoryList } from '../features/history/History';
 import { FileExplorer } from '../features/files/FileExplorer';
 import { FilePreview } from '../features/files/FilePreview';
+import type { FilePosition } from '../features/editor/lsp-support';
+import { isQuickOpenShortcut, isTextSearchShortcut } from '../features/search/fuzzy';
+import { QuickOpen } from '../features/search/QuickOpen';
+import { SearchPanel } from '../features/search/SearchPanel';
 import { Settings } from '../features/settings/Settings';
 import { usePanelDock } from '../features/workspace/PanelDock';
 import type { DockPanel } from '../features/workspace/PanelDock';
 import { IconButton } from '../components/ui/IconButton';
 import { api, errorMessage } from '../services/tauri/client';
 import type { ConflictResolution, DiffKind, DockPosition, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
-import { isSidebarToggle, nextSidebar, projectState, useWorkspace } from '../stores/workspace';
+import { isSidebarToggle, isTerminalToggle, nextSidebar, projectState, useWorkspace } from '../stores/workspace';
 
 const TerminalPanel = lazy(() => import('../features/terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })));
 
@@ -60,10 +64,13 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   const setRunning = useWorkspace((state) => state.setRunning);
   const { layout, selection, commitMessage } = projectState(saved);
   const [statusError, setStatusError] = useState(false);
-  const [activity, setActivity] = useState<'files' | 'git' | 'history'>('git');
+  const [activity, setActivity] = useState<'files' | 'search' | 'git' | 'history'>('git');
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [searchFocus, setSearchFocus] = useState(0);
   const [pullOpen, setPullOpen] = useState(false);
   const [commit, setCommit] = useState<string | null>(null);
   const [file, setFile] = useState<string | null>(null);
+  const [filePosition, setFilePosition] = useState<FilePosition>();
   const workspaceArea = useRef<HTMLDivElement>(null);
   const workspaceGroup = useRef<GroupImperativeHandle>(null);
   const workarea = useRef<HTMLDivElement>(null);
@@ -183,23 +190,56 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (workspaceHidden || pullOpen || !isSidebarToggle(event)) return;
+      if (workspaceHidden) return;
+      if (isQuickOpenShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setQuickOpen(true);
+        return;
+      }
+      if (isTextSearchShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPullOpen(false);
+        setActivity('search');
+        setSearchFocus((count) => count + 1);
+        editLayout(id, { sidebar: true, expanded: false });
+        return;
+      }
+      if (isTerminalToggle(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPullOpen(false);
+        editLayout(id, { terminal: pullOpen || !terminal, expanded: false });
+        return;
+      }
+      if (pullOpen || !isSidebarToggle(event)) return;
       event.preventDefault();
       event.stopPropagation();
       editLayout(id, nextSidebar(sidebar));
     }
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [editLayout, id, pullOpen, sidebar, workspaceHidden]);
+  }, [editLayout, id, pullOpen, sidebar, terminal, workspaceHidden]);
 
   const hideDiff = () => editLayout(id, { diff: false });
-  function openWorkspaceFile(path: string) {
+  function openWorkspaceFile(path: string, position?: FilePosition) {
     setActivity('files');
     setFile(path);
+    setFilePosition(position);
     editLayout(id, { sidebar: true, diff: true, expanded: false });
   }
-  const diffContent = activity === 'files'
-    ? <FilePreview repositoryId={id} path={file} revision={status?.revision} onHide={hideDiff} />
+  function showFile(path: string, position?: FilePosition) {
+    setPullOpen(false);
+    setFile(path);
+    setFilePosition(position);
+    if (activity !== 'search') setActivity('files');
+    editLayout(id, { diff: true, expanded: false });
+  }
+  const previewing = activity === 'files' || activity === 'search';
+  const diffContent = previewing
+    ? <FilePreview repositoryId={id} path={file} position={filePosition} revision={status?.revision}
+        onDefinition={openWorkspaceFile} onHide={hideDiff} />
     : activity === 'history' ? <HistoryDiff id={id} hash={commit} />
     : selection?.kind === 'conflict'
       ? <Suspense fallback={<div className="panel-loading" role="status">충돌 편집기를 여는 중</div>}>
@@ -216,7 +256,8 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
       {!workspaceHidden && <Suspense fallback={<div className="panel-loading" role="status">터미널 패널을 여는 중</div>}>
         <TerminalPanel repositoryId={id} rootPath={repository.rootPath} expanded={layout.expanded} agentCommands={agentCommands}
           dock={{ position: terminalPosition, onPositionChange: (position) => dockPanel('terminal', position) }}
-          onToggleExpanded={() => editLayout(id, { expanded: !layout.expanded })} onRunningChange={setRunning} onNotice={onNotice} onError={onError} />
+          onToggleExpanded={() => editLayout(id, { expanded: !layout.expanded })}
+          onClose={() => editLayout(id, { terminal: false, expanded: false })} onRunningChange={setRunning} onNotice={onNotice} onError={onError} />
       </Suspense>}
     </Panel>,
   ];
@@ -228,6 +269,7 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
     sidebar && <Panel key="sidebar" id="sidebar" minSize={sidebarHorizontal ? '225px' : '145px'} maxSize="48%" className="workspace-sidebar">
       {activity === 'files' ? <FileExplorer repositoryId={id} selected={file} revision={status?.revision}
         onSelect={openWorkspaceFile} />
+        : activity === 'search' ? <SearchPanel repositoryId={id} revision={status?.revision} focusRequest={searchFocus} onOpen={showFile} />
         : activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision} />
         : <SourceControl {...view} onOpenFile={openWorkspaceFile} management={
           <Suspense fallback={null}>
@@ -250,7 +292,7 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
           </Group>
         ) : (
           <div className="blank-workarea">
-            <IconButton label={activity === 'files' ? '파일 미리보기 열기' : 'Diff 열기'} onClick={() => editLayout(id, { diff: true })}><PanelLeftClose size={20} /></IconButton>
+            <IconButton label={previewing ? '파일 미리보기 열기' : 'Diff 열기'} onClick={() => editLayout(id, { diff: true })}><PanelLeftClose size={20} /></IconButton>
             <IconButton label="터미널 열기" onClick={() => editLayout(id, { terminal: true })}><PanelBottom size={20} /></IconButton>
           </div>
         )}
@@ -260,18 +302,21 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
 
   return (
     <>
+      {!workspaceHidden && <QuickOpen repositoryId={id} open={quickOpen} onOpenChange={setQuickOpen} onSelect={(path) => showFile(path)} />}
       <div className="workspace-core" onPointerDown={panelDock.start} onClickCapture={panelDock.blockDragClick}>
         <aside className="activity-bar" aria-label="작업 영역">
           <IconButton label={!pullOpen && sidebar && activity === 'files' ? '파일 탐색기 접기' : '파일 탐색기 열기'} aria-pressed={!pullOpen && sidebar && activity === 'files'}
             onClick={() => { setPullOpen(false); setActivity('files'); editLayout(id, { sidebar: pullOpen || !sidebar || activity !== 'files', expanded: false }); }}><Files size={21} /></IconButton>
+          <IconButton label={!pullOpen && sidebar && activity === 'search' ? '검색 접기' : '검색 (⇧⌘F)'} aria-pressed={!pullOpen && sidebar && activity === 'search'}
+            onClick={() => { setPullOpen(false); setActivity('search'); setSearchFocus((count) => count + 1); editLayout(id, { sidebar: pullOpen || !sidebar || activity !== 'search', expanded: false }); }}><Search size={21} /></IconButton>
           <IconButton label={!pullOpen && sidebar && activity === 'git' ? '소스 제어 접기' : '소스 제어 열기'} aria-pressed={!pullOpen && sidebar && activity === 'git'}
             onClick={() => { setPullOpen(false); setActivity('git'); editLayout(id, { sidebar: pullOpen || !sidebar || activity !== 'git', expanded: false }); }}><GitBranch size={21} /></IconButton>
           <IconButton label="커밋 이력" aria-pressed={!pullOpen && sidebar && activity === 'history'}
             onClick={() => { setPullOpen(false); setActivity('history'); editLayout(id, { sidebar: pullOpen || !sidebar || activity !== 'history', expanded: false, diff: true }); }}><HistoryIcon size={21} /></IconButton>
           <IconButton label="Pull Requests" aria-pressed={pullOpen} onClick={() => setPullOpen(!pullOpen)}><GitPullRequest size={21} /></IconButton>
-          <IconButton label={`${activity === 'files' ? '파일 미리보기' : 'Diff'} ${!pullOpen && diff ? '접기' : '열기'}`} aria-pressed={!pullOpen && diff}
+          <IconButton label={`${previewing ? '파일 미리보기' : 'Diff'} ${!pullOpen && diff ? '접기' : '열기'}`} aria-pressed={!pullOpen && diff}
             onClick={() => { setPullOpen(false); editLayout(id, { diff: pullOpen || !diff, expanded: false }); }}><PanelTopOpen size={21} /></IconButton>
-          <IconButton label={!pullOpen && terminal ? '터미널 접기' : '터미널 열기'} aria-pressed={!pullOpen && terminal}
+          <IconButton label={!pullOpen && terminal ? '터미널 접기' : '터미널 열기'} title={`${!pullOpen && terminal ? '터미널 접기' : '터미널 열기'} (⌘J)`} aria-pressed={!pullOpen && terminal}
             onClick={() => { setPullOpen(false); editLayout(id, { terminal: pullOpen || !terminal, expanded: false }); }}><SquareTerminal size={21} /></IconButton>
           <div className="activity-spacer" />
           {!workspaceHidden && <Settings repository={repository} />}

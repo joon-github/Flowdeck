@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm build && node scripts/package-language-server.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -19,6 +19,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": { "language-servers/": "language-servers/" },
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": { "signingIdentity": "-" }
   }
