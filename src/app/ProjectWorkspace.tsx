@@ -193,6 +193,11 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   }, [editLayout, id, pullOpen, sidebar, workspaceHidden]);
 
   const hideDiff = () => editLayout(id, { diff: false });
+  function openWorkspaceFile(path: string) {
+    setActivity('files');
+    setFile(path);
+    editLayout(id, { sidebar: true, diff: true, expanded: false });
+  }
   const diffContent = activity === 'files'
     ? <FilePreview repositoryId={id} path={file} revision={status?.revision} onHide={hideDiff} />
     : activity === 'history' ? <HistoryDiff id={id} hash={commit} />
@@ -222,9 +227,9 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   const outerPanels = [
     sidebar && <Panel key="sidebar" id="sidebar" minSize={sidebarHorizontal ? '225px' : '145px'} maxSize="48%" className="workspace-sidebar">
       {activity === 'files' ? <FileExplorer repositoryId={id} selected={file} revision={status?.revision}
-        onSelect={(path) => { setFile(path); editLayout(id, { diff: true, expanded: false }); }} />
+        onSelect={openWorkspaceFile} />
         : activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision} />
-        : <SourceControl {...view} management={
+        : <SourceControl {...view} onOpenFile={openWorkspaceFile} management={
           <Suspense fallback={null}>
             <GitManagement repository={repository} revision={status?.revision} busy={busy} onError={onError}
               onNotice={onNotice} onOpenWorktree={openWorktree} runMutation={runMutation} registeredPaths={registeredPaths} />

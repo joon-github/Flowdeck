@@ -1,18 +1,28 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { failoverApi } from '../../services/tauri/failover'
+import type { AgentUsage, Provider } from '../../services/tauri/failover'
 import { TerminalPanel } from './TerminalPanel'
 import type { TerminalEvent } from './terminal-api'
-import { removeTerminalWorkspace, setTerminalTitle } from './terminal-runtime'
+import { removeTerminalWorkspace, setTerminalTitle, startTerminal } from './terminal-runtime'
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   close: vi.fn(),
   confirm: vi.fn(),
+  usageUpdated: undefined as ((event: { payload: AgentUsage[] }) => void) | undefined,
 }))
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: mocks.confirm }))
+vi.mock('@tauri-apps/api/event', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@tauri-apps/api/event')>(),
+  listen: async (name: string, receive: (event: { payload: AgentUsage[] }) => void) => {
+    if (name === 'agent:usage-updated') mocks.usageUpdated = receive
+    return () => undefined
+  },
+}))
 vi.mock('./TerminalPane', () => ({ TerminalPane: () => <div /> }))
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
@@ -34,11 +44,63 @@ vi.mock('./terminal-api', () => ({
   },
 }))
 
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+})
+
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   removeTerminalWorkspace('project-one')
   removeTerminalWorkspace('project-two')
   vi.clearAllMocks()
+})
+
+it('shows the active terminal account usage and updates it from the existing usage event', async () => {
+  const repositoryId = 'project-one'
+  const quota = (provider: Provider, usedPercent: number): AgentUsage => ({
+    provider, usedPercent, accountScopeId: null, authenticated: true, confidence: 'verified', source: 'official_api',
+    modelId: null, limitScope: 'account', state: 'available', remainingPercent: 100 - usedPercent,
+    resetAt: null, reason: null, updatedAt: Date.now(),
+  })
+  const claude = { ...quota('claude', 10), windows: [
+    { id: 'five_hour', label: '5시간 한도', modelId: null, usedPercent: 23, resetAt: null, exhausted: false },
+    { id: 'seven_day', label: '주간 한도', modelId: null, usedPercent: 68, resetAt: null, exhausted: false },
+    { id: 'seven_day_opus', label: '주간 한도', modelId: 'Opus', usedPercent: 98, resetAt: null, exhausted: false },
+  ] }
+  const codex = { ...quota('codex', 0), windows: [
+    { id: 'codex/primary', label: '5시간 한도', modelId: null, usedPercent: 100, resetAt: Date.now() - 1, exhausted: true },
+    { id: 'codex/secondary', label: '주간 한도', modelId: null, usedPercent: 12, resetAt: null, exhausted: false },
+  ] }
+  const status = vi.spyOn(failoverApi, 'status').mockResolvedValue([claude, codex, quota('cursor', 45)])
+  mocks.create.mockImplementation(async (id, kind) => ({
+    id: `session-${kind}`, repositoryId: id, title: kind, type: kind, status: 'running',
+  }))
+  const ignore = () => undefined
+  try {
+    render(<TerminalPanel repositoryId={repositoryId} expanded={false} onToggleExpanded={ignore}
+      onRunningChange={ignore} agentCommands={{}} onNotice={ignore} onError={ignore} />)
+    await act(async () => { await startTerminal(repositoryId, 'claude', null) })
+    expect((await screen.findByRole('meter', { name: 'Claude Code 사용량' })).getAttribute('aria-valuenow')).toBe('68')
+
+    await act(async () => { await startTerminal(repositoryId, 'codex', null, true) })
+    expect(screen.getByRole('meter', { name: 'Codex 사용량' }).getAttribute('aria-valuenow')).toBe('12')
+    fireEvent.click(screen.getByRole('tab', { name: 'claude' }))
+    expect(screen.getByRole('meter', { name: 'Claude Code 사용량' })).toBeTruthy()
+    await act(async () => { await startTerminal(repositoryId, 'cursor', null) })
+    expect(screen.getByRole('meter', { name: 'Cursor Agent 사용량' }).getAttribute('aria-valuenow')).toBe('45')
+    act(() => mocks.usageUpdated?.({ payload: [quota('cursor', 83)] }))
+    expect(screen.getByRole('meter', { name: 'Cursor Agent 사용량' }).getAttribute('aria-valuenow')).toBe('83')
+    await act(async () => { await startTerminal(repositoryId, 'shell', null) })
+    expect(screen.queryByRole('meter')).toBeNull()
+  } finally {
+    act(() => mocks.usageUpdated?.({ payload: [] }))
+    status.mockRestore()
+  }
 })
 
 it('retains a project terminal and reports its exit while the project is inactive', async () => {

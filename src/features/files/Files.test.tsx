@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { projectLayout, useWorkspace } from '../../stores/workspace';
-import type { Repository } from '../../services/tauri/types';
+import type { GitStatus, Repository } from '../../services/tauri/types';
 import { FilePreview } from './FilePreview';
 import { useFileDrafts } from './drafts';
 
@@ -29,6 +29,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   invoke.mockReset();
   useFileDrafts.setState(new Map(), true);
   useWorkspace.setState(useWorkspace.getInitialState());
@@ -87,6 +88,48 @@ it('browses folders lazily and opens file contents in the workspace', async () =
 
   await user.click(screen.getByRole('button', { name: '파일 탐색기 열기' }));
   expect(await screen.findByRole('img', { name: 'logo.png' })).toBeTruthy();
+});
+
+it('opens the diff on click and the selected worktree file on double-click', async () => {
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+    return this.classList.contains('gw-changes__scroll') ? 250 : 0;
+  });
+  const changed = { path: 'src/renamed.ts', originalPath: 'src/main.ts', indexStatus: '.', workTreeStatus: 'R' };
+  const deleted = { path: 'removed.ts', indexStatus: '.', workTreeStatus: 'D' };
+  const status: GitStatus = {
+    repositoryId: repository.id, branch: 'main', upstream: null, ahead: null, behind: null,
+    staged: [], unstaged: [changed, deleted], untracked: [], conflicts: [],
+    isDetachedHead: false, isUnborn: false, revision: 1,
+  };
+  invoke.mockImplementation(async (command, args) => {
+    if (command === 'git_diff') return { before: '', after: '', patch: '', binary: false, tooLarge: false };
+    if (command === 'repository_list_directory') return args.path === ''
+      ? [{ name: 'src', kind: 'directory' }] : [{ name: 'renamed.ts', kind: 'file' }];
+    if (command === 'repository_preview_file') return { kind: 'text', text: 'const renamed = true;', truncated: false };
+    return [];
+  });
+  useWorkspace.getState().initialize([repository], {
+    projects: { [repository.id]: { commitMessage: '', selection: null, layout: projectLayout({ sidebar: true, terminal: false, diff: false }) } },
+  });
+  useWorkspace.getState().putStatus(status);
+  const user = userEvent.setup();
+  const ignore = () => {};
+  render(<ProjectWorkspace repository={repository} onError={ignore} onNotice={ignore} />);
+
+  const row = await screen.findByRole('button', { name: 'src/renamed.ts, Renamed' });
+  await user.click(row);
+  expect(await screen.findByRole('region', { name: 'Diff viewer' })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith('git_diff', {
+    repositoryId: repository.id, path: changed.path, originalPath: changed.originalPath, kind: 'unstaged',
+  });
+  await user.dblClick(screen.getByRole('button', { name: 'removed.ts, Deleted' }));
+  expect(screen.queryByRole('region', { name: '파일 탐색기' })).toBeNull();
+
+  await user.dblClick(row);
+  expect((await screen.findByLabelText('renamed.ts 내용')).getAttribute('contenteditable')).toBe('true');
+  const explorer = within(screen.getByRole('region', { name: '파일 탐색기' }));
+  expect((await explorer.findByRole('button', { name: 'renamed.ts' })).getAttribute('aria-current')).toBe('true');
+  expect(invoke).toHaveBeenCalledWith('repository_preview_file', { repositoryId: repository.id, path: changed.path });
 });
 
 it('keeps the local draft when the disk changes before a keyboard save', async () => {

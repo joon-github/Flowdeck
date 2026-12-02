@@ -2,7 +2,7 @@ import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ask } from '@tauri-apps/plugin-dialog'
 import {
-  ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FileCode2,
+  ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FileCode2, FilePenLine,
   FolderOpen, Minus, Plus, RotateCcw,
 } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
@@ -26,8 +26,10 @@ type ListRow =
   | { key: string; group: ChangeGroup }
   | { key: string; change: ChangeRow }
 
-export function ChangeList(props: GitViewProps) {
-  const { repository, status, selection, separateUntracked, busy, onSelect, onOperation, onError } = props
+export type ChangeListProps = GitViewProps & { onOpenFile?: (path: string) => void }
+
+export function ChangeList(props: ChangeListProps) {
+  const { repository, status, selection, separateUntracked, busy, onSelect, onOpenFile, onOperation, onError } = props
   const [collapsed, setCollapsed] = useState<Partial<Record<ChangeGroup['id'], boolean>>>({})
   const scroller = useRef<HTMLDivElement>(null)
   const groups = useMemo(() => buildChangeGroups(status, separateUntracked), [status, separateUntracked])
@@ -54,7 +56,7 @@ export function ChangeList(props: GitViewProps) {
     if (accepted) await onOperation({ type: 'discard', path })
   }
 
-  function renderFile({ selection: file, code }: ChangeRow) {
+  function renderFile({ selection: file, code, presentInWorktree }: ChangeRow) {
     const { path, originalPath, kind } = file
     const slash = path.lastIndexOf('/')
     const name = path.slice(slash + 1)
@@ -62,6 +64,7 @@ export function ChangeList(props: GitViewProps) {
     const selected = selectionMatches(selection, file)
     const staged = kind === 'staged'
     const stageLabel = staged ? 'Unstage file' : 'Stage file'
+    const openFile = presentInWorktree && onOpenFile ? () => onOpenFile(path) : undefined
     const apply = () => onOperation({ type: staged ? 'unstage' : 'stage', path, originalPath })
     const invoke = (action: () => Promise<unknown>) => { void action().catch((error) => onError(String(error))) }
 
@@ -73,7 +76,8 @@ export function ChangeList(props: GitViewProps) {
           title={originalPath ? `${originalPath} → ${path}` : path}
           aria-label={`${path}, ${staged ? 'staged ' : ''}${statusNames[code] ?? code}`}
           aria-pressed={selected}
-          onClick={() => onSelect(file)}
+          onClick={(event) => { if (!openFile || event.detail < 2) onSelect(file) }}
+          onDoubleClick={openFile}
         >
           <FileCode2 size={14} className="gw-changes__file-icon" aria-hidden />
           <span className="gw-changes__filename">{name}</span>
@@ -90,6 +94,7 @@ export function ChangeList(props: GitViewProps) {
             <Dropdown.Portal>
               <Dropdown.Content className="gw-git-menu" align="end" sideOffset={4}>
                 <Dropdown.Item className="gw-git-item" onSelect={() => onSelect(file)}><FileCode2 size={14} /> Open Diff</Dropdown.Item>
+                {openFile && <Dropdown.Item className="gw-git-item" onSelect={openFile}><FilePenLine size={14} /> Open in File Explorer</Dropdown.Item>}
                 <Dropdown.Item className="gw-git-item" disabled={busy} onSelect={() => void apply()}>
                   {staged ? <Minus size={14} /> : <Plus size={14} />} {stageLabel}
                 </Dropdown.Item>

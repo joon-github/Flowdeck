@@ -5,6 +5,7 @@ type GroupId = 'conflicts' | 'staged' | 'changes' | 'untracked'
 export interface ChangeRow {
   selection: FileSelection
   code: string
+  presentInWorktree: boolean
 }
 
 export interface ChangeGroup {
@@ -22,6 +23,9 @@ function rows(files: GitFile[], kind: FileSelection['kind']): ChangeRow[] {
       untracked: 'U',
       conflict: '!',
     }[kind],
+    presentInWorktree: kind === 'conflict'
+      ? file.indexStatus !== 'D' || file.workTreeStatus !== 'D'
+      : file.workTreeStatus !== 'D' && (kind !== 'staged' || file.indexStatus !== 'D'),
   }))
 }
 

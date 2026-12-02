@@ -30,6 +30,7 @@ import {
 import { useTerminalTabDrag } from './useTerminalTabDrag'
 import { TerminalDockControl } from './TerminalDockControl'
 import type { TerminalDockProps } from './TerminalDockControl'
+import { TerminalUsage, terminalUsageProvider } from './TerminalUsage'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
@@ -102,6 +103,10 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
   const interactiveTerminals = useRef(new Map<string, string>())
   const main = sessions.find((session) => session.id === primaryId)
   const secondary = sessions.find((session) => session.id === secondaryId)
+  const focused = sessions.find((session) => session.id === focusedId) ?? main
+  const usageProvider = activeTask
+    ? activeTask.activeAgent ?? activeTask.attempts.at(-1)?.provider
+    : terminalUsageProvider(focused)
   const layoutKey = `gitworkspace-terminal-split:${repositoryId}`
 
   useEffect(() => {
@@ -343,6 +348,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
     >
       <div className="gw-terminal-bar" data-workspace-dock-header={dock ? 'terminal' : undefined}>
         {dock ? <TerminalDockControl {...dock} /> : <span className="gw-terminal-label">터미널</span>}
+        {usageProvider && <TerminalUsage provider={usageProvider} status={managed.usage.find(({ provider }) => provider === usageProvider)} />}
         <div className="gw-terminal-actions">
           <ServerLauncher repositoryId={repositoryId} sessions={sessions} disabled={launching}
             onActivate={() => managed.select(repositoryId)} onError={onError} />

@@ -4,11 +4,11 @@ import { Check, ChevronDown, GitCommitHorizontal, History, RefreshCw } from 'luc
 import { CommitMessageControls } from '../ai/CommitMessageControls'
 import { useRef } from 'react'
 import type { ReactNode } from 'react'
-import type { GitViewProps } from '../../services/tauri/types'
 import { ChangeList } from './ChangeList'
+import type { ChangeListProps } from './ChangeList'
 import './source-control.css'
 
-export function SourceControl(props: GitViewProps & { management?: ReactNode }) {
+export function SourceControl(props: ChangeListProps & { management?: ReactNode }) {
   const {
     repository, status, commitMessage, busy, onCommitMessage, onOperation, onRefresh, onError,
   } = props
