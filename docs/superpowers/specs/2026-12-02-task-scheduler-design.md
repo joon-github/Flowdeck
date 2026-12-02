@@ -155,7 +155,7 @@ due 예약 처리
    - 그 외(저장소 없음, Auto Agent 비허용, Agent 미인증·미설치, 사용량 소진(직접 지정 Agent)) → `failed` + 이유 + OS 알림.
 4. 검증 통과 → §10 실행.
 
-실행 시간 제한: 실행 기록이 `running`(Manager job이 살아 있음)인 누적 시간이 아니라 `started_at`부터의 경과 시간이 `max_runtime_minutes`를 넘고 아직 job이 살아 있으면 `Manager::stop(Stop::Pause)`로 일시 중지하고 `failed`("실행 시간 제한 초과, 작업은 일시 중지되어 재개 가능")로 고정한다. `awaiting_user`(AwaitingUser·WaitingForQuota·Paused)는 job이 없어 Agent가 자원을 쓰지 않으므로 제한하지 않는다. Pause는 Git 변경을 보존한다. 루프 대기 시간 계산에 실행 중 기록의 제한 시각도 포함한다.
+실행 시간 제한: 실행 기록이 `running`(Manager job이 살아 있음)인 누적 시간이 아니라 `started_at`부터의 경과 시간이 `max_runtime_minutes`를 넘고 아직 job이 살아 있으면 `Manager::stop(Stop::Pause)`로 일시 중지하고 `failed`("실행 시간 제한 초과, 작업은 일시 중지되어 재개 가능")로 고정한다. `awaiting_user`(AwaitingUser·WaitingForQuota·Paused)는 job이 없어 Agent가 자원을 쓰지 않으므로 제한하지 않는다. 한 번이라도 `awaiting_user`를 거친 실행은 사용자가 재개한 작업이므로 이후 실행 시간 제한을 영구히 면제한다(`limit_waived`, 구현 중 결정 — 재개 직후 다시 일시 중지되는 문제 방지). Pause는 Git 변경을 보존한다. 루프 대기 시간 계산에 실행 중 기록의 제한 시각도 포함한다.
 
 재시도: Agent 실패는 Manager의 Failover(최대 6시도·2전환)가 담당하므로 Scheduler는 추가 재시도하지 않는다. 사전 검증 대기(3번)만 30분 한도로 재검사한다.
 
@@ -195,7 +195,7 @@ due 예약 처리
 | `schedule_delete` | id | 예약과 기록 제거. 실행 중 Managed Task는 종료하지 않고 남긴다 |
 
 저장소 제거: 실행 전 검증에서 저장소가 없으면 해당 예약을 `failed` 기록 + 알림 1회 후 **비활성화**한다(반복 실패 알림 방지).
-| `schedule_run_now` | id | trigger manual, 동일 사전 검증·overlap 정책 |
+| `schedule_run_now` | id | trigger manual, 동일 사전 검증. 이전 실행이 미종료(overlap skip)이거나 대기 실행이 있으면 기록 없이 오류로 거부 |
 | `schedule_resolve_missed` | executionId, run: bool | Confirm 정책 응답 |
 | `schedule_executions` | id | 실행 기록 목록 |
 | `schedule_preview` | Schedule | 검증 + 다음 실행 시각 최대 3개 |

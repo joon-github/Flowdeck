@@ -30,7 +30,7 @@
 - `emit_task`는 `Manager::open`의 재시작 Paused 전환, `shutdown`, `delete`, `sweep`을 알리지 않는다. Scheduler 시작 시와 루프가 깨어날 때마다 미종료 실행을 Manager 작업과 대조(reconcile)하고, 미종료 실행이 있으면 5분마다 깨어난다. 연결된 작업이 사라지면 `cancelled`로 기록한다.
 - 변경 한 번에 `mutate`와 `tick`이 각각 저장하고 `schedule:updated`를 두 번 emit했다. 마지막으로 저장한 바이트를 `Scheduler`가 보관하고 직렬화 결과가 달라졌을 때만 저장·emit한다. emit은 락을 해제한 뒤에 한다. 잠금 순서는 항상 book 다음 saved이다.
 - 같은 예정 시각의 중복 실행을 막기 위해 `lastScheduledAt`을 처리 직전에 저장한다. 하한을 `max(last_scheduled_at 또는 start_at-1, next_run_at-1)`로 잡아 생성·수정·재활성화 이전의 발생을 누락으로 세지 않는다.
-- 예약당 `pending`을 1건으로 제한한다. 대기 중 추가 발생이나 수동 실행은 `skipped`로 기록해 이중 디스패치를 막는다. 비활성화는 대기(`pending`, `awaiting_confirmation`) 기록을 `cancelled`로 바꾼다. 이미 활성인 예약을 다시 활성화해도 `next_run_at`을 다시 계산하지 않는다.
+- 예약당 `pending`을 1건으로 제한한다. 대기 중 추가 발생은 `skipped`로 기록하고, 수동 실행은 기록 없이 오류로 거부해 이중 디스패치를 막는다. 비활성화는 대기(`pending`, `awaiting_confirmation`) 기록을 `cancelled`로 바꾼다. 이미 활성인 예약을 다시 활성화해도 `next_run_at`을 다시 계산하지 않는다.
 - 예약 수정 Popover가 목록 맨 위 행에서 위로 열려 잘렸다. 수정 Popover를 행 아래로 열도록 CSS를 바꿨다. 또한 저장소가 등록에서 사라진 예약은 수정을 막고, 최신 실행이 바뀌면 실행 기록을 다시 불러온다.
 - 한 번 종료된 기록의 `changed_files`가 반복 기록으로 덮어쓰이지 않도록 종료 상태에서 한 번만 기록한다.
 - 제한 시간을 `started_at`부터 세어 사용자가 응답 대기 뒤 재개한 실행이 1초 안에 일시 중지되고 `failed`로 고정됐다. `awaiting_user`로 한 번 전이한 실행은 `limitWaived`로 제한을 면제한다.
