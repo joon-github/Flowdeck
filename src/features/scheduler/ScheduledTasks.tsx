@@ -24,14 +24,14 @@ function formatOptional(ms: number | null, timezone: string) {
   return ms === null ? '-' : formatRunAt(ms, timezone)
 }
 
-function ExecutionHistory({ task, onOpen, onError }: { task: ScheduledTask; onOpen: OpenAgent; onError: (message: string) => void }) {
+function ExecutionHistory({ task, version, onOpen, onError }: { task: ScheduledTask; version: string; onOpen: OpenAgent; onError: (message: string) => void }) {
   const [rows, setRows] = useState<ScheduledTaskExecution[]>()
   useEffect(() => {
     let active = true
     scheduleApi.executions(task.id).then((loaded) => { if (active) setRows(loaded) })
       .catch((reason: unknown) => { if (active) onError(errorMessage(reason)) })
     return () => { active = false }
-  }, [task.id, onError])
+  }, [task.id, version, onError])
   if (!rows) return <p className="scheduled-muted">불러오는 중</p>
   if (!rows.length) return <p className="scheduled-muted">실행 기록이 없습니다.</p>
   return <ul className="scheduled-history">
@@ -105,7 +105,7 @@ function Row({ task, latest, repository, onOpen, onError }: {
       <span className="scheduled-actions">
         <button type="button" aria-label="지금 실행" title="지금 실행" disabled={pending}
           onClick={() => void run(() => scheduleApi.runNow(task.id))}><PlayCircle size={15} aria-hidden="true" /></button>
-        <button type="button" aria-label="수정" title="수정" onClick={() => setEditing(true)}>
+        <button type="button" aria-label="수정" title={repository ? '수정' : '등록된 저장소를 찾을 수 없습니다'} disabled={!repository} onClick={() => setEditing(true)}>
           <Pencil size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={task.enabled ? '일시 중지' : '활성화'} title={task.enabled ? '일시 중지' : '활성화'}
           disabled={pending} onClick={() => void toggle()}>
@@ -126,7 +126,7 @@ function Row({ task, latest, repository, onOpen, onError }: {
       <button type="button" disabled={pending} onClick={() => void run(() => scheduleApi.resolveMissed(awaiting.id, true))}>놓친 일정 실행</button>
       <button type="button" disabled={pending} onClick={() => void run(() => scheduleApi.resolveMissed(awaiting.id, false))}>건너뛰기</button>
     </div>}
-    {historyOpen && <ExecutionHistory task={task} onOpen={onOpen} onError={onError} />}
+    {historyOpen && <ExecutionHistory task={task} version={`${latest?.id}:${latest?.status}`} onOpen={onOpen} onError={onError} />}
     {editing && repository && <SchedulePopover repository={repository} agent={task.agent} prompt={task.prompt} initial={task}
       onClose={() => setEditing(false)} onSaved={() => setEditing(false)} onError={onError} />}
   </li>

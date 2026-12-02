@@ -154,3 +154,19 @@ it('lists execution history with agent switches and disables removed tasks', asy
   await user.click(opens[0])
   expect(onOpen).toHaveBeenCalledWith('repo-1', 'm1', 'managed')
 })
+
+it('reports a history load failure', async () => {
+  const user = userEvent.setup()
+  mocks.executions.mockRejectedValue('기록 실패')
+  const { onError } = setup()
+  await user.click(screen.getByRole('button', { name: '실행 기록' }))
+  await waitFor(() => expect(onError).toHaveBeenCalledWith('기록 실패'))
+})
+
+it('disables editing when the repository is missing', () => {
+  mocks.list = { schedules: [task({ repositoryId: 'gone' })], latest: [] }
+  render(<ScheduledTasks repositories={[repository]} onOpen={vi.fn()} onError={vi.fn()} />)
+  const edit = screen.getByRole('button', { name: '수정' }) as HTMLButtonElement
+  expect(edit.disabled).toBe(true)
+  expect(edit.title).toBe('등록된 저장소를 찾을 수 없습니다')
+})
