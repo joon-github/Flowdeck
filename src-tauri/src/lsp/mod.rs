@@ -58,7 +58,13 @@ impl LanguageServers {
     }
 
     pub fn close_all(&self) {
-        let tasks: Vec<_> = self.0.lock().unwrap().drain().map(|(_, server)| server.task).collect();
+        let tasks: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, server)| server.task)
+            .collect();
         tauri::async_runtime::block_on(async {
             for task in tasks {
                 let _ = task.await;
@@ -79,8 +85,8 @@ pub async fn editor_lsp_start(
     if !root.is_dir() {
         return Err("프로젝트 폴더를 찾을 수 없습니다.".into());
     }
-    let root_uri = Url::from_directory_path(&root)
-        .map_err(|_| "프로젝트 경로를 URI로 변환할 수 없습니다.")?;
+    let root_uri =
+        Url::from_directory_path(&root).map_err(|_| "프로젝트 경로를 URI로 변환할 수 없습니다.")?;
     let (cli, tsserver) = runtime_paths(&app)?;
     let node = which::which_in("node", Some(state.path_env()), std::env::temp_dir())
         .map_err(|_| "Node.js 22.22.2 이상을 설치한 뒤 다시 연결하세요.")?;
@@ -89,10 +95,21 @@ pub async fn editor_lsp_start(
     let (messages, incoming) = mpsc::channel(32);
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(serve(child, stream, incoming, stopped));
-    state.language_servers.0.lock().unwrap().insert(repository_id, Server {
-        id: id.clone(), root, tsserver, messages, _stop: stop, task,
-    });
-    Ok(Connection { id, root_uri: root_uri.into() })
+    state.language_servers.0.lock().unwrap().insert(
+        repository_id,
+        Server {
+            id: id.clone(),
+            root,
+            tsserver,
+            messages,
+            _stop: stop,
+            task,
+        },
+    );
+    Ok(Connection {
+        id,
+        root_uri: root_uri.into(),
+    })
 }
 
 #[tauri::command]
@@ -103,16 +120,24 @@ pub fn editor_lsp_send(
     message: String,
 ) -> Result<(), String> {
     let servers = state.language_servers.0.lock().unwrap();
-    let server = servers.get(&repository_id).filter(|server| server.id == id)
+    let server = servers
+        .get(&repository_id)
+        .filter(|server| server.id == id)
         .ok_or("언어 서버 연결이 종료되었습니다.")?;
     let message = client_message(&server.root, &server.tsserver, &message)?;
-    server.messages.try_send(message).map_err(|_| "언어 서버에 메시지를 보낼 수 없습니다.".into())
+    server
+        .messages
+        .try_send(message)
+        .map_err(|_| "언어 서버에 메시지를 보낼 수 없습니다.".into())
 }
 
 #[tauri::command]
 pub fn editor_lsp_stop(state: State<'_, Workspace>, repository_id: String, id: String) {
     let mut servers = state.language_servers.0.lock().unwrap();
-    if servers.get(&repository_id).is_some_and(|server| server.id == id) {
+    if servers
+        .get(&repository_id)
+        .is_some_and(|server| server.id == id)
+    {
         servers.remove(&repository_id);
     }
 }
@@ -137,7 +162,9 @@ fn runtime_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
             return Ok((cli, tsserver));
         }
     }
-    let resources = app.path().resolve("language-servers/typescript", BaseDirectory::Resource)
+    let resources = app
+        .path()
+        .resolve("language-servers/typescript", BaseDirectory::Resource)
         .map_err(|e| e.to_string())?;
     let cli = resources.join("server/cli.mjs");
     let tsserver = resources.join("typescript/lib/tsserver.js");
@@ -150,7 +177,9 @@ fn runtime_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
 
 fn spawn_server(node: &Path, cli: &Path, path: &OsStr) -> io::Result<Child> {
     let mut command = Command::new(node);
-    command.arg(cli).arg("--stdio")
+    command
+        .arg(cli)
+        .arg("--stdio")
         .current_dir(cli.parent().ok_or(ErrorKind::NotFound)?)
         .env("PATH", path)
         .env_remove("NODE_OPTIONS")
@@ -176,7 +205,9 @@ async fn serve(
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let read = async {
         while let Some(message) = read_message(&mut stdout).await? {
-            stream.send(ServerEvent::Message { message }).map_err(io::Error::other)?;
+            stream
+                .send(ServerEvent::Message { message })
+                .map_err(io::Error::other)?;
         }
         Ok::<_, io::Error>(())
     };
@@ -196,12 +227,15 @@ async fn serve(
         let _ = write_message(&mut stdin, r#"{"jsonrpc":"2.0","method":"exit"}"#).await;
         drop(stdin);
         child.wait().await
-    }).await;
+    })
+    .await;
     if !matches!(exited, Ok(Ok(_))) {
         #[cfg(unix)]
         if let Some(pid) = child.id() {
             // Terminate tsserver children together with the LSP process if it stopped responding.
-            unsafe { libc::kill(-(pid as i32), libc::SIGKILL); }
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
         }
         let _ = child.kill().await;
     }
@@ -215,14 +249,28 @@ fn uri_relative(root: &Path, uri: &str) -> Result<String, String> {
         return Err(invalid.into());
     }
     let path = url.to_file_path().map_err(|_| invalid)?;
+    #[cfg(windows)]
+    let drive_path = Url::from_directory_path(root)
+        .map_err(|_| invalid)?
+        .to_file_path()
+        .map_err(|_| invalid)?;
+    #[cfg(windows)]
+    let root = drive_path.as_path();
     let relative = path.strip_prefix(root).map_err(|_| invalid)?;
     if relative.as_os_str().is_empty() {
         return Err(invalid.into());
     }
-    relative.components().map(|part| match part {
-        Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => name.to_str().ok_or(invalid),
-        _ => Err(invalid),
-    }).collect::<Result<Vec<_>, _>>().map(|parts| parts.join("/")).map_err(String::from)
+    relative
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => {
+                name.to_str().ok_or(invalid)
+            }
+            _ => Err(invalid),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|parts| parts.join("/"))
+        .map_err(String::from)
 }
 
 fn repository_file(root: &Path, uri: &str) -> Result<String, String> {
@@ -242,7 +290,12 @@ fn client_message(root: &Path, tsserver: &Path, message: &str) -> Result<String,
     if value["jsonrpc"] != "2.0" {
         return Err(invalid.into());
     }
-    let document = || value.pointer("/params/textDocument/uri").and_then(Value::as_str).ok_or(invalid);
+    let document = || {
+        value
+            .pointer("/params/textDocument/uri")
+            .and_then(Value::as_str)
+            .ok_or(invalid)
+    };
     match value.get("method").and_then(Value::as_str) {
         Some("initialize") => {
             let root_uri = Url::from_directory_path(root).map_err(|_| invalid)?;
@@ -257,9 +310,17 @@ fn client_message(root: &Path, tsserver: &Path, message: &str) -> Result<String,
             });
             return Ok(value.to_string());
         }
-        Some("textDocument/didOpen") => { repository_file(root, document()?)?; }
-        Some("textDocument/didChange" | "textDocument/didClose" | "textDocument/didSave"
-            | "textDocument/completion" | "textDocument/hover" | "textDocument/definition") => {
+        Some("textDocument/didOpen") => {
+            repository_file(root, document()?)?;
+        }
+        Some(
+            "textDocument/didChange"
+            | "textDocument/didClose"
+            | "textDocument/didSave"
+            | "textDocument/completion"
+            | "textDocument/hover"
+            | "textDocument/definition",
+        ) => {
             uri_relative(root, document()?)?;
         }
         Some("initialized" | "$/cancelRequest" | "completionItem/resolve") => {}
@@ -291,8 +352,14 @@ async fn read_message(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Op
                     if length.is_some() {
                         return Err(invalid());
                     }
-                    length = Some(value.trim().parse::<usize>().ok()
-                        .filter(|&bytes| bytes > 0 && bytes <= MAX_MESSAGE).ok_or_else(invalid)?);
+                    length = Some(
+                        value
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&bytes| bytes > 0 && bytes <= MAX_MESSAGE)
+                            .ok_or_else(invalid)?,
+                    );
                 }
             }
             line.clear();

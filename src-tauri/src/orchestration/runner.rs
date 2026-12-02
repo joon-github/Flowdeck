@@ -258,8 +258,8 @@ impl Manager {
                             );
                         }
                         for block in texts {
-                            let _ = event_app.emit(
-                                "task:output",
+                            manager.emit_output(
+                                &event_app,
                                 OutputEvent {
                                     task_id: event_task.id.clone(),
                                     repository_id: event_task.repository_id.clone(),

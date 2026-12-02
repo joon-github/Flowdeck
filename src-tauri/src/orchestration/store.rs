@@ -1,4 +1,4 @@
-use super::model::{Settings, Task, Usage};
+use super::model::{OutputBlock, Settings, Task, Usage};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -153,4 +153,78 @@ pub fn context(directory: &Path, task: &Task, handoff_id: &str) -> Result<String
         .join("context.md");
     let result = fs::read_to_string(path).map_err(|error| error.to_string())?;
     Ok(crate::context::redact(&result))
+}
+
+const OUTPUT_FILE: &str = "output.jsonl";
+const OUTPUT_COMPACT_BYTES: u64 = 512 * 1024;
+const OUTPUT_KEEP_BYTES: usize = 128 * 1024;
+const OUTPUT_READ_ENTRIES: usize = 200;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOutput {
+    pub attempt_id: String,
+    #[serde(flatten)]
+    pub block: OutputBlock,
+}
+
+/// Appends one conversation block so the task pane can show it again after a restart.
+pub fn append_output(directory: &Path, id: &str, attempt_id: &str, block: &OutputBlock) -> Result<(), String> {
+    let dir = task_dir(directory, id)?;
+    private_dir(&dir)?;
+    let path = dir.join(OUTPUT_FILE);
+    let mut line = serde_json::to_vec(&StoredOutput {
+        attempt_id: attempt_id.into(),
+        block: block.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|error| error.to_string())?;
+    file.write_all(&line).map_err(|error| error.to_string())?;
+    let size = file.metadata().map_err(|error| error.to_string())?.len();
+    drop(file);
+    if size > OUTPUT_COMPACT_BYTES {
+        let lines = output_lines(&path)?;
+        let mut kept = 0;
+        let start = lines
+            .iter()
+            .rposition(|line| {
+                kept += line.len() + 1;
+                kept > OUTPUT_KEEP_BYTES
+            })
+            .map_or(0, |index| index + 1);
+        let mut contents = lines[start..].join("\n");
+        contents.push('\n');
+        atomic_write(&path, contents.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn output(directory: &Path, id: &str) -> Result<Vec<StoredOutput>, String> {
+    let path = task_dir(directory, id)?.join(OUTPUT_FILE);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let entries: Vec<StoredOutput> = output_lines(&path)?
+        .iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let skip = entries.len().saturating_sub(OUTPUT_READ_ENTRIES);
+    Ok(entries.into_iter().skip(skip).collect())
+}
+
+fn output_lines(path: &Path) -> Result<Vec<String>, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
 }

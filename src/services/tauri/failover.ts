@@ -93,6 +93,8 @@ export interface TaskOutput {
   kind: 'assistant' | 'user' | 'status'
 }
 
+export type StoredOutput = Pick<TaskOutput, 'attemptId' | 'kind' | 'text'>
+
 export type ActivityPhase = 'running' | 'thinking' | 'responding' | 'tool'
 
 export interface TaskActivity {
@@ -160,6 +162,7 @@ export const failoverApi = {
   pause: (repositoryId: string, taskId: string) => invoke<void>('failover_pause', { repositoryId, taskId }),
   cancel: (repositoryId: string, taskId: string) => invoke<void>('failover_cancel', { repositoryId, taskId }),
   switchAgent: (repositoryId: string, taskId: string, provider: Provider) => invoke<void>('failover_switch_agent', { repositoryId, taskId, provider }),
+  readOutput: (repositoryId: string, taskId: string) => invoke<StoredOutput[]>('failover_read_output', { repositoryId, taskId }),
   readContext: (repositoryId: string, taskId: string, handoffId: string) => invoke<string>('failover_read_context', { repositoryId, taskId, handoffId }),
   deleteTask: (repositoryId: string, taskId: string) => invoke<void>('failover_delete_task', { repositoryId, taskId, confirmed: true }),
 }

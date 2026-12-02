@@ -154,6 +154,7 @@ pub fn run() {
             failover_commands::failover_cancel,
             failover_commands::failover_switch_agent,
             failover_commands::failover_read_context,
+            failover_commands::failover_read_output,
             failover_commands::failover_delete_task,
             terminal_commands::terminal_create,
             terminal_commands::terminal_write,

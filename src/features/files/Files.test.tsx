@@ -176,6 +176,26 @@ it('saves later edits against the new disk contents after an in-flight save', as
   });
 });
 
+it.each([
+  { path: 'index.html', source: '<section>\n  <p>안쪽 내용</p>\n</section>\n', hidden: '안쪽 내용' },
+  { path: 'main.ts', source: 'function greet() {\n  return "hello";\n}\n', hidden: 'return' },
+  { path: 'README.md', source: '# 첫 섹션\n\n섹션 본문\n\n# 다음 섹션\n', hidden: '섹션 본문' },
+])('folds and unfolds a block in $path without changing the document', async ({ path, source, hidden }) => {
+  invoke.mockResolvedValue({ kind: 'text', text: source, truncated: false });
+  render(<FilePreview repositoryId={repository.id} path={path} onHide={() => {}} />);
+
+  const content = await screen.findByLabelText(`${path} 내용`);
+  fireEvent.click(await screen.findByTitle('코드 접기'));
+  expect(content.textContent).not.toContain(hidden);
+
+  const editor = content.closest<HTMLElement>('.cm-editor');
+  expect(editor && EditorView.findFromDOM(editor)?.state.doc.toString()).toBe(source);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '파일 저장' }).disabled).toBe(true);
+
+  fireEvent.click(screen.getByTitle('접힌 코드 펼치기'));
+  expect(content.textContent).toContain(hidden);
+});
+
 function edit(content: HTMLElement, insert: string) {
   const editor = content.closest<HTMLElement>('.cm-editor');
   const view = editor && EditorView.findFromDOM(editor);

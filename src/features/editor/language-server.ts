@@ -3,6 +3,7 @@ import { Prec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { errorMessage } from '../../services/tauri/client';
 import { editorLspApi } from '../../services/tauri/editor-lsp';
+import { lspFileUri } from './lsp-support';
 import type { FilePosition, LspStatus } from './lsp-support';
 
 type ReadyServer = { kind: 'ready'; client: LSPClient; rootUri: string };
@@ -13,11 +14,10 @@ const servers = new Map<string, RepositoryServer>();
 const idleTimeout = 30_000;
 
 class RepositoryServer {
-  listeners = new Set<Listener>();
-  idle?: ReturnType<typeof setTimeout>;
+  private listeners = new Set<Listener>();
+  private idle?: ReturnType<typeof setTimeout>;
   private state: ServerState = { kind: 'connecting' };
   private id?: string;
-  private client?: LSPClient;
   private receive?: (message: string) => void;
   private writes = Promise.resolve();
   private closed = false;
@@ -51,8 +51,10 @@ class RepositoryServer {
     this.closed = true;
     clearTimeout(this.idle);
     if (servers.get(this.repositoryId) === this) servers.delete(this.repositoryId);
-    this.client?.disconnect();
-    if (this.id) void this.writes.then(() => editorLspApi.stop(this.repositoryId, this.id!)).catch(() => {});
+    if (this.state.kind === 'ready') this.state.client.disconnect();
+    this.receive = undefined;
+    const id = this.id;
+    if (id) void this.writes.then(() => editorLspApi.stop(this.repositoryId, id)).catch(() => {});
   }
 
   private async connect() {
@@ -69,7 +71,7 @@ class RepositoryServer {
         await editorLspApi.stop(this.repositoryId, id);
         return;
       }
-      const client = this.client = new LSPClient({
+      const client = new LSPClient({
         rootUri,
         timeout: 10_000,
         sanitizeHTML: sanitizeDocumentation,
@@ -106,7 +108,7 @@ type Definition = { uri: string; range: { start: FilePosition } }
 
 export function languageServerExtension(server: ReadyServer, repositoryId: string, path: string, language: string,
   open: (path: string, position: FilePosition) => void) {
-  const uri = new URL(path.split('/').map(encodeURIComponent).join('/'), server.rootUri).href;
+  const uri = lspFileUri(server.rootUri, path);
   let request = 0;
 
   function definition(view: EditorView, offset = view.state.selection.main.head) {

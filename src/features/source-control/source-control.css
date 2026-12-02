@@ -157,7 +157,6 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
 }
 
 .gw-changes__virtual {

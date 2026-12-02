@@ -4,13 +4,14 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { failoverApi } from '../../services/tauri/failover'
 import { currentActivity, runningTask } from './model'
-import type { AgentUsage, ApprovalList, FailoverSettings, ManagedTask, TaskActivity, TaskOutput } from '../../services/tauri/failover'
+import type { AgentUsage, ApprovalList, FailoverSettings, ManagedTask, StoredOutput, TaskActivity, TaskOutput } from '../../services/tauri/failover'
 
 type OutputEntry = Pick<TaskOutput, 'kind' | 'text'> & { id: number }
 const outputLimit = 24_000
 const maxOutputEntries = 200
 const noImages: File[] = []
 const snapshots = new Map<string, Promise<void>>()
+const storedOutputs = new Set<string>()
 const hiddenKey = 'flowdeck-hidden-tasks'
 
 function storedHidden(): string[] {
@@ -41,7 +42,7 @@ interface ManagedState {
 
 const runningObservers = new Map<string, (id: string, running: boolean) => void>()
 
-function appendOutput(entries: OutputEntry[], { kind, text }: TaskOutput) {
+function appendOutput(entries: OutputEntry[], { kind, text }: Pick<TaskOutput, 'kind' | 'text'>) {
   const entry = { id: (entries.at(-1)?.id ?? 0) + 1, kind, text }
   const oldest = Math.max(0, entries.length - maxOutputEntries + 1)
   let retainedLength = text.length
@@ -81,6 +82,7 @@ const store = create<ManagedState>((set) => ({
     const activities = { ...state.activities }
     delete tasks[id]
     delete output[id]
+    storedOutputs.delete(id)
     delete activities[id]
     const drafts = { ...state.drafts }
     delete drafts[id]
@@ -241,7 +243,26 @@ export function useManagedTasks(repositoryId: string) {
   }
 }
 
-export function useTaskOutput(id: string) {
+const sameEntry = (a: Pick<TaskOutput, 'kind' | 'text'>, b: Pick<TaskOutput, 'kind' | 'text'>) => a.kind === b.kind && a.text === b.text
+
+// Live blocks may arrive while the saved log loads; drop those already at the end of the log.
+function mergeStoredOutput(stored: StoredOutput[], live: OutputEntry[]) {
+  let overlap = Math.min(stored.length, live.length)
+  while (overlap > 0 && !live.slice(0, overlap).every((entry, index) => sameEntry(entry, stored[stored.length - overlap + index]))) overlap -= 1
+  return [...stored, ...live.slice(overlap)].reduce<OutputEntry[]>(appendOutput, [])
+}
+
+function loadStoredOutput(repositoryId: string, id: string) {
+  if (storedOutputs.has(id)) return
+  storedOutputs.add(id)
+  failoverApi.readOutput(repositoryId, id).then((stored) => {
+    if (!stored.length) return
+    store.setState((state) => ({ output: { ...state.output, [id]: mergeStoredOutput(stored, state.output[id] ?? []) } }))
+  }, () => storedOutputs.delete(id))
+}
+
+export function useTaskOutput(repositoryId: string, id: string) {
+  useEffect(() => loadStoredOutput(repositoryId, id), [repositoryId, id])
   return store((state) => state.output[id])
 }
 

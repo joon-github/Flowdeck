@@ -24,6 +24,8 @@ pub struct GitStatus {
     pub untracked: Vec<GitFile>,
     pub is_detached_head: bool,
     pub is_unborn: bool,
+    pub in_progress: Option<super::InProgress>,
+    pub head: Option<String>,
     pub revision: u64,
 }
 
@@ -61,11 +63,14 @@ pub(super) fn parse(bytes: &[u8], repository_id: &str, revision: u64) -> Result<
         untracked: Vec::new(),
         is_detached_head: false,
         is_unborn: false,
+        in_progress: None,
+        head: None,
     };
     let mut records = content.split('\0');
     while let Some(record) = records.next() {
         if let Some(value) = record.strip_prefix("# branch.oid ") {
             status.is_unborn = value == "(initial)";
+            status.head = (!status.is_unborn).then(|| value.into());
         } else if let Some(value) = record.strip_prefix("# branch.head ") {
             status.is_detached_head = value == "(detached)";
             status.branch = (!status.is_detached_head).then(|| value.into());

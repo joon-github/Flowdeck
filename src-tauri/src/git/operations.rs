@@ -1,4 +1,5 @@
 use super::diff::existing_worktree_path;
+use super::advanced::{self, ResetMode, Resolution};
 use super::executor::{OUTPUT_LIMIT, execute, git};
 use super::{remotes, status, validate_path};
 use serde::{Deserialize, Serialize};
@@ -72,6 +73,59 @@ pub enum GitOperation {
         name: String,
     },
     PreviousMessage,
+    CheckoutCommit {
+        hash: String,
+    },
+    SwitchPrevious,
+    CreateBranchAt {
+        name: String,
+        hash: String,
+        checkout: bool,
+    },
+    CherryPick {
+        hash: String,
+        #[serde(default)]
+        no_commit: bool,
+    },
+    Revert {
+        hash: String,
+    },
+    RestoreTo {
+        hash: String,
+        #[serde(default)]
+        push: bool,
+    },
+    Reset {
+        hash: String,
+        mode: ResetMode,
+        #[serde(default)]
+        force_push: bool,
+    },
+    ForcePush,
+    CreateTag {
+        name: String,
+        hash: String,
+        message: Option<String>,
+        remote: Option<String>,
+    },
+    DeleteTag {
+        name: String,
+    },
+    PushTag {
+        name: String,
+        remote: String,
+    },
+    Merge {
+        reference: String,
+        #[serde(default)]
+        no_ff: bool,
+    },
+    Rebase {
+        reference: String,
+    },
+    Resolve {
+        resolution: Resolution,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -81,7 +135,7 @@ pub struct OperationResult {
     pub committed: bool,
 }
 
-async fn validate_branch(root: &Path, path_env: &OsStr, name: &str) -> Result<(), String> {
+pub(super) async fn validate_branch(root: &Path, path_env: &OsStr, name: &str) -> Result<(), String> {
     if name.is_empty() || name.starts_with('-') || name.starts_with('@') {
         return Err("Enter a valid branch name".into());
     }
@@ -92,7 +146,7 @@ async fn validate_branch(root: &Path, path_env: &OsStr, name: &str) -> Result<()
     Ok(())
 }
 
-async fn current_branch(root: &Path, path_env: &OsStr) -> Result<String, String> {
+pub(super) async fn current_branch(root: &Path, path_env: &OsStr) -> Result<String, String> {
     let head = execute(
         root,
         path_env,
@@ -124,7 +178,7 @@ async fn has_head(root: &Path, path_env: &OsStr) -> Result<bool, String> {
     result.success().map(|_| true)
 }
 
-async fn configured_upstream(
+pub(super) async fn configured_upstream(
     root: &Path,
     path_env: &OsStr,
     branch: &str,
@@ -165,7 +219,7 @@ async fn configured_upstream(
     Ok((remote.trim_end_matches(['\n', '\r']).into(), target.into()))
 }
 
-async fn named_remote(root: &Path, path_env: &OsStr, remote: &str) -> Result<(), String> {
+pub(super) async fn named_remote(root: &Path, path_env: &OsStr, remote: &str) -> Result<(), String> {
     if remote.starts_with('-')
         || !remotes(root, path_env)
             .await?
@@ -454,6 +508,61 @@ pub async fn operate(
             git(root, path_env, ["branch", "-d", "--", &name]).await?;
             format!("Branch {name} deleted")
         }
+        GitOperation::CheckoutCommit { hash } => advanced::checkout(root, path_env, &hash).await?,
+        GitOperation::SwitchPrevious => advanced::switch_back(root, path_env).await?,
+        GitOperation::CreateBranchAt { name, hash, checkout } => {
+            advanced::branch_at(root, path_env, &name, &hash, checkout).await?
+        }
+        GitOperation::CherryPick { hash, no_commit } => {
+            committed = !no_commit;
+            advanced::cherry_pick(root, path_env, &hash, no_commit).await?
+        }
+        GitOperation::Revert { hash } => {
+            committed = true;
+            advanced::revert(root, path_env, &hash).await?
+        }
+        GitOperation::RestoreTo { hash, push: should_push } => {
+            let message = advanced::restore(root, path_env, &hash).await?;
+            committed = true;
+            if should_push {
+                match push(root, path_env).await {
+                    Ok(()) => format!("{message} 원격에 푸시했습니다."),
+                    Err(error) => format!("{message} 푸시는 실패했습니다. {error}"),
+                }
+            } else {
+                message
+            }
+        }
+        GitOperation::Reset { hash, mode, force_push } => {
+            let message = advanced::reset(root, path_env, &hash, mode).await?;
+            if force_push {
+                match advanced::force_push(root, path_env).await {
+                    Ok(pushed) => format!("{message} {pushed}"),
+                    Err(error) => format!("{message} 원격 반영은 실패했습니다. {error}"),
+                }
+            } else {
+                message
+            }
+        }
+        GitOperation::ForcePush => advanced::force_push(root, path_env).await?,
+        GitOperation::CreateTag { name, hash, message, remote } => {
+            let created = advanced::create_tag(root, path_env, &name, &hash, message.as_deref()).await?;
+            match remote {
+                Some(remote) => match advanced::push_tag(root, path_env, &name, &remote).await {
+                    Ok(pushed) => pushed,
+                    Err(error) => format!("{created} 푸시는 실패했습니다. {error}"),
+                },
+                None => created,
+            }
+        }
+        GitOperation::DeleteTag { name } => advanced::delete_tag(root, path_env, &name).await?,
+        GitOperation::PushTag { name, remote } => advanced::push_tag(root, path_env, &name, &remote).await?,
+        GitOperation::Merge { reference, no_ff } => {
+            committed = true;
+            advanced::merge(root, path_env, &reference, no_ff).await?
+        }
+        GitOperation::Rebase { reference } => advanced::rebase(root, path_env, &reference).await?,
+        GitOperation::Resolve { resolution } => advanced::resolve(root, path_env, resolution).await?,
         GitOperation::PreviousMessage => {
             let raw = git(root, path_env, ["log", "-1", "--format=%B", "HEAD", "--"]).await?;
             String::from_utf8_lossy(&raw)

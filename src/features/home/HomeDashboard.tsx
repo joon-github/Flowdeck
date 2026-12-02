@@ -46,7 +46,7 @@ function HomeReply({ task }: { task: ManagedTask }) {
   const { id, repositoryId } = task
   const reply = useTaskPrompt(id)
   const images = useTaskImages(id)
-  const output = useTaskOutput(id)
+  const output = useTaskOutput(repositoryId, id)
   const latest = output?.findLast((entry) => entry.kind === 'assistant')?.text
   const preview = latest && (
     <Suspense fallback={<p>{latest}</p>}><AssistantMarkdown text={latest} /></Suspense>

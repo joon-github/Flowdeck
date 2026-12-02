@@ -22,6 +22,7 @@ pub use approval::ApprovalList;
 pub use images::ImageInput;
 use model::*;
 pub use model::{Launch, Settings, Stop, Task, Usage};
+pub use store::StoredOutput;
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -370,6 +371,20 @@ impl Manager {
         store::context(&self.directory, &self.get(repository, id)?, handoff)
     }
 
+    pub fn output(&self, repository: &str, id: &str) -> Result<Vec<StoredOutput>, String> {
+        self.get(repository, id)?;
+        store::output(&self.directory, id)
+    }
+
+    fn emit_output(&self, app: &AppHandle, event: OutputEvent) {
+        if let Err(error) =
+            store::append_output(&self.directory, &event.task_id, &event.attempt_id, &event.block)
+        {
+            tracing::warn!(%error, "auto agent output");
+        }
+        let _ = app.emit("task:output", event);
+    }
+
     pub fn create(
         &self,
         app: &AppHandle,
@@ -587,8 +602,8 @@ impl Manager {
         drop(inner);
         emit_task(app, &task);
         if let Some(input) = input {
-            let _ = app.emit(
-                "task:output",
+            self.emit_output(
+                app,
                 OutputEvent {
                     repository_id: task.repository_id.clone(),
                     task_id: task.id.clone(),

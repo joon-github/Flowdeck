@@ -164,7 +164,6 @@
   max-height: min(300px, calc(var(--radix-popover-content-available-height, 360px) - 75px));
   overflow: auto;
   padding: 0 4px 4px;
-  scrollbar-width: thin;
 }
 
 .gw-branches__list h3,

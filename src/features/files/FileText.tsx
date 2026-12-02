@@ -1,4 +1,5 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { foldGutter, foldKeymap } from '@codemirror/language';
 import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { useEffect, useLayoutEffect, useRef } from 'react';
@@ -42,11 +43,18 @@ export default function FileText({ repositoryId, path, title, text, readOnly, po
       doc: latest.current.text,
       extensions: [
         ...codeExtensions(`${title} 내용`),
+        foldGutter({ openText: '▾', closedText: '▸' }),
+        EditorState.phrases.of({
+          'Fold line': '코드 접기',
+          'Unfold line': '코드 펼치기',
+          'folded code': '접힌 코드',
+          unfold: '접힌 코드 펼치기',
+        }),
         mode.of(editMode(latest.current.readOnly)),
         lsp.of([]),
         history(),
         keymap.of([{ key: 'Mod-s', run: () => { latest.current.onSave(); return true; } },
-          ...defaultKeymap, ...historyKeymap, indentWithTab]),
+          ...foldKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(external))) {
             latest.current.onChange(update.state.doc.toString());
@@ -100,7 +108,7 @@ export default function FileText({ repositoryId, path, title, text, readOnly, po
       return;
     }
     const unsubscribe = subscribeLanguageServer(repositoryId, (state) => {
-      onLspStatus(state);
+      onLspStatus(state.kind === 'ready' ? { kind: 'ready' } : state);
       view.dispatch({ effects: lsp.reconfigure(state.kind === 'ready'
         ? languageServerExtension(state, repositoryId, path, language,
           (file, target) => latest.current.onDefinition?.(file, target))

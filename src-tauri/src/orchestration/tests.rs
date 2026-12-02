@@ -1474,3 +1474,28 @@ async fn oversized_cli_messages_fail_without_waiting_for_the_line_to_end() {
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn conversation_output_survives_reopening_and_keeps_the_newest_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let task_id = Uuid::new_v4().to_string();
+    let block = |kind, text: &str| OutputBlock { kind, text: text.into() };
+    assert!(store::output(dir.path(), &task_id).unwrap().is_empty());
+    store::append_output(dir.path(), &task_id, &task_id, &block(OutputKind::User, "질문")).unwrap();
+    store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, "답변\n둘째 줄")).unwrap();
+    let saved = store::output(dir.path(), &task_id).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].block.kind, OutputKind::User);
+    assert_eq!(saved[1].attempt_id, "attempt");
+    assert_eq!(saved[1].block.text, "답변\n둘째 줄");
+
+    let long = "가".repeat(20_000);
+    for index in 0..40 {
+        store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, &format!("{index}{long}"))).unwrap();
+    }
+    let path = store::task_dir(dir.path(), &task_id).unwrap().join("output.jsonl");
+    assert!(std::fs::metadata(path).unwrap().len() <= 512 * 1024);
+    let saved = store::output(dir.path(), &task_id).unwrap();
+    assert!(saved.last().unwrap().block.text.starts_with("39"));
+    assert!(store::output(dir.path(), "../escape").is_err());
+}

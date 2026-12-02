@@ -95,6 +95,24 @@
 .file-preview-editor,
 .file-preview-image { flex: 1; min-height: 0; }
 .file-preview-editor .cm-content[contenteditable="true"] { caret-color: var(--accent); }
+.file-preview-editor .cm-foldGutter .cm-gutterElement > span {
+  display: inline-block;
+  width: 1.35em;
+  text-align: center;
+}
+.file-preview-editor .cm-foldGutter .cm-gutterElement > span:hover { color: var(--accent); }
+.file-preview-editor .cm-content .cm-foldPlaceholder {
+  padding: 0 0.35em;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.file-preview-editor .cm-content .cm-foldPlaceholder:hover {
+  color: var(--text);
+  background: var(--hover);
+}
 .file-preview-editor .cm-tooltip {
   border-color: var(--line);
   border-radius: 4px;

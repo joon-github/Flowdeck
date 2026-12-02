@@ -235,7 +235,6 @@
   font-family: var(--mono, ui-monospace, SFMono-Regular, Consolas, monospace);
   font-size: 12px;
   line-height: 1.58;
-  scrollbar-width: thin;
 }
 
 :is(.gw-diff__editor, .file-preview-editor) .cm-scroller {
@@ -430,7 +429,6 @@
   grid-template-columns: max-content;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .gw-partial__line {

@@ -34,7 +34,7 @@ function worktreeLabel(ref: WorktreeRef) {
 
 export function ManagedTaskPane({ task, activity, usage, settings, remember, onDelete, onInteractive, onError }: Props) {
   const { id, repositoryId } = task
-  const output = useTaskOutput(id)
+  const output = useTaskOutput(repositoryId, id)
   const approvals = useApprovals(repositoryId, id)
   const [pending, setPending] = useState(false)
   const [selection, setSelection] = useState<Provider | ''>('')

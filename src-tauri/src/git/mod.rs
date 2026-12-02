@@ -1,3 +1,4 @@
+mod advanced;
 mod commit_message;
 pub mod conflict;
 mod diff;
@@ -20,6 +21,7 @@ pub use diff::{DiffKind, GitDiff, diff};
 pub use history::{Commit, HistoryFile, history, history_diff, history_files};
 pub use operations::{GitOperation, OperationResult, operate};
 pub use status::GitStatus;
+pub use advanced::InProgress;
 
 pub async fn discover(
     path: &Path,
@@ -77,7 +79,9 @@ pub async fn status(
         ],
     )
     .await?;
-    status::parse(&bytes, repository_id, revision)
+    let mut status = status::parse(&bytes, repository_id, revision)?;
+    status.in_progress = advanced::in_progress(root, path_env).await?;
+    Ok(status)
 }
 
 #[derive(Debug, Serialize)]

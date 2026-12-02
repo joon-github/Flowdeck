@@ -364,6 +364,27 @@ it('resumes a restored paused task in its Auto Agent tab without a new prompt', 
   expect(ipc.startTerminal).not.toHaveBeenCalled()
 })
 
+it('shows the saved conversation of a task restored after restarting', async () => {
+  const completed: ManagedTask = { ...task, status: 'completed', hasPrompt: true, activeAgent: null }
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [completed]
+    if (command === 'failover_read_output') {
+      expect(args).toEqual({ repositoryId, taskId: completed.id })
+      return [
+        { attemptId: completed.id, kind: 'user', text: '로그인 버그를 고쳐줘' },
+        { attemptId: 'attempt', kind: 'assistant', text: '세션 만료 검사를 수정했습니다.' },
+      ]
+    }
+    return []
+  })
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  expect(await panel.findByText('로그인 버그를 고쳐줘')).toBeTruthy()
+  expect(await panel.findByText('세션 만료 검사를 수정했습니다.')).toBeTruthy()
+})
+
 it('reviews a changed worktree beside the composer and retries the saved turn', async () => {
   const paused: ManagedTask = {
     ...task, status: 'paused', hasPrompt: true, activeAgent: null,

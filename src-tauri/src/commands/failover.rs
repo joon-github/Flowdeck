@@ -1,6 +1,6 @@
 use crate::{
     context::AgentProvider,
-    orchestration::{ImageInput, Launch, Manager, Settings, Stop, Task, Usage},
+    orchestration::{ImageInput, Launch, Manager, Settings, Stop, StoredOutput, Task, Usage},
     state::Workspace,
 };
 use tauri::{AppHandle, State};
@@ -137,6 +137,17 @@ pub fn failover_switch_agent(
     provider: AgentProvider,
 ) -> Result<(), String> {
     manager.stop(&app, &repository_id, &task_id, Stop::Switch(provider))
+}
+
+#[tauri::command]
+pub fn failover_read_output(
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+) -> Result<Vec<StoredOutput>, String> {
+    state.repository(&repository_id)?;
+    manager.output(&repository_id, &task_id)
 }
 
 #[tauri::command]
