@@ -30,8 +30,8 @@ orchestration::Manager ── emit_task ──▶ Scheduler::observe(task)
 
 Tokio 태스크 하나가 다음을 반복한다.
 
-1. `tick`: 벽시계로 due 예약 처리, 대기 중 실행 재검사, 시간 제한 초과 처리, Manager 작업과 대조(reconcile).
-2. 대기 시간 계산: 활성 예약의 가장 이른 `next_run_at`, 대기 중 실행의 재검사 시각(5분), 실행 중 기록의 제한 시각 중 최소값. 최대 5분, 최소 1초로 제한한다. 대기할 대상이 없으면 `Notify`만 기다린다.
+1. `tick`: 벽시계로 due 예약 처리, 대기 중 실행 재검사, 시간 제한 초과 처리, Manager 작업과 대조(reconcile). reconcile은 미종료 실행의 상태를 맞추고, 연결된 Managed Task가 사라진 종료 기록(Manager 보존 기간 정리 포함)에 `taskRemoved`를 표시한다. 종료 기록의 상태는 바꾸지 않는다.
+2. 대기 시간 계산: 활성 예약의 가장 이른 `next_run_at`, 대기 중 실행의 재검사 시각(5분), 제한이 면제되지 않은 실행 중 기록의 제한 시각 중 최소값. 최대 5분, 최소 1초로 제한한다. 대기할 대상이 없으면 `Notify`만 기다린다.
 3. `select!`로 `sleep` 또는 `Notify`(예약 변경, `observe`)에서 깨어난다.
 
 Tokio 타이머는 단조 시계라 절전·시간 변경에 어긋날 수 있으므로 한 번의 대기를 5분으로 제한하고 깨어날 때마다 벽시계로 다시 판단한다. React 타이머는 실행 판단에 쓰지 않는다.
@@ -56,7 +56,7 @@ Managed Task 상태 매핑
 | Running, SwitchingAgent, PreparingContext, StoppingAgent, LimitDetected | `running` |
 | AwaitingUser, Paused, WaitingForQuota | `awaiting_user` |
 | Completed / Failed / Cancelled | `completed` / `failed` / `cancelled` |
-| Idle(생성 후 start 실패) | `failed` + start 오류 |
+| (start 실패) | 생성된 작업을 삭제하고 `failed` + start 오류로 기록. Idle은 상태 매핑 대상이 아님 |
 | 연결된 작업이 삭제됨 | `cancelled` + "연결된 작업 기록이 삭제됨" |
 
 종료 상태(completed, failed, cancelled, skipped)는 고정한다. 이후 재개, 후속 턴, 작업 삭제는 기록을 바꾸지 않는다. `providers`와 `changed_files`는 종료 상태로 처음 전이할 때 한 번만 기록한다.
@@ -65,9 +65,9 @@ Managed Task 상태 매핑
 
 `gate`는 순서대로 확인하고 처음 실패한 이유를 기록한다: 예약 활성화(수동 실행은 비활성 예약도 허용), 저장소 등록과 경로 일치, Git 상태(HEAD 조회, merge/rebase/cherry-pick 진행 중 아님), 같은 Worktree의 Agent 터미널·Manager 작업, 이전 실행 종료 여부(overlap 정책), 동시 실행 한도(Scheduler가 시작한 `running` 최대 2개), 프로젝트별 Auto Agent 허용, 직접 지정 Agent의 최근 사용량 상태.
 
-`launch`는 `Manager::create_with_provider`로 실행마다 새 Managed Task를 만들고 `Manager::start`를 호출한다. `auto`는 provider 없이 기존 Auto Failover를 쓰고, 직접 지정한 Agent는 자동 전환이 꺼진다. 종료 상태로 고정될 때 해당 예약이 만든 종료 Managed Task 중 최근 10개만 남기고 `Manager::delete`로 정리한다. AwaitingUser, Paused, WaitingForQuota 작업은 지우지 않는다.
+`launch`는 등록 잠금을 쥔 뒤 기록이 여전히 디스패치 가능한지와 같은 Worktree 사용 여부를 다시 확인한다. 그사이 Agent 터미널이나 Manager 작업이 생겼으면 실패로 처리하지 않고 gate의 Worktree 사용 중과 같은 규칙(`pending` 유지, `waitingSince`부터 30분 뒤 `failed`)을 적용한다. 이후 `Manager::create_with_provider`로 실행마다 새 Managed Task를 만들고 `Manager::start`를 호출한다. `auto`는 provider 없이 기존 Auto Failover를 쓰고, 직접 지정한 Agent는 자동 전환이 꺼진다. 종료 상태로 고정될 때 해당 예약이 만든 종료 Managed Task 중 최근 10개만 남기고 `Manager::delete`로 정리한다. AwaitingUser, Paused, WaitingForQuota 작업은 지우지 않는다.
 
-시간 제한: `started_at`부터 경과 시간이 `max_runtime_minutes`를 넘고 job이 살아 있으면 `Manager::stop(Pause)`로 일시 중지하고 `failed`("실행 시간 제한 초과, 작업은 일시 중지되어 재개 가능")로 고정한다. Git 변경은 보존한다.
+시간 제한: 실행이 한 번도 사용자 응답을 기다리지 않은 동안에만 적용한다. `started_at`부터 경과 시간이 `max_runtime_minutes`를 넘고 job이 살아 있으면 `Manager::stop(Pause)`로 일시 중지하고 `failed`("실행 시간 제한 초과, 작업은 일시 중지되어 재개 가능")로 고정한다. Git 변경은 보존한다. 실행이 `awaiting_user`(AwaitingUser, Paused, WaitingForQuota)로 한 번이라도 전이하면 `limitWaived`를 저장하고 그 실행에는 이후 제한을 적용하지 않는다. 사용자가 재개했을 때 이미 지난 제한 시각 때문에 곧바로 중지되는 것을 막기 위해서다. 이 값은 재시작 후에도 유지되며, 면제된 실행은 루프 대기 시각 계산에서도 빠진다.
 
 ## 저장 형식
 
@@ -75,7 +75,7 @@ Managed Task 상태 매핑
 
 - 예약(`ScheduledTask`): id, title(80자 이하), prompt(12KB 이하, 민감정보 차단), repositoryId, worktreePath, agent(`claude`/`codex`/`cursor`/`auto`), schedule, enabled, missedRunPolicy(`skip`/`run-on-startup`/`confirm`, 기본 confirm), overlapPolicy(`skip`/`queue`, 기본 skip), maxRuntimeMinutes(5~720, 기본 120), nextRunAt, lastRunAt, lastScheduledAt, missedCount, createdAt, updatedAt.
 - 일정(`Schedule`): kind(`once`/`daily`/`weekdays`/`weekly`/`custom`), timezone(IANA), startDate, startAt, timeOfDay, weekdays(0=일..6=토), cron.
-- 실행 기록(`ScheduledTaskExecution`): id, scheduledTaskId, managedTaskId, scheduledAt, startedAt, completedAt, status, trigger(`schedule`/`manual`/`missed`), providers, changedFiles(최대 200), baseHead, error.
+- 실행 기록(`ScheduledTaskExecution`): id, scheduledTaskId, managedTaskId, scheduledAt, startedAt, completedAt, status, trigger(`schedule`/`manual`/`missed`), providers, changedFiles(최대 200), baseHead, waitingSince, taskRemoved, limitWaived(기본 false), error.
 - 한도: 예약 64개, 예약당 실행 기록 최근 50개(오래된 종료 기록부터 제거).
 
 `lastScheduledAt`은 처리 직전에 먼저 저장한다. 앱이 크래시하거나 재시작해도 같은 예정 시각을 다시 실행하지 않는다.
@@ -90,11 +90,11 @@ cron은 5필드(분 시 일 월 요일), `*`, 숫자, 범위, 목록, `/n`을 �
 
 | command | 동작 |
 |---|---|
-| `schedule_list` | 예약과 예약별 최근 실행 1건 |
+| `schedule_list` | 예약, 예약별 대표 실행 1건(`awaiting_confirmation` > `running`/`awaiting_user` > `pending` > 가장 최근 기록 순), 가장 최근 기록이 overlap으로 건너뛴 예약 id 목록(`overlapped`) |
 | `schedule_create` / `schedule_update` | 검증, 저장, `next_run_at` 계산, 루프 깨움. `schedule.kind`로 `now`는 받지 않음 |
 | `schedule_set_enabled` | 비활성화 시 `pending`/`awaiting_confirmation` 기록을 `cancelled`로 변경 |
 | `schedule_delete` | 예약과 기록 제거. 실행 중인 Managed Task는 종료하지 않음 |
-| `schedule_run_now` | trigger `manual`, 동일 검증과 overlap 정책 |
+| `schedule_run_now` | trigger `manual`, 동일 검증. 이전 실행이 끝나지 않았거나(overlap skip) 대기 중인 실행이 있으면 기록을 남기지 않고 오류를 반환 |
 | `schedule_resolve_missed` | 누락 확인 응답(실행/건너뛰기) |
 | `schedule_executions` | 예약의 실행 기록 |
 | `schedule_preview` | 검증과 다음 실행 시각 최대 3개 |
