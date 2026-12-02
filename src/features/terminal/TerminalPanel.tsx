@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { ask, save } from '@tauri-apps/plugin-dialog'
-import { ChevronDown, ChevronUp, Columns2, CornerDownRight, ExternalLink, GitFork, Maximize2, Minimize2, Plus, Search, SquareTerminal, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Columns2, CornerDownRight, ExternalLink, GitFork, Maximize2, Minimize2, Play, Plus, Search, SquareTerminal, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, KeyboardEvent } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
@@ -13,6 +13,7 @@ import { isProvider, ProviderIcon, ProviderLabel } from '../agent-failover/Provi
 import { activityLabel, currentActivity, providerLabel, runningTask, taskLabel } from '../agent-failover/model'
 import { hasRunningManagedTask, setFailoverSettings, useManagedTasks, watchManagedRunning } from '../agent-failover/useManagedTasks'
 import { AgentHandoffButton } from '../context-handoff/AgentHandoff'
+import { ServerLauncher, serverCommand } from './ServerLauncher'
 import { TerminalHistory } from './TerminalHistory'
 import { handoffApi } from '../context-handoff/handoff-api'
 import { SessionForkDialog } from '../session-fork/SessionForkDialog'
@@ -343,6 +344,8 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
       <div className="gw-terminal-bar" data-workspace-dock-header={dock ? 'terminal' : undefined}>
         {dock ? <TerminalDockControl {...dock} /> : <span className="gw-terminal-label">터미널</span>}
         <div className="gw-terminal-actions">
+          <ServerLauncher repositoryId={repositoryId} sessions={sessions} disabled={launching}
+            onActivate={() => managed.select(repositoryId)} onError={onError} />
           <button className="gw-terminal-icon" type="button" aria-label="새 터미널" title="새 터미널" onClick={() => void run('shell')} disabled={launching}>
             <Plus size={16} />
           </button>
@@ -461,6 +464,7 @@ export function TerminalPanel({ repositoryId, rootPath, expanded, dock, onToggle
                 >
                   <span className="gw-terminal-state" data-status={session.status} aria-hidden="true" />
                   {isProvider(session.type) && <ProviderIcon provider={session.type} size={13} />}
+                {serverCommand(session.id) && <Play size={11} className="gw-terminal-server-mark" aria-label="서버" />}
                   <span className="gw-terminal-tab-title">{session.title}</span>
                 </button>
                 {forks[session.id] && (

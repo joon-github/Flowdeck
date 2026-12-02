@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { Commit, HistoryFile } from './types'
 
 export type PullFilter = 'open' | 'closed' | 'merged' | 'all'
 export type ReviewEvent = 'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES'
@@ -35,17 +36,29 @@ export interface PullList {
   items: PullSummary[]
 }
 
-export interface LocalPullBranch {
-  head: string | null
-  oid: string | null
-  branches: string[]
-  published: boolean
+export interface PullBranchRef {
+  name: string
+  oid: string
+}
+
+export interface PullBranches {
+  current: string | null
+  local: PullBranchRef[]
+  remote: PullBranchRef[]
 }
 
 export interface PullSource {
   base: string
+  baseOid: string
   head: string
   oid: string
+}
+
+export interface PullComparison {
+  commitCount: number
+  commits: Commit[]
+  files: HistoryFile[]
+  filesTruncated: boolean
 }
 
 export interface PullPatch {
@@ -77,8 +90,12 @@ export const pullRequestsApi = {
   remotes: (repositoryId: string) => invoke<PullRemote[]>('pr_remotes', { repositoryId }),
   list: (repositoryId: string, remote: string, filter: PullFilter) =>
     invoke<PullList>('pr_list', { repositoryId, remote, filter }),
-  local: (repositoryId: string, remote: string) =>
-    invoke<LocalPullBranch>('pr_local', { repositoryId, remote }),
+  branches: (repositoryId: string, remote: string) =>
+    invoke<PullBranches>('pr_branches', { repositoryId, remote }),
+  compare: (repositoryId: string, remote: string, source: PullSource) =>
+    invoke<PullComparison>('pr_compare', { repositoryId, remote, source }),
+  compareFile: (repositoryId: string, remote: string, source: PullSource, file: HistoryFile) =>
+    invoke<PullPatch>('pr_compare_file', { repositoryId, remote, source, path: file.path, originalPath: file.originalPath }),
   detail: (repositoryId: string, remote: string, number: number) =>
     invoke<PullDetail>('pr_detail', { repositoryId, remote, number }),
   diff: (repositoryId: string, remote: string, number: number, oid: string) =>

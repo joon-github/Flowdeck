@@ -107,7 +107,7 @@ export default function App() {
             </>
           )}
         </div>
-        {globalScreen && <HomeScreen tab={homeTab} onTab={setHomeTab} overview={
+        {globalScreen && <HomeScreen tab={homeTab} onTab={setHomeTab} repositories={repositories} onError={onError} onNotice={onNotice} overview={
           <HomeDashboard repositories={repositories} tasks={tasks} activities={overview.activities} waiting={waiting}
             onOpen={openAgent} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />} />}
       </div>

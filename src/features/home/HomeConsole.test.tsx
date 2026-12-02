@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { Repository } from '../../services/tauri/types'
+import { HomeConsole } from './HomeConsole'
+
+const mocks = vi.hoisted(() => ({
+  settings: vi.fn(),
+  create: vi.fn(),
+  shell: vi.fn(),
+  select: vi.fn(),
+  remember: vi.fn(),
+}))
+
+vi.mock('../../services/tauri/failover', () => ({ failoverApi: { settings: mocks.settings, create: mocks.create } }))
+vi.mock('../agent-failover/useManagedTasks', () => ({
+  rememberManagedTask: mocks.remember, selectManagedTask: mocks.select, setFailoverSettings: () => undefined,
+}))
+vi.mock('../agent-failover/ManagedTaskPane', () => ({
+  StartManagedTask: ({ onClose }: { onClose: () => void }) => <div role="dialog" aria-label="Auto Agent 시작"><button onClick={onClose}>닫기</button></div>,
+}))
+vi.mock('../terminal/ServerLauncher', () => ({ runInNewShell: mocks.shell }))
+vi.mock('../terminal/TerminalPanel', () => ({ TerminalPanel: ({ repositoryId }: { repositoryId: string }) => <div>terminal:{repositoryId}</div> }))
+
+afterEach(() => {
+  cleanup()
+  localStorage.clear()
+  vi.clearAllMocks()
+})
+
+const repositories = [
+  { id: 'one', name: '첫 번째', rootPath: '/one' },
+  { id: 'two', name: '두 번째', rootPath: '/two' },
+] as Repository[]
+
+function setup(open = false) {
+  const onOpenChange = vi.fn()
+  render(<HomeConsole repositories={repositories} open={open} expanded={false} onOpenChange={onOpenChange}
+    onToggleExpanded={() => undefined} onError={() => undefined} onNotice={() => undefined} />)
+  return onOpenChange
+}
+
+it('starts an Auto Agent task in the chosen repository and opens the console', async () => {
+  const user = userEvent.setup()
+  mocks.settings.mockResolvedValue({ enabled: true, projects: {} })
+  mocks.create.mockResolvedValue({ id: 'task-1', repositoryId: 'two' })
+  const onOpenChange = setup()
+
+  await user.selectOptions(screen.getByRole('combobox', { name: '작업할 저장소' }), 'two')
+  await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), '테스트 고쳐줘{Enter}')
+
+  expect(mocks.create).toHaveBeenCalledWith('two', '테스트 고쳐줘')
+  expect(mocks.select).toHaveBeenCalledWith('two', 'task-1')
+  expect(onOpenChange).toHaveBeenCalledWith(true)
+  expect(localStorage.getItem('flowdeck-home-console-repository')).toBe('two')
+  expect((screen.getByRole('textbox', { name: 'Agent 요청' }) as HTMLTextAreaElement).value).toBe('')
+})
+
+it('keeps the prompt and asks to enable Auto Agent when it is off for the repository', async () => {
+  const user = userEvent.setup()
+  mocks.settings.mockResolvedValue({ enabled: true, projects: { one: false } })
+  setup()
+
+  await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), '리뷰해줘{Enter}')
+
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(screen.getByRole('dialog', { name: 'Auto Agent 시작' })).toBeTruthy()
+  expect((screen.getByRole('textbox', { name: 'Agent 요청' }) as HTMLTextAreaElement).value).toBe('리뷰해줘')
+})
+
+it('runs shell commands in a new terminal and shows the selected repository terminal when open', async () => {
+  const user = userEvent.setup()
+  mocks.shell.mockResolvedValue('session-1')
+  setup(true)
+
+  await user.click(screen.getByRole('radio', { name: /셸/ }))
+  const field = screen.getByRole('textbox', { name: '실행할 명령' })
+  expect((field as HTMLTextAreaElement).value).toBe('리뷰해줘')
+  await user.clear(field)
+  await user.type(field, 'pnpm test{Enter}')
+
+  expect(mocks.shell).toHaveBeenCalledWith('one', 'pnpm test')
+  expect(await screen.findByText('terminal:one')).toBeTruthy()
+})

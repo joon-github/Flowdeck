@@ -354,13 +354,11 @@ impl Run<'_> {
             error_task.abort();
             stream_ok = false;
         }
-        if (stopped != Stop::KeepRunning || stalled_after_limit) && group_alive(group) {
-            signal(group, true);
-            for _ in 0..20 {
-                if !group_alive(group) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+        if group_alive(group) {
+            // Helpers such as MCP servers can outlive a finished agent; they belong to its session.
+            let interrupted = stopped != Stop::KeepRunning || stalled_after_limit;
+            if interrupted || !settle(group, false, Duration::from_secs(2)).await {
+                settle(group, true, Duration::from_secs(1)).await;
             }
         }
         Ok(Outcome {
@@ -408,6 +406,18 @@ async fn finish(child: &mut tokio::process::Child, group: u32) -> std::io::Resul
             child.wait().await
         }
     }
+}
+
+async fn settle(group: u32, force: bool, within: Duration) -> bool {
+    signal(group, force);
+    let deadline = tokio::time::Instant::now() + within;
+    while group_alive(group) {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    true
 }
 
 pub fn signal(group: u32, force: bool) {

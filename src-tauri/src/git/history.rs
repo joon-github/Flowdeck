@@ -1,11 +1,11 @@
 use super::diff::{GitDiff, PATCH_LIMIT, blob, decode};
 use super::executor::{ExecutionError, execute, git};
 use super::validate_path;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::Path;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub hash: String,
@@ -16,7 +16,7 @@ pub struct Commit {
     pub parents: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryFile {
     pub path: String,
@@ -55,7 +55,11 @@ pub async fn history(
     }
     arguments.push("--");
     let bytes = git(root, path_env, arguments).await?;
-    let text = String::from_utf8_lossy(&bytes);
+    parse_commits(&bytes)
+}
+
+pub(super) fn parse_commits(bytes: &[u8]) -> Result<Vec<Commit>, String> {
+    let text = String::from_utf8_lossy(bytes);
     let mut fields = text.split('\0');
     let mut commits = Vec::new();
     while let Some(hash) = fields.next().filter(|hash| !hash.is_empty()) {
@@ -69,7 +73,10 @@ pub async fn history(
             author: author.into(),
             date: date.into(),
             message: message.into(),
-            parents: parents.split_ascii_whitespace().map(str::to_owned).collect(),
+            parents: parents
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect(),
             refs: refs
                 .split(", ")
                 .filter(|value| !value.is_empty())
@@ -113,7 +120,11 @@ pub async fn history_files(
     let mut args = compare_args(root, path_env, hash).await?;
     args.extend(["--name-status", "-z", "--find-renames", "--"].map(str::to_owned));
     let bytes = git(root, path_env, args).await?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| "Git returned a non-UTF-8 commit path")?;
+    parse_files(&bytes)
+}
+
+pub(super) fn parse_files(bytes: &[u8]) -> Result<Vec<HistoryFile>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "Git returned a non-UTF-8 commit path")?;
     let mut fields = text.split('\0');
     let mut files = Vec::new();
     while let Some(status) = fields.next().and_then(|status| status.chars().next()) {

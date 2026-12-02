@@ -3,10 +3,12 @@ import {
 } from '@codemirror/merge'
 import { ChangeSet } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import type { GitDiff } from '../../services/tauri/types'
 import { fileLanguage, language, readOnlyExtensions } from '../editor/read-only'
 import type { DiffMode } from './DiffPanel'
+import { DiffOverview, measureOverview } from './DiffOverview'
+import type { Overview } from './DiffOverview'
 
 const diffConfig = { scanLimit: 460, timeout: 35 }
 
@@ -23,6 +25,9 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
   const renderer = useRef<Renderer>(null)
   const previousPath = useRef('')
   const previousData = useRef<GitDiff | null>(null)
+  const scroller = useRef<HTMLElement | null>(null)
+  const refreshOverview = useRef(() => {})
+  const [overview, setOverview] = useState<Overview | null>(null)
 
   useImperativeHandle(ref, () => ({
     navigate(direction) {
@@ -37,13 +42,14 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
   useLayoutEffect(() => {
     const parent = host.current
     if (!parent) return
+    const watch = EditorView.updateListener.of(() => refreshOverview.current())
     const view: Renderer = mode === 'split'
       ? {
           mode,
           view: new MergeView({
             parent,
             a: { extensions: readOnlyExtensions('Before changes') },
-            b: { extensions: readOnlyExtensions('After changes') },
+            b: { extensions: [...readOnlyExtensions('After changes'), watch] },
             diffConfig,
           }),
         }
@@ -54,13 +60,32 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
             extensions: [
               ...readOnlyExtensions('Inline code diff'),
               unifiedMergeView({ original: '', mergeControls: false, diffConfig }),
+              watch,
             ],
           }),
         }
     renderer.current = view
     previousPath.current = ''
     previousData.current = null
+    const target = view.mode === 'split' ? view.view.b : view.view
+    const scrollDOM = view.mode === 'split' ? view.view.dom : view.view.scrollDOM
+    scroller.current = scrollDOM
+    let frame = 0
+    refreshOverview.current = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => setOverview(measureOverview(target, scrollDOM)))
+    }
+    const refresh = () => refreshOverview.current()
+    scrollDOM.addEventListener('scroll', refresh, { passive: true })
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(refresh)
+    resize?.observe(scrollDOM)
+    refresh()
     return () => {
+      cancelAnimationFrame(frame)
+      refreshOverview.current = () => {}
+      scrollDOM.removeEventListener('scroll', refresh)
+      resize?.disconnect()
+      scroller.current = null
       view.view.destroy()
       renderer.current = null
     }
@@ -127,5 +152,10 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
     return () => { active = false }
   }, [mode, path])
 
-  return <div className="gw-diff__editor" data-mode={mode} ref={host} />
+  return (
+    <div className="gw-diff__editor-frame">
+      <div className="gw-diff__editor" data-mode={mode} ref={host} />
+      <DiffOverview overview={overview} scroller={() => scroller.current} />
+    </div>
+  )
 })

@@ -164,6 +164,61 @@
   overflow: auto;
 }
 
+.gw-diff__editor-frame {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+
+.gw-diff__editor-frame > .gw-diff__editor {
+  flex: 1;
+  min-width: 0;
+}
+
+.gw-diff__overview {
+  --diff-modified: #6aa7f0;
+  background: color-mix(in srgb, var(--text) 3%, var(--canvas));
+  border-inline-start: 1px solid var(--line);
+  cursor: pointer;
+  flex: 0 0 14px;
+  position: relative;
+  touch-action: none;
+  user-select: none;
+}
+
+.gw-diff__overview-viewport {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  inset-inline: 0;
+  pointer-events: none;
+  position: absolute;
+}
+
+.gw-diff__overview:hover .gw-diff__overview-viewport {
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+.gw-diff__overview-marker {
+  border-radius: 1px;
+  inset-inline: 3px;
+  min-height: 2px;
+  pointer-events: none;
+  position: absolute;
+}
+
+.gw-diff__overview-marker[data-kind="added"] {
+  background: var(--positive);
+}
+
+.gw-diff__overview-marker[data-kind="modified"] {
+  background: var(--diff-modified);
+}
+
+.gw-diff__overview-marker[data-kind="removed"] {
+  background: var(--negative);
+  min-height: 3px;
+  transform: translateY(-1px);
+}
+
 .gw-diff__editor .cm-mergeViewEditor + .cm-mergeViewEditor {
   border-inline-start: 1px solid var(--line);
 }

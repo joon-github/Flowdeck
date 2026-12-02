@@ -5,17 +5,21 @@ import type { Repository } from '../../services/tauri/types'
 import { useWorkspace } from '../../stores/workspace'
 import { aiRequest, resolveCommitAi } from '../ai/commit-ai'
 
-export function useRead<T>(load: () => Promise<T>) {
+export function useRead<T>(load: (() => Promise<T>) | null) {
   const [version, setVersion] = useState(0)
-  const [result, setResult] = useState<{ data?: T; error?: string }>({})
+  const [result, setResult] = useState<{ load: () => Promise<T>; version: number; data?: T; error?: string }>()
   useEffect(() => {
+    if (!load) return
     let current = true
-    setResult({})
-    load().then((data) => { if (current) setResult({ data }) })
-      .catch((error: unknown) => { if (current) setResult({ error: errorMessage(error) }) })
+    load().then((data) => { if (current) setResult({ load, version, data }) })
+      .catch((error: unknown) => { if (current) setResult({ load, version, error: errorMessage(error) }) })
     return () => { current = false }
   }, [load, version])
-  return { ...result, reload: () => setVersion((value) => value + 1) }
+  return {
+    data: result && result.load === load && result.version === version ? result.data : undefined,
+    error: result && result.load === load && result.version === version ? result.error : undefined,
+    reload: () => setVersion((value) => value + 1),
+  }
 }
 
 export function pullAiSettings(repository: Repository) {

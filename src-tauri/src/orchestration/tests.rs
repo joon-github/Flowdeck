@@ -836,6 +836,48 @@ while :; do sleep 1; done"#,
 }
 
 #[tokio::test]
+async fn a_completed_agent_cleans_up_helpers_it_leaves_running() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("fake-agent");
+    let prompt = dir.path().join("prompt.txt");
+    let helper = dir.path().join("helper.pid");
+    fs::write(&prompt, "fixture\n").unwrap();
+    fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\nIFS= read -r prompt\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > '{}'\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"codex-session\"}}' '{{\"type\":\"turn.completed\"}}'\n",
+            helper.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let (_tx, rx) = watch::channel(Stop::KeepRunning);
+    let result = process::Run {
+        provider: Provider::Codex,
+        program: executable.as_os_str(),
+        root: dir.path(),
+        path: &path,
+        prompt: &prompt,
+        session: None,
+        images: &[],
+    }
+    .execute(
+        rx,
+        |_, gate| gate().map_err(|error| error.to_string()),
+        |_, _, _, _| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(result.status.success() && result.observation.complete);
+    assert!(result.quiescent, "a finished agent must not be reported as failed because of leftover helpers");
+    let pid: libc::pid_t = fs::read_to_string(&helper).unwrap().trim().parse().unwrap();
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the leftover helper should be stopped");
+}
+
+#[tokio::test]
 async fn worktree_snapshot_and_incremental_context_preserve_git_and_prior_requirements() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();

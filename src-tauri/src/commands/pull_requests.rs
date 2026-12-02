@@ -3,14 +3,13 @@ use crate::{
     git::{
         self,
         pull_requests::{
-            self, CreateRequest, GitHub, LocalBranch, MergeMethod, Patch, PullList, Remote,
-            ReviewEvent,
+            self, Branches, CompareSource, CreateRequest, GitHub, MergeMethod, Patch,
+            PullComparison, PullList, Remote, ReviewEvent,
         },
     },
     repository::Repository,
     state::Workspace,
 };
-use serde::Deserialize;
 use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -48,15 +47,15 @@ pub async fn pr_list(
 }
 
 #[tauri::command]
-pub async fn pr_local(
+pub async fn pr_branches(
     state: State<'_, Workspace>,
     repository_id: String,
     remote: String,
-) -> Result<LocalBranch, String> {
+) -> Result<Branches, String> {
     let repo = repository(&state, &repository_id).await?;
     GitHub::resolve(&repo.root_path, state.path_env(), &remote)
         .await?
-        .local()
+        .branches()
         .await
 }
 
@@ -172,11 +171,34 @@ pub async fn pr_merge(
         .await
 }
 
-#[derive(Deserialize)]
-pub struct DraftSource {
-    base: String,
-    head: String,
-    oid: String,
+#[tauri::command]
+pub async fn pr_compare(
+    state: State<'_, Workspace>,
+    repository_id: String,
+    remote: String,
+    source: CompareSource,
+) -> Result<PullComparison, String> {
+    let repo = repository(&state, &repository_id).await?;
+    GitHub::resolve(&repo.root_path, state.path_env(), &remote)
+        .await?
+        .compare(&source)
+        .await
+}
+
+#[tauri::command]
+pub async fn pr_compare_file(
+    state: State<'_, Workspace>,
+    repository_id: String,
+    remote: String,
+    source: CompareSource,
+    path: String,
+    original_path: Option<String>,
+) -> Result<Patch, String> {
+    let repo = repository(&state, &repository_id).await?;
+    GitHub::resolve(&repo.root_path, state.path_env(), &remote)
+        .await?
+        .compare_file(&source, &path, original_path.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -184,15 +206,13 @@ pub async fn pr_ai_draft(
     state: State<'_, Workspace>,
     repository_id: String,
     remote: String,
-    source: DraftSource,
+    source: CompareSource,
     request: GenerateRequest,
 ) -> Result<GenerateResponse, String> {
     let repo = repository(&state, &repository_id).await?;
     let path = state.path_env();
     let target = GitHub::resolve(&repo.root_path, path, &remote).await?;
-    let patch = target
-        .local_patch(&source.base, &source.head, &source.oid)
-        .await?;
+    let patch = target.compare_patch(&source).await?;
     ai::generate_pull_request(path, &repository_id, request, PullTask::Draft, patch).await
 }
 

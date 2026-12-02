@@ -8,6 +8,7 @@ import type { MergeMethod, PullDetail, PullRemote, ReviewEvent } from '../../ser
 import type { Repository } from '../../services/tauri/types'
 import { AssistantMarkdown } from '../agent-failover/AssistantMarkdown'
 import { providerLabel } from '../ai/commit-ai'
+import { PullPatchPreview } from './PullPatchPreview'
 import { aiError, pullAiSettings, pullState, useRead } from './requests'
 
 type Section = 'overview' | 'diff' | 'review'
@@ -99,6 +100,7 @@ function PullDocument({ repository, remote, detail, onChanged }: {
         <div className="pr-path"><code>{detail.headRefName}</code><span aria-label="에서 다음 브랜치로">→</span><code>{detail.baseRefName}</code></div>
         <div className="pr-inline pr-detail-actions">
           <button type="button" className="pr-button pr-ai" disabled={!!pending}
+            title="이 PR의 Diff를 설정된 Agent에 보내 리뷰 초안을 작성합니다."
             onClick={startReview}><Sparkles size={15} /> {pending === 'ai' ? 'AI 리뷰 중…' : 'AI 코드 리뷰'}</button>
           <button type="button" className="pr-button" onClick={() => {
             setError('')
@@ -191,7 +193,6 @@ function PullDiff({ repositoryId, remote, number, oid, additions, deletions }: {
     <button type="button" className="pr-button" onClick={diff.reload}>다시 불러오기</button></>
   if (!diff.data) return <p role="status" className="pr-muted">Diff를 불러오는 중…</p>
   if (!file) return <p className="pr-muted">표시할 변경사항이 없습니다.</p>
-  const lines = file.patch.split('\n')
 
   return <div className="pr-diff">
     {diff.data.truncated && <p className="pr-muted">변경사항이 커서 일부만 표시합니다. 전체 Diff는 GitHub에서 확인할 수 있습니다.</p>}
@@ -201,9 +202,6 @@ function PullDiff({ repositoryId, remote, number, oid, additions, deletions }: {
       </select>
       <small className="positive">+{additions}</small><small className="negative">−{deletions}</small>
     </div>
-    <pre className="pr-patch" aria-label={file.name} tabIndex={0}>{lines.slice(0, 3000).map((line, index) => (
-      <span key={index} data-line={line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'delete' : undefined}>{line || ' '}{'\n'}</span>
-    ))}</pre>
-    {lines.length > 3000 && <p className="pr-muted">이 파일의 앞 3,000줄을 표시합니다.</p>}
+    <PullPatchPreview name={file.name} text={file.patch} />
   </div>
 }

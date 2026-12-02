@@ -208,11 +208,11 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
     diff && terminal && <Separator key="separator" className={`resize-handle ${sideBySide ? 'vertical-handle' : 'horizontal-handle'}`}
       aria-label={sideBySide ? '터미널 너비 조정' : '터미널 높이 조정'} />,
     terminal && <Panel key="terminal" id="terminal" minSize={sideBySide ? '220px' : '145px'}>
-      <Suspense fallback={<div className="panel-loading" role="status">터미널 패널을 여는 중</div>}>
+      {!workspaceHidden && <Suspense fallback={<div className="panel-loading" role="status">터미널 패널을 여는 중</div>}>
         <TerminalPanel repositoryId={id} rootPath={repository.rootPath} expanded={layout.expanded} agentCommands={agentCommands}
           dock={{ position: terminalPosition, onPositionChange: (position) => dockPanel('terminal', position) }}
           onToggleExpanded={() => editLayout(id, { expanded: !layout.expanded })} onRunningChange={setRunning} onNotice={onNotice} onError={onError} />
-      </Suspense>
+      </Suspense>}
     </Panel>,
   ];
 
