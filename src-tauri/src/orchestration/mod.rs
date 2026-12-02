@@ -21,7 +21,7 @@ use crate::{
 pub use approval::ApprovalList;
 pub use images::ImageInput;
 use model::*;
-pub use model::{Launch, Settings, Stop, Task, Usage};
+pub use model::{Launch, Settings, Stop, Task, TaskStatus, Usage, UsageState};
 pub use store::StoredOutput;
 pub(crate) use store::{atomic_write, private_dir};
 use std::{

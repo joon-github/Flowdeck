@@ -1,10 +1,13 @@
 use super::cron;
+use super::engine::{Finished, Gate, GateOutcome, ManagedView};
 use super::model::{
     Agent, Book, Execution, ExecutionStatus, MissedRunPolicy, OverlapPolicy, Schedule,
     ScheduleInput, ScheduleKind, ScheduledTask, Trigger, validate_input,
 };
 use super::store;
 use super::timing::{due, next_after, preview, resolve};
+use crate::context::AgentProvider;
+use crate::orchestration::TaskStatus;
 use chrono::{NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
 
@@ -391,4 +394,646 @@ fn input_defaults_runtime_to_120_minutes() {
     value.as_object_mut().unwrap().remove("maxRuntimeMinutes");
     let parsed: ScheduleInput = serde_json::from_value(value).unwrap();
     assert_eq!(parsed.max_runtime_minutes, 120);
+}
+
+const REPO: &str = "repo";
+
+fn daily(start_date: &str, time: &str) -> ScheduleInput {
+    let mut value = input("야간 점검을 실행한다");
+    value.schedule = schedule(ScheduleKind::Daily, SEOUL, start_date, Some(time));
+    value
+}
+
+fn seoul(local: &str) -> u64 {
+    ms(SEOUL, local)
+}
+
+fn created(value: ScheduleInput, now: u64) -> (Book, String) {
+    let mut book = Book::default();
+    let task = book.create(value, "/tmp/repo".into(), now).unwrap();
+    (book, task.id)
+}
+
+fn view(status: TaskStatus) -> ManagedView {
+    ManagedView {
+        status,
+        providers: Vec::new(),
+        alive: true,
+    }
+}
+
+fn history(book: &Book, id: &str) -> Vec<(ExecutionStatus, Trigger)> {
+    let mut list = book.executions(id).unwrap();
+    list.reverse();
+    list.iter().map(|e| (e.status, e.trigger)).collect()
+}
+
+fn find(book: &Book, execution: &str) -> Execution {
+    book.executions
+        .iter()
+        .find(|e| e.id == execution)
+        .cloned()
+        .unwrap()
+}
+
+fn latest_id(book: &Book, id: &str) -> String {
+    book.executions(id).unwrap()[0].id.clone()
+}
+
+fn run_once(book: &mut Book, id: &str, managed: &str, at: u64) -> String {
+    let execution = book.enqueue_manual(id, at).unwrap();
+    book.started(&execution, managed.into(), Some("abc".into()), at);
+    assert!(
+        book.observe(managed, view(TaskStatus::Completed), at + 1)
+            .is_some()
+    );
+    execution
+}
+
+#[test]
+fn due_occurrence_creates_pending_and_advances_next() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    assert_eq!(
+        book.schedules[0].next_run_at,
+        Some(seoul("2026-12-02 07:00"))
+    );
+    assert!(
+        book.collect_due(seoul("2026-12-02 06:59"))
+            .notifications
+            .is_empty()
+    );
+    assert!(book.executions.is_empty());
+    let due = book.collect_due(seoul("2026-12-02 07:00") + 30_000);
+    assert!(due.notifications.is_empty());
+    assert_eq!(
+        history(&book, &id),
+        vec![(ExecutionStatus::Pending, Trigger::Schedule)]
+    );
+    let execution = &book.executions[0];
+    assert_eq!(execution.scheduled_at, seoul("2026-12-02 07:00"));
+    assert_eq!(execution.repository_id, REPO);
+    let task = &book.schedules[0];
+    assert_eq!(task.last_scheduled_at, Some(seoul("2026-12-02 07:00")));
+    assert_eq!(task.next_run_at, Some(seoul("2026-12-03 07:00")));
+    assert_eq!(task.missed_count, 0);
+    assert_eq!(book.ready(), vec![execution.id.clone()]);
+    let list = book.list();
+    assert_eq!(list.schedules.len(), 1);
+    assert_eq!(list.latest[0].id, book.executions[0].id);
+}
+
+#[test]
+fn restart_does_not_rerun_processed_occurrence() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = seoul("2026-12-02 07:00") + 30_000;
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    book.collect_due(now);
+    store::save(dir.path(), &book).unwrap();
+    let mut book = store::open(dir.path()).unwrap();
+    book.collect_due(now);
+    book.collect_due(now + 60_000);
+    assert_eq!(book.executions(&id).unwrap().len(), 1);
+}
+
+#[test]
+fn clock_moved_back_does_not_rerun() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    book.collect_due(seoul("2026-12-02 07:00") + 30_000);
+    book.collect_due(seoul("2026-12-02 06:50"));
+    assert_eq!(book.executions(&id).unwrap().len(), 1);
+    let task = &book.schedules[0];
+    assert!(task.next_run_at.unwrap() > task.last_scheduled_at.unwrap());
+    book.schedules[0].next_run_at = Some(seoul("2026-12-02 07:00"));
+    book.collect_due(seoul("2026-12-02 07:01"));
+    assert_eq!(book.executions(&id).unwrap().len(), 1);
+    assert_eq!(
+        book.schedules[0].next_run_at,
+        Some(seoul("2026-12-03 07:00"))
+    );
+}
+
+#[test]
+fn editing_time_does_not_fire_past_occurrence() {
+    let now = seoul("2026-12-02 06:30");
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), now);
+    let task = book
+        .update(&id, daily("2026-12-02", "06:00"), "/tmp/repo".into(), now)
+        .unwrap();
+    assert_eq!(task.next_run_at, Some(seoul("2026-12-03 06:00")));
+    assert_eq!(task.schedule.time_of_day.as_deref(), Some("06:00"));
+    book.collect_due(now + 60_000);
+    assert!(book.executions.is_empty());
+    book.collect_due(seoul("2026-12-03 06:00") + 30_000);
+    assert_eq!(
+        history(&book, &id),
+        vec![(ExecutionStatus::Pending, Trigger::Schedule)]
+    );
+    assert_eq!(book.schedules[0].missed_count, 0);
+}
+
+#[test]
+fn missed_runs_follow_policy_and_count() {
+    let created_at = seoul("2026-12-01 06:00");
+    let now = seoul("2026-12-03 08:00");
+    let mut outcomes = Vec::new();
+    for policy in [
+        MissedRunPolicy::Skip,
+        MissedRunPolicy::RunOnStartup,
+        MissedRunPolicy::Confirm,
+    ] {
+        let mut value = daily("2026-12-01", "07:00");
+        value.missed_run_policy = policy;
+        let (mut book, id) = created(value, created_at);
+        let due = book.collect_due(now);
+        let task = &book.schedules[0];
+        assert_eq!(task.missed_count, 3);
+        assert_eq!(task.last_scheduled_at, Some(seoul("2026-12-03 07:00")));
+        assert_eq!(task.next_run_at, Some(seoul("2026-12-04 07:00")));
+        let list = book.executions(&id).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].scheduled_at, seoul("2026-12-03 07:00"));
+        outcomes.push((
+            list[0].status,
+            list[0].trigger,
+            due.notifications,
+            list[0].error.clone(),
+        ));
+    }
+    assert_eq!(outcomes[0].0, ExecutionStatus::Skipped);
+    assert_eq!(
+        outcomes[0].3.as_deref(),
+        Some("앱이 실행 중이 아니어서 건너뜀 (3회 누락)")
+    );
+    assert!(outcomes[0].2.is_empty());
+    assert_eq!(
+        (outcomes[1].0, outcomes[1].1),
+        (ExecutionStatus::Pending, Trigger::Missed)
+    );
+    assert!(outcomes[1].2.is_empty());
+    assert_eq!(outcomes[2].0, ExecutionStatus::AwaitingConfirmation);
+    assert_eq!(outcomes[2].2.len(), 1);
+    assert_eq!(outcomes[2].2[0].0, "예약 실행 확인 필요");
+    assert!(outcomes[2].2[0].1.contains("야간 점검을 실행한다"));
+}
+
+#[test]
+fn new_occurrence_supersedes_unanswered_confirmation() {
+    let (mut book, id) = created(daily("2026-12-01", "07:00"), seoul("2026-12-01 06:00"));
+    book.collect_due(seoul("2026-12-03 08:00"));
+    let waiting = latest_id(&book, &id);
+    assert!(book.ready().is_empty());
+    let due = book.collect_due(seoul("2026-12-04 07:00") + 30_000);
+    assert!(due.notifications.is_empty());
+    assert_eq!(
+        history(&book, &id),
+        vec![
+            (ExecutionStatus::Skipped, Trigger::Missed),
+            (ExecutionStatus::Pending, Trigger::Schedule)
+        ]
+    );
+    assert!(
+        book.resolve_missed(&waiting, true, seoul("2026-12-04 07:02"))
+            .is_err()
+    );
+    assert_eq!(book.schedules[0].missed_count, 3);
+
+    let (mut book, id) = created(daily("2026-12-01", "07:00"), seoul("2026-12-01 06:00"));
+    book.collect_due(seoul("2026-12-03 08:00"));
+    let waiting = latest_id(&book, &id);
+    book.resolve_missed(&waiting, false, seoul("2026-12-03 08:01"))
+        .unwrap();
+    assert_eq!(find(&book, &waiting).status, ExecutionStatus::Skipped);
+    book.schedules[0].next_run_at = Some(seoul("2026-12-03 07:00"));
+    book.schedules[0].last_scheduled_at = Some(seoul("2026-12-02 07:00"));
+    book.collect_due(seoul("2026-12-03 08:02"));
+    let again = latest_id(&book, &id);
+    book.resolve_missed(&again, true, seoul("2026-12-03 08:03"))
+        .unwrap();
+    let resolved = find(&book, &again);
+    assert_eq!(
+        (resolved.status, resolved.trigger),
+        (ExecutionStatus::Pending, Trigger::Missed)
+    );
+    assert_eq!(book.ready(), vec![again]);
+}
+
+#[test]
+fn overlap_skip_and_queue() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    book.collect_due(seoul("2026-12-02 07:00") + 30_000);
+    let first = latest_id(&book, &id);
+    book.started(&first, "m1".into(), None, seoul("2026-12-02 07:01"));
+    assert_eq!(book.running_count(), 1);
+    assert!(book.ready().is_empty());
+    let due = book.collect_due(seoul("2026-12-03 07:00") + 30_000);
+    assert_eq!(due.notifications.len(), 1);
+    assert_eq!(due.notifications[0].0, "이전 예약 실행 확인 필요");
+    let skipped = find(&book, &latest_id(&book, &id));
+    assert_eq!(skipped.status, ExecutionStatus::Skipped);
+    assert_eq!(
+        skipped.error.as_deref(),
+        Some("이전 실행이 아직 끝나지 않음")
+    );
+    assert!(
+        book.collect_due(seoul("2026-12-04 07:00") + 30_000)
+            .notifications
+            .is_empty()
+    );
+    assert_eq!(history(&book, &id).len(), 3);
+
+    let mut value = daily("2026-12-02", "07:00");
+    value.overlap_policy = OverlapPolicy::Queue;
+    let (mut book, id) = created(value, seoul("2026-12-02 06:00"));
+    book.collect_due(seoul("2026-12-02 07:00") + 30_000);
+    let first = latest_id(&book, &id);
+    book.started(&first, "m1".into(), None, seoul("2026-12-02 07:01"));
+    assert!(
+        book.collect_due(seoul("2026-12-03 07:00") + 30_000)
+            .notifications
+            .is_empty()
+    );
+    let queued = latest_id(&book, &id);
+    assert!(
+        book.collect_due(seoul("2026-12-04 07:00") + 30_000)
+            .notifications
+            .is_empty()
+    );
+    assert_eq!(
+        history(&book, &id)
+            .into_iter()
+            .map(|(status, _)| status)
+            .collect::<Vec<_>>(),
+        vec![
+            ExecutionStatus::Running,
+            ExecutionStatus::Pending,
+            ExecutionStatus::Skipped
+        ]
+    );
+    assert!(book.ready().is_empty());
+    book.observe("m1", view(TaskStatus::Completed), seoul("2026-12-04 07:05"));
+    assert_eq!(book.ready(), vec![queued]);
+    assert_eq!(book.running_count(), 0);
+}
+
+#[test]
+fn busy_gate_fails_after_30_minutes() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let start = seoul("2026-12-02 07:00");
+    book.collect_due(start + 30_000);
+    let execution = latest_id(&book, &id);
+    let busy = || Gate::Busy("작업 트리 사용 중".into());
+    assert_eq!(
+        book.apply_gate(&execution, busy(), start),
+        GateOutcome::Wait
+    );
+    assert_eq!(find(&book, &execution).waiting_since, Some(start));
+    assert_eq!(book.wake_at(start + 10), Some(start + 10 + 300_000));
+    assert_eq!(
+        book.apply_gate(&execution, busy(), start + 1_800_000),
+        GateOutcome::Wait
+    );
+    assert_eq!(find(&book, &execution).status, ExecutionStatus::Pending);
+    assert_eq!(
+        book.apply_gate(&execution, busy(), start + 1_800_001),
+        GateOutcome::Failed
+    );
+    let failed = find(&book, &execution);
+    assert_eq!(failed.status, ExecutionStatus::Failed);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("실행 조건이 충족되지 않음: 작업 트리 사용 중")
+    );
+
+    let other = book.enqueue_manual(&id, start + 1_900_000).unwrap();
+    assert_eq!(
+        book.apply_gate(
+            &other,
+            Gate::Blocked("Agent 미인증".into()),
+            start + 1_900_000
+        ),
+        GateOutcome::Failed
+    );
+    assert_eq!(find(&book, &other).error.as_deref(), Some("Agent 미인증"));
+    let ready = book.enqueue_manual(&id, start + 2_000_000).unwrap();
+    assert_eq!(
+        book.apply_gate(&ready, Gate::Ready, start + 2_000_000),
+        GateOutcome::Dispatch
+    );
+    assert_eq!(find(&book, &ready).status, ExecutionStatus::Pending);
+}
+
+#[test]
+fn missing_repository_disables_schedule() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let now = seoul("2026-12-02 07:00") + 30_000;
+    book.collect_due(now);
+    let execution = latest_id(&book, &id);
+    assert_eq!(
+        book.apply_gate(&execution, Gate::RepositoryMissing, now),
+        GateOutcome::Failed
+    );
+    let failed = find(&book, &execution);
+    assert_eq!(failed.status, ExecutionStatus::Failed);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("등록된 저장소를 찾을 수 없어 예약을 비활성화했습니다.")
+    );
+    assert!(!book.schedules[0].enabled);
+    assert_eq!(book.wake_at(now), None);
+    book.collect_due(seoul("2026-12-03 07:00") + 30_000);
+    assert_eq!(book.executions(&id).unwrap().len(), 1);
+}
+
+#[test]
+fn observe_maps_status_and_freezes_final() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let at = seoul("2026-12-02 08:00");
+    let execution = book.enqueue_manual(&id, at).unwrap();
+    book.started(&execution, "m1".into(), Some("head".into()), at);
+    let status = |book: &Book| find(book, &execution).status;
+    assert!(
+        book.observe("m1", view(TaskStatus::SwitchingAgent), at)
+            .is_none()
+    );
+    assert_eq!(status(&book), ExecutionStatus::Running);
+    assert!(
+        book.observe("m1", view(TaskStatus::AwaitingUser), at)
+            .is_none()
+    );
+    assert_eq!(status(&book), ExecutionStatus::AwaitingUser);
+    assert!(book.observe("m1", view(TaskStatus::Running), at).is_none());
+    assert_eq!(status(&book), ExecutionStatus::Running);
+    assert!(
+        book.observe("m1", view(TaskStatus::WaitingForQuota), at)
+            .is_none()
+    );
+    assert_eq!(status(&book), ExecutionStatus::AwaitingUser);
+    assert!(book.observe("m1", view(TaskStatus::Idle), at).is_none());
+    assert_eq!(status(&book), ExecutionStatus::AwaitingUser);
+    let done = ManagedView {
+        status: TaskStatus::Completed,
+        providers: vec![
+            AgentProvider::Claude,
+            AgentProvider::Claude,
+            AgentProvider::Codex,
+            AgentProvider::Claude,
+        ],
+        alive: false,
+    };
+    let finished = book.observe("m1", done, at + 5).unwrap();
+    assert_eq!(
+        finished,
+        Finished {
+            execution_id: execution.clone(),
+            schedule_id: id.clone(),
+            repository_id: REPO.into(),
+            base_head: Some("head".into()),
+        }
+    );
+    let record = find(&book, &execution);
+    assert_eq!(record.status, ExecutionStatus::Completed);
+    assert_eq!(record.completed_at, Some(at + 5));
+    assert_eq!(
+        record.providers,
+        vec![
+            AgentProvider::Claude,
+            AgentProvider::Codex,
+            AgentProvider::Claude
+        ]
+    );
+    assert_eq!(book.schedules[0].last_run_at, Some(at + 5));
+    book.record_outcome(&execution, (0..250).map(|i| format!("f{i}")).collect());
+    assert_eq!(find(&book, &execution).changed_files.len(), 200);
+    assert!(
+        book.observe("m1", view(TaskStatus::Running), at + 10)
+            .is_none()
+    );
+    assert!(
+        book.observe("m1", view(TaskStatus::Failed), at + 10)
+            .is_none()
+    );
+    let record = find(&book, &execution);
+    assert_eq!(record.status, ExecutionStatus::Completed);
+    assert_eq!(record.completed_at, Some(at + 5));
+}
+
+#[test]
+fn start_failure_marks_execution_failed() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let at = seoul("2026-12-02 08:00");
+    let execution = book.enqueue_manual(&id, at).unwrap();
+    book.start_failed(&execution, "시작 실패".into(), at);
+    let record = find(&book, &execution);
+    assert_eq!(record.status, ExecutionStatus::Failed);
+    assert_eq!(record.error.as_deref(), Some("시작 실패"));
+    assert_eq!(record.completed_at, Some(at));
+    assert!(book.ready().is_empty());
+}
+
+#[test]
+fn reconcile_marks_deleted_task_cancelled_but_keeps_final() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let at = seoul("2026-12-02 08:00");
+    let done = run_once(&mut book, &id, "m-done", at);
+    let live = book.enqueue_manual(&id, at + 10).unwrap();
+    book.started(&live, "m-live".into(), None, at + 10);
+    let seen = std::cell::RefCell::new(Vec::new());
+    let finished = book.reconcile(
+        |repository, managed| {
+            seen.borrow_mut()
+                .push((repository.to_string(), managed.to_string()));
+            Some(view(TaskStatus::Paused))
+        },
+        at + 20,
+    );
+    assert!(finished.is_empty());
+    assert_eq!(
+        seen.into_inner(),
+        vec![(REPO.to_string(), "m-live".to_string())]
+    );
+    assert_eq!(find(&book, &live).status, ExecutionStatus::AwaitingUser);
+    let finished = book.reconcile(|_, _| None, at + 30);
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].execution_id, live);
+    let cancelled = find(&book, &live);
+    assert_eq!(cancelled.status, ExecutionStatus::Cancelled);
+    assert_eq!(
+        cancelled.error.as_deref(),
+        Some("연결된 작업 기록이 삭제됨")
+    );
+    assert!(cancelled.task_removed);
+    let kept = find(&book, &done);
+    assert_eq!(kept.status, ExecutionStatus::Completed);
+    assert!(!kept.task_removed);
+    assert!(kept.error.is_none());
+}
+
+#[test]
+fn overdue_running_is_failed_only_while_alive() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 07:30"));
+    let at = seoul("2026-12-02 08:00");
+    let execution = book.enqueue_manual(&id, at).unwrap();
+    book.started(&execution, "m1".into(), None, at);
+    let limit = at + 60 * 60_000;
+    assert_eq!(book.wake_at(at), Some(limit));
+    assert!(book.overdue(limit + 1, |_| false).is_empty());
+    assert!(book.overdue(limit, |_| true).is_empty());
+    assert_eq!(find(&book, &execution).status, ExecutionStatus::Running);
+    assert_eq!(
+        book.overdue(limit + 1, |managed| managed == "m1"),
+        vec![(REPO.to_string(), "m1".to_string())]
+    );
+    let failed = find(&book, &execution);
+    assert_eq!(failed.status, ExecutionStatus::Failed);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("실행 시간 제한 초과, 작업은 일시 중지되어 재개 가능")
+    );
+    assert!(book.overdue(limit + 2, |_| true).is_empty());
+    assert!(
+        book.observe("m1", view(TaskStatus::Paused), limit + 3)
+            .is_none()
+    );
+    assert_eq!(find(&book, &execution).status, ExecutionStatus::Failed);
+
+    let waiting = book.enqueue_manual(&id, at).unwrap();
+    book.started(&waiting, "m2".into(), None, at);
+    book.observe("m2", view(TaskStatus::AwaitingUser), at);
+    assert!(book.overdue(limit + 1, |_| true).is_empty());
+    assert_eq!(find(&book, &waiting).status, ExecutionStatus::AwaitingUser);
+}
+
+#[test]
+fn disabling_cancels_waiting_executions() {
+    let (mut book, id) = created(daily("2026-12-01", "07:00"), seoul("2026-12-01 06:00"));
+    book.collect_due(seoul("2026-12-03 08:00"));
+    let confirm = latest_id(&book, &id);
+    let manual = book.enqueue_manual(&id, seoul("2026-12-03 08:01")).unwrap();
+    assert_eq!(find(&book, &manual).status, ExecutionStatus::Pending);
+    book.set_enabled(&id, false, seoul("2026-12-03 08:02"))
+        .unwrap();
+    assert_eq!(find(&book, &confirm).status, ExecutionStatus::Cancelled);
+    assert_eq!(find(&book, &manual).status, ExecutionStatus::Cancelled);
+    assert!(book.ready().is_empty());
+    assert_eq!(book.wake_at(seoul("2026-12-03 08:02")), None);
+    book.collect_due(seoul("2026-12-04 07:00") + 30_000);
+    assert_eq!(book.executions(&id).unwrap().len(), 2);
+
+    let manual = book.enqueue_manual(&id, seoul("2026-12-04 08:00")).unwrap();
+    assert_eq!(book.ready(), vec![manual]);
+
+    let now = seoul("2026-12-10 12:00");
+    book.set_enabled(&id, true, now).unwrap();
+    assert_eq!(
+        book.schedules[0].next_run_at,
+        Some(seoul("2026-12-11 07:00"))
+    );
+    book.collect_due(seoul("2026-12-11 07:00") + 30_000);
+    assert_eq!(book.schedules[0].missed_count, 3);
+    assert!(book.set_enabled("missing", true, now).is_err());
+}
+
+#[test]
+fn deleted_schedule_never_dispatches() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    book.collect_due(seoul("2026-12-02 07:00") + 30_000);
+    assert_eq!(book.ready().len(), 1);
+    book.delete(&id).unwrap();
+    assert!(book.ready().is_empty());
+    assert!(book.executions.is_empty());
+    assert!(book.executions(&id).is_err());
+    assert!(book.delete(&id).is_err());
+    assert!(book.enqueue_manual(&id, seoul("2026-12-02 08:00")).is_err());
+}
+
+#[test]
+fn prunable_keeps_latest_ten() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let at = seoul("2026-12-02 08:00");
+    for i in 0..13 {
+        run_once(&mut book, &id, &format!("m{i}"), at + i * 1_000);
+    }
+    let pruned = book.prunable(&id, |managed| managed != "m0");
+    assert_eq!(
+        pruned,
+        vec![
+            (REPO.to_string(), "m2".to_string()),
+            (REPO.to_string(), "m1".to_string())
+        ]
+    );
+    let removed: Vec<_> = book
+        .executions
+        .iter()
+        .filter(|e| e.task_removed)
+        .filter_map(|e| e.managed_task_id.clone())
+        .collect();
+    assert_eq!(removed, vec!["m1".to_string(), "m2".to_string()]);
+    assert!(book.prunable(&id, |managed| managed != "m0").is_empty());
+}
+
+#[test]
+fn history_is_capped_at_fifty() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let at = seoul("2026-12-02 08:00");
+    let open = book.enqueue_manual(&id, at).unwrap();
+    book.started(&open, "m-open".into(), None, at);
+    book.observe("m-open", view(TaskStatus::AwaitingUser), at);
+    for i in 1..=54 {
+        book.enqueue_manual(&id, at + i * 1_000).unwrap();
+    }
+    let list = book.executions(&id).unwrap();
+    assert_eq!(list.len(), 50);
+    assert_eq!(list[0].scheduled_at, at + 54_000);
+    assert_eq!(list[48].scheduled_at, at + 6_000);
+    assert_eq!(list[49].id, open);
+    assert!(
+        list[..49]
+            .iter()
+            .all(|e| e.status == ExecutionStatus::Skipped)
+    );
+}
+
+#[test]
+fn once_schedule_runs_once() {
+    let mut value = input("한 번만 실행한다");
+    value.schedule = schedule(ScheduleKind::Once, SEOUL, "2026-12-02", Some("09:00"));
+    let (mut book, id) = created(value, seoul("2026-12-02 08:00"));
+    assert_eq!(
+        book.schedules[0].next_run_at,
+        Some(seoul("2026-12-02 09:00"))
+    );
+    book.collect_due(seoul("2026-12-02 09:00") + 30_000);
+    let task = &book.schedules[0];
+    assert_eq!(task.next_run_at, None);
+    assert!(task.enabled);
+    book.collect_due(seoul("2026-12-03 09:00"));
+    assert_eq!(
+        history(&book, &id),
+        vec![(ExecutionStatus::Pending, Trigger::Schedule)]
+    );
+    assert_eq!(book.wake_at(seoul("2026-12-03 09:00")), None);
+}
+
+#[test]
+fn create_rejects_sixty_fifth_schedule() {
+    let mut book = Book::default();
+    let now = seoul("2026-12-02 06:00");
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..64 {
+        let task = book
+            .create(daily("2026-12-02", "07:00"), "/tmp/repo".into(), now)
+            .unwrap();
+        assert_eq!(task.title, "야간 점검을 실행한다");
+        assert!(uuid::Uuid::parse_str(&task.id).is_ok());
+        ids.insert(task.id);
+    }
+    assert_eq!(ids.len(), 64);
+    assert!(
+        book.create(daily("2026-12-02", "07:00"), "/tmp/repo".into(), now)
+            .is_err()
+    );
+    assert_eq!(book.list().schedules.len(), 64);
+    let mut empty = Book::default();
+    assert!(empty.create(input("  "), "/tmp/repo".into(), now).is_err());
+    assert!(empty.schedules.is_empty());
 }
