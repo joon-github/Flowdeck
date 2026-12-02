@@ -1,5 +1,9 @@
 use super::cron;
-use super::model::{Schedule, ScheduleKind};
+use super::model::{
+    Agent, Book, Execution, ExecutionStatus, MissedRunPolicy, OverlapPolicy, Schedule,
+    ScheduleInput, ScheduleKind, ScheduledTask, Trigger, validate_input,
+};
+use super::store;
 use super::timing::{due, next_after, preview, resolve};
 use chrono::{NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
@@ -258,4 +262,125 @@ fn resolve_rejects_signed_time_of_day() {
         };
         assert!(resolve(&mut s).is_err(), "{text}");
     }
+}
+
+fn input(prompt: &str) -> ScheduleInput {
+    ScheduleInput {
+        title: None,
+        prompt: prompt.into(),
+        repository_id: "repo".into(),
+        agent: Agent::Auto,
+        schedule: schedule(
+            ScheduleKind::Daily,
+            "Asia/Seoul",
+            "2026-12-02",
+            Some("09:00"),
+        ),
+        missed_run_policy: MissedRunPolicy::default(),
+        overlap_policy: OverlapPolicy::default(),
+        max_runtime_minutes: 60,
+    }
+}
+
+#[test]
+fn input_rejects_secret_or_oversized_prompt() {
+    assert!(validate_input(&mut input("deploy with token=abcdef123456")).is_err());
+    assert!(validate_input(&mut input(&"a".repeat(12_001))).is_err());
+    assert!(validate_input(&mut input("   \n ")).is_err());
+    assert!(validate_input(&mut input("bad\0prompt")).is_err());
+    assert!(validate_input(&mut input(&"a".repeat(12_000))).is_ok());
+}
+
+#[test]
+fn input_defaults_title_from_prompt_and_limits_runtime() {
+    let mut value = input("  테스트를 실행한다\n자세한 설명");
+    validate_input(&mut value).unwrap();
+    assert_eq!(value.title.as_deref(), Some("테스트를 실행한다"));
+    let mut value = input("run");
+    value.title = Some("x".repeat(81));
+    assert!(validate_input(&mut value).is_err());
+    for minutes in [4, 721] {
+        let mut value = input("run");
+        value.max_runtime_minutes = minutes;
+        assert!(validate_input(&mut value).is_err());
+    }
+}
+
+#[test]
+fn serde_uses_spec_wire_names() {
+    assert_eq!(serde_json::to_value(Agent::Auto).unwrap(), "auto");
+    assert_eq!(
+        serde_json::to_value(MissedRunPolicy::RunOnStartup).unwrap(),
+        "run-on-startup"
+    );
+    assert_eq!(
+        serde_json::to_value(ExecutionStatus::AwaitingConfirmation).unwrap(),
+        "awaiting_confirmation"
+    );
+    assert_eq!(serde_json::to_value(Trigger::Missed).unwrap(), "missed");
+    assert_eq!(serde_json::to_value(OverlapPolicy::Queue).unwrap(), "queue");
+    let task = ScheduledTask {
+        id: "a".into(),
+        title: "t".into(),
+        prompt: "p".into(),
+        repository_id: "r".into(),
+        worktree_path: "/tmp".into(),
+        agent: Agent::Claude,
+        schedule: schedule(
+            ScheduleKind::Daily,
+            "Asia/Seoul",
+            "2026-12-02",
+            Some("09:00"),
+        ),
+        enabled: true,
+        missed_run_policy: MissedRunPolicy::Confirm,
+        overlap_policy: OverlapPolicy::Skip,
+        max_runtime_minutes: 60,
+        next_run_at: Some(1),
+        last_run_at: None,
+        last_scheduled_at: None,
+        missed_count: 0,
+        created_at: 1,
+        updated_at: 1,
+    };
+    let value = serde_json::to_value(task).unwrap();
+    assert!(value.get("nextRunAt").is_some());
+    assert!(value.get("missedRunPolicy").is_some());
+    assert!(ExecutionStatus::Running.is_open() && ExecutionStatus::AwaitingUser.is_open());
+    assert!(ExecutionStatus::Failed.is_final() && !ExecutionStatus::Pending.is_final());
+    assert_eq!(Agent::Auto.provider(), None);
+}
+
+#[test]
+fn store_round_trips_and_missing_file_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested");
+    let book = store::open(&path).unwrap();
+    assert!(book.schedules.is_empty() && book.executions.is_empty());
+    let book = Book {
+        schedules: Vec::new(),
+        executions: vec![Execution {
+            id: "e".into(),
+            scheduled_task_id: "s".into(),
+            managed_task_id: None,
+            repository_id: "r".into(),
+            scheduled_at: 5,
+            started_at: None,
+            completed_at: None,
+            status: ExecutionStatus::Pending,
+            trigger: Trigger::Manual,
+            providers: vec![crate::context::AgentProvider::Claude],
+            changed_files: Vec::new(),
+            base_head: None,
+            waiting_since: None,
+            task_removed: false,
+            error: None,
+        }],
+    };
+    store::save(&path, &book).unwrap();
+    let loaded = store::open(&path).unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded).unwrap(),
+        serde_json::to_value(&book).unwrap()
+    );
 }

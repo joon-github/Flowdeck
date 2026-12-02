@@ -23,6 +23,7 @@ pub use images::ImageInput;
 use model::*;
 pub use model::{Launch, Settings, Stop, Task, Usage};
 pub use store::StoredOutput;
+pub(crate) use store::{atomic_write, private_dir};
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -987,7 +988,7 @@ pub fn journal_in_use(directory: &Path) -> bool {
     matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
-fn prompt_title(prompt: &str) -> String {
+pub(crate) fn prompt_title(prompt: &str) -> String {
     prompt
         .trim()
         .lines()
