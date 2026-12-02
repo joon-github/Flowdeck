@@ -163,7 +163,8 @@ export const failoverApi = {
     invoke<void>('failover_answer_approval', { repositoryId, taskId, approvalId, allow, ...(forSession && { forSession }) }),
   answerQuestion: (repositoryId: string, taskId: string, requestId: string, answers: Record<string, string[]>) =>
     invoke<void>('failover_answer_question', { repositoryId, taskId, requestId, answers }),
-  create: (repositoryId: string, prompt: string | null = null) => invoke<ManagedTask>('failover_create_task', { repositoryId, prompt }),
+  create: (repositoryId: string, prompt: string | null = null, provider?: Provider) =>
+    invoke<ManagedTask>('failover_create_task', { repositoryId, prompt, ...(provider && { provider }) }),
   resume: (repositoryId: string, taskId: string, launch: Launch, followup: string, images?: ImageInput[]) =>
     invoke<ManagedTask>('failover_resume', { repositoryId, taskId, launch, followup, ...(images?.length ? { images } : {}) }),
   setAutomation: (repositoryId: string, taskId: string, enabled: boolean) => invoke<void>('failover_set_task_automation', { repositoryId, taskId, enabled }),

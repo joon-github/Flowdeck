@@ -50,11 +50,35 @@ it('starts an Auto Agent task in the chosen repository and opens the console', a
   await user.selectOptions(screen.getByRole('combobox', { name: '작업할 저장소' }), 'two')
   await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), '테스트 고쳐줘{Enter}')
 
-  expect(mocks.create).toHaveBeenCalledWith('two', '테스트 고쳐줘')
+  expect(mocks.create).toHaveBeenCalledWith('two', '테스트 고쳐줘', undefined)
   expect(mocks.select).toHaveBeenCalledWith('two', 'task-1')
   expect(onOpenChange).toHaveBeenCalledWith(true)
   expect(localStorage.getItem('flowdeck-home-console-repository')).toBe('two')
   expect((screen.getByRole('textbox', { name: 'Agent 요청' }) as HTMLTextAreaElement).value).toBe('')
+})
+
+it('passes the selected agent to an immediate request', async () => {
+  const user = userEvent.setup()
+  mocks.settings.mockResolvedValue({ enabled: true, projects: {} })
+  mocks.create.mockResolvedValue({ id: 'task-1', repositoryId: 'one' })
+  setup()
+
+  await user.selectOptions(screen.getByRole('combobox', { name: '실행할 Agent' }), 'codex')
+  await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), 'fix{Enter}')
+
+  expect(mocks.create).toHaveBeenCalledWith('one', 'fix', 'codex')
+  expect(localStorage.getItem('flowdeck-home-console-agent')).toBe('codex')
+})
+
+it('keeps auto agent as failover default', async () => {
+  const user = userEvent.setup()
+  mocks.settings.mockResolvedValue({ enabled: true, projects: {} })
+  mocks.create.mockResolvedValue({ id: 'task-1', repositoryId: 'one' })
+  setup()
+
+  await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), 'fix{Enter}')
+
+  expect(mocks.create).toHaveBeenCalledWith('one', 'fix', undefined)
 })
 
 it('keeps the prompt and asks to enable Auto Agent when it is off for the repository', async () => {

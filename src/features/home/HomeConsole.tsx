@@ -4,8 +4,11 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { failoverApi } from '../../services/tauri/failover'
 import type { FailoverSettings } from '../../services/tauri/failover'
+import { agents } from '../../services/tauri/schedule'
+import type { Agent } from '../../services/tauri/schedule'
 import type { Repository } from '../../services/tauri/types'
 import { useWorkspace } from '../../stores/workspace'
+import { providerLabel } from '../agent-failover/model'
 import { StartManagedTask } from '../agent-failover/ManagedTaskPane'
 import { rememberManagedTask, selectManagedTask, setFailoverSettings } from '../agent-failover/useManagedTasks'
 import { runInNewShell } from '../terminal/ServerLauncher'
@@ -15,6 +18,7 @@ const TerminalPanel = lazy(() => import('../terminal/TerminalPanel').then((modul
 type Mode = 'agent' | 'shell'
 const repositoryKey = 'flowdeck-home-console-repository'
 const modeKey = 'flowdeck-home-console-mode'
+const agentKey = 'flowdeck-home-console-agent'
 let draft = ''
 
 function read(key: string) {
@@ -52,7 +56,11 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
     draft = next
     setPromptState(next)
   }
-  const [pending, setPending] = useState(false)
+  const [agent, setAgent] = useState<Agent>(() => {
+    const stored = read(agentKey)
+    return agents.find((entry) => entry === stored) ?? 'auto'
+  })
+  const [pending, setPending]= useState(false)
   const [setup, setSetup] = useState<{ settings?: FailoverSettings; error?: string; prompt: string } | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const repository = repositories.find(({ id }) => id === chosen)
@@ -73,7 +81,12 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
     write(repositoryKey, id)
   }
 
-  const switchMode = (next: Mode) => {
+  const chooseAgent = (next: Agent) => {
+    setAgent(next)
+    write(agentKey, next)
+  }
+
+  const switchMode =(next: Mode) => {
     setMode(next)
     write(modeKey, next)
     input.current?.focus()
@@ -86,7 +99,7 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
       setSetup({ settings, prompt: text })
       return false
     }
-    const task = await failoverApi.create(repositoryId, text)
+    const task = await failoverApi.create(repositoryId, text, agent === 'auto' ? undefined : agent)
     rememberManagedTask(task)
     selectManagedTask(repositoryId, task.id)
     return true
@@ -143,6 +156,15 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
           </select>
           <ChevronDown size={12} aria-hidden="true" />
         </label>
+        {mode === 'agent' && (
+          <label className="home-composer-repository" title={agent === 'auto' ? undefined : '지정한 Agent는 자동 전환하지 않습니다'}>
+            <Bot size={14} aria-hidden="true" />
+            <select aria-label="실행할 Agent" value={agent} onChange={(event) => chooseAgent(event.target.value as Agent)}>
+              {agents.map((entry) => <option key={entry} value={entry}>{entry === 'auto' ? 'Auto Agent' : providerLabel[entry]}</option>)}
+            </select>
+            <ChevronDown size={12} aria-hidden="true" />
+          </label>
+        )}
         <div className="home-composer-mode" role="radiogroup" aria-label="입력 방식">
           <button type="button" role="radio" aria-checked={mode === 'agent'} onClick={() => switchMode('agent')} title="Auto Agent에게 요청">
             <Bot size={13} aria-hidden="true" /> Agent
