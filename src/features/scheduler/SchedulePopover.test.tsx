@@ -50,7 +50,7 @@ it('builds a weekly schedule and confirms before creating', async () => {
 
   await user.click(screen.getByRole('button', { name: '예약 등록' }))
   expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
-    agent: 'claude', prompt: '테스트 실행', repositoryId: 'repo-1', missedRunPolicy: 'confirm', overlapPolicy: 'skip',
+    agent: 'claude', prompt: '테스트 실행', repositoryId: 'repo-1', missedRunPolicy: 'confirm', overlapPolicy: 'skip', maxRuntimeMinutes: 120,
   }))
   expect(onSaved).toHaveBeenCalledWith(saved)
 })

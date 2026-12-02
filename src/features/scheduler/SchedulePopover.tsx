@@ -38,17 +38,20 @@ const overlapOptions: { value: OverlapPolicy; label: string }[] = [
 
 const pad = (value: number) => String(value).padStart(2, '0')
 
+const dayMs = 24 * 60 * 60 * 1000
+
 function nextFullHour() {
-  const next = new Date()
-  next.setHours(next.getHours() + 1, 0, 0, 0)
-  return `${pad(next.getHours())}:00`
+  const now = new Date()
+  const next = new Date(now)
+  next.setHours(now.getHours() + 1, 0, 0, 0)
+  return { time: `${pad(next.getHours())}:00`, wrapped: next.getDate() !== now.getDate() }
 }
 
-function todayIn(timeZone: string) {
+function dateIn(timeZone: string, at: number) {
   try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date())
+    return new Intl.DateTimeFormat('en-CA', { timeZone }).format(at)
   } catch {
-    return new Intl.DateTimeFormat('en-CA').format(new Date())
+    return new Intl.DateTimeFormat('en-CA').format(at)
   }
 }
 
@@ -64,13 +67,14 @@ export function SchedulePopover({ repository, agent, prompt, initial, onClose, o
   const [text, setText] = useState(initial?.prompt ?? prompt)
   const [kind, setKind] = useState<ScheduleKind>(initial?.schedule.kind ?? 'daily')
   const [timezone, setTimezone] = useState(initial?.schedule.timezone ?? systemTimezone())
-  const [startDate, setStartDate] = useState(() => initial?.schedule.startDate ?? todayIn(timezone))
-  const [timeOfDay, setTimeOfDay] = useState(initial?.schedule.timeOfDay ?? nextFullHour())
+  const [defaults] = useState(nextFullHour)
+  const [startDate, setStartDate] = useState(() => initial?.schedule.startDate ?? dateIn(timezone, Date.now() + (defaults.wrapped ? dayMs : 0)))
+  const [timeOfDay, setTimeOfDay] = useState(initial?.schedule.timeOfDay ?? defaults.time)
   const [weekdays, setWeekdays] = useState<number[]>(initial?.schedule.weekdays ?? [])
   const [cron, setCron] = useState(initial?.schedule.cron ?? '')
   const [missed, setMissed] = useState<MissedRunPolicy>(initial?.missedRunPolicy ?? 'confirm')
   const [overlap, setOverlap] = useState<OverlapPolicy>(initial?.overlapPolicy ?? 'skip')
-  const [maxRuntime, setMaxRuntime] = useState(initial?.maxRuntimeMinutes ?? 60)
+  const [maxRuntime, setMaxRuntime] = useState(initial?.maxRuntimeMinutes ?? 120)
   const [preview, setPreview] = useState<number[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -78,6 +82,10 @@ export function SchedulePopover({ repository, agent, prompt, initial, onClose, o
   const runAgent = initial?.agent ?? agent
   const missingWeekday = kind === 'weekly' && weekdays.length === 0
   const missingCron = kind === 'custom' && !cron.trim()
+
+  useEffect(() => {
+    root.current?.querySelector<HTMLElement>('[role="radiogroup"] input:checked')?.focus()
+  }, [])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
@@ -206,7 +214,7 @@ export function SchedulePopover({ repository, agent, prompt, initial, onClose, o
               </select>
             </label>
             <label className="schedule-field"><span>최대 실행 시간(분)</span>
-              <input type="number" min={1} value={maxRuntime} onChange={(event) => setMaxRuntime(Number(event.target.value))} />
+              <input type="number" min={5} max={720} value={maxRuntime} onChange={(event) => setMaxRuntime(Number(event.target.value))} />
             </label>
             <label className="schedule-field"><span>시간대</span>
               <input value={timezone} spellCheck={false} onChange={(event) => setTimezone(event.target.value)} />
