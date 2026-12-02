@@ -5,6 +5,8 @@ import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'rea
 import { api, errorMessage } from '../../services/tauri/client'
 import type { DiffKind, GitDiff, GitViewProps } from '../../services/tauri/types'
 import { copyText } from '../source-control/clipboard'
+import { reviewLocation } from '../agent-review/anchors'
+import { ReviewActions, useAgentReview } from '../agent-review/ReviewWorkspace'
 import { PartialStaging, selectableHunks } from './PartialStaging'
 import './diff.css'
 
@@ -44,6 +46,7 @@ export function DiffPanel(props: GitViewProps & {
   onPartialApply?: (snapshot: string, hunk: number, lines?: number[]) => Promise<boolean>
 }) {
   const { repository, status, selection, busy, onOperation, onError, onHide, onPartialApply } = props
+  const route = useAgentReview()?.route?.comment
   const [mode, setMode] = useState<DiffMode>(initialMode)
   const [response, setResponse] = useState<DiffResponse | null>(null)
   const [retry, setRetry] = useState(0)
@@ -69,7 +72,9 @@ export function DiffPanel(props: GitViewProps & {
 
   const data = key && response?.key === key ? response.data : undefined
   const error = key && response?.key === key ? response.error : undefined
-  const editorData = selection && response?.data && !response.data.binary && !response.data.tooLarge && response.data.before !== response.data.after
+  const openingReview = route?.source === 'diff' && route.diffType === kind && reviewLocation(route).path === path
+  const editorData = selection && response?.data && !response.data.binary && !response.data.tooLarge
+    && (response.data.before !== response.data.after || openingReview)
     ? response.data
     : null
   const textDiff = data && data === editorData
@@ -125,6 +130,7 @@ export function DiffPanel(props: GitViewProps & {
           )}
         </div>
         <div className="gw-diff__tools" role="group" aria-label="Diff actions">
+          <ReviewActions />
           {selection && (
             <>
               <button type="button" className="gw-git-icon" aria-label="Previous change" title="Previous change" disabled={!textDiff} onClick={() => editor.current?.navigate(-1)}><ChevronUp size={15} /></button>
@@ -155,7 +161,10 @@ export function DiffPanel(props: GitViewProps & {
         {editorData && (
           <div className="gw-diff__editor-slot" hidden={!textDiff}>
             <Suspense fallback={<p className="gw-diff__notice" role="status">Opening diff viewer…</p>}>
-              <DiffEditor ref={editor} data={editorData} path={response?.path ?? ''} mode={mode} />
+              <DiffEditor ref={editor} data={editorData} path={response?.path ?? ''} mode={mode}
+                reviewSource={textDiff && path && kind && kind !== 'conflict' ? {
+                  filePath: path, source: 'diff', diffType: kind, originalPath: originalPath ?? undefined,
+                } : undefined} />
             </Suspense>
           </div>
         )}
@@ -179,7 +188,7 @@ export function DiffPanel(props: GitViewProps & {
             {patchPreview && <pre>{patchPreview}</pre>}
           </div>
         )}
-        {data && !data.binary && !data.tooLarge && data.before === data.after && (
+        {data && !openingReview && !data.binary && !data.tooLarge && data.before === data.after && (
           patchPreview ? <pre className="gw-diff__patch">{patchPreview}</pre> : <p className="gw-diff__notice">No content changes.</p>
         )}
       </div>

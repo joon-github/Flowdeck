@@ -8,6 +8,7 @@ import type { GraphRow } from './commit-graph';
 import { BranchDialog, CommitMenu, RevertDialog, TagDialog } from './CommitActions';
 import type { CommitDialog, CommitGit } from './CommitActions';
 import { parseRefs } from './commit-refs';
+import { ReviewActions } from '../agent-review/ReviewWorkspace';
 import './history.css';
 
 const Editor = lazy(() => import('../diff/DiffEditor'));
@@ -107,7 +108,7 @@ export function HistoryList({ id, revision, selected, onSelect, git }: {
   );
 }
 
-export function HistoryDiff({ id, hash }: { id: string; hash: string | null }) {
+export function HistoryDiff({ id, hash, reviewTarget }: { id: string; hash: string | null; reviewTarget?: { hash: string, path: string } }) {
   const [files, setFiles] = useState<Result<HistoryFile[]>>();
   const [selected, setSelected] = useState<{ hash: string; file: HistoryFile }>();
   const [response, setResponse] = useState<Result<GitDiff>>();
@@ -120,6 +121,11 @@ export function HistoryDiff({ id, hash }: { id: string; hash: string | null }) {
   }, [id, hash]);
 
   const current = files?.key === hash ? files : undefined;
+  useEffect(() => {
+    if (!reviewTarget || reviewTarget.hash !== hash) return;
+    const file = current?.data?.find((entry) => entry.path === reviewTarget.path);
+    if (file) setSelected({ hash, file });
+  }, [current, hash, reviewTarget]);
   const file = selected?.hash === hash ? selected?.file : current?.data?.[0];
   const diffKey = file && hash ? JSON.stringify([hash, file.path]) : undefined;
   useEffect(() => {
@@ -140,6 +146,7 @@ export function HistoryDiff({ id, hash }: { id: string; hash: string | null }) {
         }}>
           {current.data.map((item) => <option key={item.path} value={item.path}>{item.status}　{item.path}</option>)}
         </select> : null}
+        <ReviewActions />
       </header>
       <div className="history-diff-body">
         {!hash && <p>이력을 보려면 커밋을 선택하세요.</p>}
@@ -151,7 +158,8 @@ export function HistoryDiff({ id, hash }: { id: string; hash: string | null }) {
         {diff?.data?.binary && <p>바이너리 파일의 변경사항입니다.</p>}
         {diff?.data?.tooLarge && <pre>{diff.data.patch || 'Diff 표시 한도를 초과했습니다.'}</pre>}
         {file && diff?.data && !diff.data.binary && !diff.data.tooLarge &&
-          <Suspense fallback={<p role="status">Diff를 여는 중</p>}><Editor data={diff.data} path={file.path} mode="split" /></Suspense>}
+          <Suspense fallback={<p role="status">Diff를 여는 중</p>}><Editor data={diff.data} path={file.path} mode="split"
+            reviewSource={hash ? { filePath: file.path, source: 'diff', diffType: 'commit', baseCommit: hash, originalPath: file.originalPath } : undefined} /></Suspense>}
       </div>
     </section>
   );

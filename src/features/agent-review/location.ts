@@ -27,7 +27,7 @@ async function readDocument(entry: AgentReviewComment, path: string): Promise<Do
       let diff
       if (kind === 'commit') {
         if (!entry.baseCommit) return null
-        const file: Pick<HistoryFile, 'path' | 'originalPath'> = { path, originalPath: entry.originalPath ?? null }
+        const file: HistoryFile = { path, originalPath: entry.originalPath, status: 'M' }
         diff = await api.historyDiff(entry.repositoryId, entry.baseCommit, file)
       } else {
         diff = await api.diff(entry.repositoryId, { path, kind, originalPath })
@@ -45,7 +45,7 @@ async function readDocument(entry: AgentReviewComment, path: string): Promise<Do
 }
 
 function updated(entry: AgentReviewComment, target: { path: string, startLine: number, endLine: number } | null) {
-  const status = target ? entry.targetSessionId ? 'dispatched' : 'draft' : 'outdated'
+  const status = entry.status === 'resolved' ? 'resolved' : target ? entry.targetSessionId ? 'dispatched' : 'draft' : 'outdated'
   const path = target && target.path !== entry.filePath ? target.path : undefined
   const start = target && target.startLine !== entry.startLine ? target.startLine : undefined
   const end = target && target.endLine !== entry.endLine ? target.endLine : undefined
@@ -62,10 +62,6 @@ export async function refreshReviewLocations(entries: AgentReviewComment[], git:
     .filter((entry) => !!entry.originalPath).map((entry) => [entry.originalPath!, entry.path] as const)
   const next: AgentReviewComment[] = []
   for (const entry of entries) {
-    if (entry.status === 'resolved') {
-      next.push(entry)
-      continue
-    }
     if (git && (entry.branch && entry.branch !== git.branch
       || !entry.branch && git.isDetachedHead && entry.diffType !== 'commit' && entry.baseCommit && entry.baseCommit !== git.head)) {
       next.push(updated(entry, null))
@@ -91,6 +87,8 @@ export async function refreshReviewLocations(entries: AgentReviewComment[], git:
       if (!document) {
         document = readDocument(entry, path)
         documents.set(key, document)
+        const earliest = documents.keys().next().value
+        if (documents.size > 12 && earliest !== undefined) documents.delete(earliest)
       }
       const content = await document
       const found = content && matchAnchor(content.doc, entry, content.hash)

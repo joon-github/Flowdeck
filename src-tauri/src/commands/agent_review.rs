@@ -1,10 +1,14 @@
-use crate::{repository::Repository, state::Workspace};
+use crate::{
+    git::{self, review_renames::review_renames},
+    repository::Repository,
+    state::Workspace,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 use tauri::{AppHandle, Manager, State};
@@ -124,6 +128,17 @@ pub async fn agent_review_save(
         .map_err(|error| format!("검토 코멘트를 저장할 수 없습니다. {error}"))?
 }
 
+#[tauri::command]
+pub async fn agent_review_renames(
+    state: State<'_, Workspace>,
+    repository_id: String,
+    base_commit: String,
+    head: String,
+) -> Result<Vec<(String, String)>, String> {
+    let repository = state.repository(&repository_id)?.snapshot();
+    review_renames(&repository.root_path, state.path_env(), &base_commit, &head).await
+}
+
 fn storage_directory(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
@@ -239,13 +254,9 @@ fn validate_comments(
 }
 
 fn validate_path(path: &str) -> Result<(), String> {
-    if path.is_empty()
-        || path.len() > MAX_PATH_BYTES
-        || path.contains('\0')
+    if path.len() > MAX_PATH_BYTES
         || cfg!(windows) && path.contains(':')
-        || Path::new(path).components().any(|component| {
-            !matches!(component, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))
-        })
+        || git::validate_path(path).is_err()
     {
         return Err("검토 코멘트에는 프로젝트 안의 상대 파일 경로를 사용하세요.".into());
     }

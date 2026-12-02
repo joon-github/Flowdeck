@@ -9,6 +9,7 @@ mod operations;
 pub mod pull_requests;
 pub mod partial;
 pub mod search;
+pub mod review_renames;
 mod status;
 
 use executor::{OUTPUT_LIMIT, execute, git};

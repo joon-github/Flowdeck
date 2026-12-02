@@ -57,6 +57,8 @@
 
 지원하는 CLI는 Claude Code, Codex CLI, Cursor CLI입니다. 사용할 CLI를 설치하고 로그인해 두어야 합니다.
 
+- **코드 리뷰 요청**: Diff나 파일 편집기에서 줄 옆 버튼 또는 우클릭 메뉴로 의견을 추가합니다. 편집기 헤더에서 의견을 모아 Agent에게 보내고, 변경 결과를 확인한 뒤 해결됨으로 표시할 수 있습니다.
+
 - **Auto Agent**: Worktree 하나와 터미널 탭 하나에서 Task를 이어 받습니다. CLI 구조화 모드로 요청을 전달하고 출력을 Markdown으로 보여줍니다. 실행 중 CLI의 승인 요청(명령, 변경 범위)은 탭에서 허용하거나 거절합니다. ([문서](docs/agent-failover/architecture.md))
 - **Failover**: 사용량 한도가 확인되면 다른 Agent로 전환해 작업을 이어갑니다. 수동 전환과 대화형 터미널에서 이어가기도 지원합니다. ([제약](docs/agent-failover/limitations.md))
 - **Agent Handoff**: 현재 Agent 세션과 Git 상태로 컨텍스트 패키지를 만들어 다른 Agent가 이어 받게 합니다. 모델의 내부 상태를 옮기지 않고, 로컬 `context.md` 경로와 요구사항 발췌를 전달합니다. ([문서](docs/agent-handoff/architecture.md))

@@ -4,10 +4,11 @@ import { providers } from '../../services/tauri/failover'
 import type { ManagedTask, Provider } from '../../services/tauri/failover'
 import { deliverDiffReview, reviewPromptByteLimit } from '../../services/tauri/review-delivery'
 import type { ReviewDeliveryTarget } from '../../services/tauri/review-delivery'
+import { useWorkspace } from '../../stores/workspace'
 import { providerLabel, runningTask, taskLabel } from '../agent-failover/model'
 import { rememberManagedTask, selectManagedTask, useManagedTasks } from '../agent-failover/useManagedTasks'
 import { copyText } from '../source-control/clipboard'
-import { selectTerminal, useTerminalWorkspace } from '../terminal/terminal-runtime'
+import { selectTerminal, startTerminal, useTerminalWorkspace } from '../terminal/terminal-runtime'
 
 interface Props {
   repositoryId: string
@@ -66,12 +67,17 @@ export function ReviewDelivery({ repositoryId, worktreePath, prompt, onDelivered
     return provider && task.status !== 'cancelled' ? [managedChoice(task, provider, worktreeBusy || Boolean(managementDisabled) || unavailable)] : []
   })
   const newChoices: Choice[] = [
-    ...providers.map((provider): Choice => ({ key: `new:${provider}`, label: `새 ${providerLabel[provider]}`, target: { type: 'new', provider } })),
+    ...providers.map((provider): Choice => {
+      const interactive = managementDisabled || settings && !settings.enabledProviders.includes(provider)
+      return { key: `new:${provider}`, label: `새 ${providerLabel[provider]}${interactive ? ' · 대화형' : ''}`,
+        target: { type: 'new', provider }, help: interactive ? '새 대화형 Agent를 열고 프롬프트를 복사합니다. Agent가 준비되면 직접 보내세요.' : undefined }
+    }),
     { key: 'auto', label: '새 Auto Agent', target: { type: 'auto' } },
   ]
   const choice = [...managedChoices, ...interactiveChoices, ...newChoices].find((item) => item.key === selected)
   const manual = Boolean(choice?.help)
-  const blockedReason = choice && !manual && (
+  const blockedReason = choice?.target.type === 'new' && manual && worktreeBusy
+    ? '같은 Worktree의 Agent가 작업 중입니다. 작업이 끝난 뒤 다시 시도하세요.' : choice && !manual && (
     (managementDisabled && '설정에서 이 프로젝트의 Auto Agent 사용을 허용하세요.')
     || (choice.target.type === 'new' && settings && !settings.enabledProviders.includes(choice.target.provider) && '설정에서 선택한 Agent를 사용하도록 설정하세요.')
     || (choice.target.type === 'auto' && settings?.enabledProviders.length === 0 && '설정에서 사용할 Agent를 선택하세요.')
@@ -86,15 +92,23 @@ export function ReviewDelivery({ repositoryId, worktreePath, prompt, onDelivered
     setError('')
     try {
       const { target } = choice
-      if (target.type === 'terminal' || target.type === 'existing' && manual) {
+      if (target.type === 'terminal' || target.type !== 'auto' && manual) {
         await copyText(prompt)
+        let sessionId: string | undefined
         if (target.type === 'terminal') {
           selectManagedTask(repositoryId)
           selectTerminal(repositoryId, target.sessionId)
-        } else {
+          sessionId = target.sessionId
+        } else if (target.type === 'existing') {
           selectManagedTask(repositoryId, target.taskId)
+          sessionId = target.taskId
+        } else {
+          const configuration = useWorkspace.getState().agentCommandsFor(worktreePath)[target.provider] ?? null
+          sessionId = await startTerminal(repositoryId, target.provider, configuration, false, worktreePath)
+          if (!sessionId) throw new Error('Agent 터미널을 열 수 없습니다.')
+          selectManagedTask(repositoryId)
         }
-        onManualPrepared?.(target.type === 'terminal' ? target.sessionId : target.taskId)
+        onManualPrepared?.(sessionId)
         onOpenTerminal()
         onClose()
         return

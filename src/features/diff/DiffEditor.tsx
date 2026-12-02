@@ -5,6 +5,8 @@ import { ChangeSet } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import type { GitDiff } from '../../services/tauri/types'
+import type { ReviewSource } from '../../services/tauri/agent-review'
+import { useReviewSurface } from '../agent-review/useReviewSurface'
 import { fileLanguage, language, readOnlyExtensions } from '../editor/read-only'
 import type { DiffMode } from './DiffPanel'
 import { DiffOverview, measureOverview } from './DiffOverview'
@@ -18,9 +20,10 @@ interface Props {
   data: GitDiff
   path: string
   mode: DiffMode
+  reviewSource?: ReviewSource
 }
 
-export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(function DiffEditor({ data, path, mode }, ref) {
+export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(function DiffEditor({ data, path, mode, reviewSource }, ref) {
   const host = useRef<HTMLDivElement>(null)
   const renderer = useRef<Renderer>(null)
   const previousPath = useRef('')
@@ -28,6 +31,7 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
   const scroller = useRef<HTMLElement | null>(null)
   const refreshOverview = useRef(() => {})
   const [overview, setOverview] = useState<Overview | null>(null)
+  const review = useReviewSurface(reviewSource)
 
   useImperativeHandle(ref, () => ({
     navigate(direction) {
@@ -48,8 +52,8 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
           mode,
           view: new MergeView({
             parent,
-            a: { extensions: readOnlyExtensions('Before changes') },
-            b: { extensions: [...readOnlyExtensions('After changes'), watch] },
+            a: { extensions: [...readOnlyExtensions('Before changes'), review.extension('original')] },
+            b: { extensions: [...readOnlyExtensions('After changes'), review.extension('modified'), watch] },
             diffConfig,
           }),
         }
@@ -60,6 +64,7 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
             extensions: [
               ...readOnlyExtensions('Inline code diff'),
               unifiedMergeView({ original: '', mergeControls: false, diffConfig }),
+              review.extension('inline'),
               watch,
             ],
           }),
@@ -156,6 +161,7 @@ export default forwardRef<{ navigate: (direction: -1 | 1) => void }, Props>(func
     <div className="gw-diff__editor-frame">
       <div className="gw-diff__editor" data-mode={mode} ref={host} />
       <DiffOverview overview={overview} scroller={() => scroller.current} />
+      {review.overlay}
     </div>
   )
 })

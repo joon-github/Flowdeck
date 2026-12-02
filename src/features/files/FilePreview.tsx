@@ -5,6 +5,7 @@ import { IconButton } from '../../components/ui/IconButton';
 import { api, errorMessage } from '../../services/tauri/client';
 import type { FilePreviewData } from '../../services/tauri/types';
 import type { FilePosition, LspStatus } from '../editor/lsp-support';
+import { ReviewActions } from '../agent-review/ReviewWorkspace';
 import { diskText, editorText, setFileDraft, useFileDrafts } from './drafts';
 import type { FileDraft } from './drafts';
 import './files.css';
@@ -117,6 +118,7 @@ function FilePane({ repositoryId, path, position, revision, onDefinition, onHide
         {saving && <span className="file-save-status" role="status">저장 중</span>}
         {saved && !draft && <span className="file-save-status" role="status">저장됨</span>}
         <div className="file-preview-actions">
+          <ReviewActions />
           {lsp?.kind === 'unavailable' && <button type="button" className="file-lsp-status is-unavailable"
             title={lsp.message} aria-label={`언어 서버 다시 연결. ${lsp.message}`}
             onClick={() => setLspAttempt((attempt) => attempt + 1)}>LSP 다시 연결</button>}

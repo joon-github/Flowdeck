@@ -11,6 +11,9 @@ import { HistoryDiff, HistoryList } from '../features/history/History';
 import { FileExplorer } from '../features/files/FileExplorer';
 import { FilePreview } from '../features/files/FilePreview';
 import type { FilePosition } from '../features/editor/lsp-support';
+import type { AgentReviewComment } from '../services/tauri/agent-review';
+import { ReviewWorkspace } from '../features/agent-review/ReviewWorkspace';
+import { reviewLocation } from '../features/agent-review/anchors';
 import { isQuickOpenShortcut, isTextSearchShortcut } from '../features/search/fuzzy';
 import { QuickOpen } from '../features/search/QuickOpen';
 import { SearchPanel } from '../features/search/SearchPanel';
@@ -19,7 +22,7 @@ import { usePanelDock } from '../features/workspace/PanelDock';
 import type { DockPanel } from '../features/workspace/PanelDock';
 import { IconButton } from '../components/ui/IconButton';
 import { api, errorMessage } from '../services/tauri/client';
-import type { ConflictResolution, DiffKind, DockPosition, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
+import type { ConflictResolution, DiffKind, DockPosition, FileSelection, GitOperation, GitViewProps, Repository } from '../services/tauri/types';
 import { isSidebarToggle, isTerminalToggle, nextSidebar, projectState, useWorkspace } from '../stores/workspace';
 
 const TerminalPanel = lazy(() => import('../features/terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })));
@@ -92,6 +95,8 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   const [commit, setCommit] = useState<string | null>(null);
   const [file, setFile] = useState<string | null>(null);
   const [filePosition, setFilePosition] = useState<FilePosition>();
+  const [historyReviewTarget, setHistoryReviewTarget] = useState<{ hash: string, path: string }>();
+  const [reviewDiff, setReviewDiff] = useState<FileSelection>();
   const workspaceArea = useRef<HTMLDivElement>(null);
   const workspaceGroup = useRef<GroupImperativeHandle>(null);
   const workarea = useRef<HTMLDivElement>(null);
@@ -159,6 +164,7 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   const editProject = useWorkspace.getState().editProject;
   useEffect(() => {
     if (!selection || !status) return;
+    if (reviewDiff?.path === selection.path && reviewDiff.kind === selection.kind) return;
     const groups = {
       staged: status.staged, unstaged: status.unstaged,
       untracked: status.untracked, conflict: status.conflicts,
@@ -172,11 +178,12 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
       }
     }
     editProject(id, { selection: null });
-  }, [editProject, id, selection, status]);
+  }, [editProject, id, reviewDiff, selection, status]);
 
   const view: GitViewProps = {
     repository, status, busy, selection, commitMessage, separateUntracked, onError, onRefresh: refresh,
     onSelect: (next) => {
+      setReviewDiff(undefined);
       editProject(id, { selection: next });
       if (next && !diff) editLayout(id, { diff: true, expanded: false });
     },
@@ -257,11 +264,33 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
     if (activity !== 'search') setActivity('files');
     editLayout(id, { diff: true, expanded: false });
   }
+  function showReview(entry: AgentReviewComment) {
+    const { path, start } = reviewLocation(entry);
+    setPullOpen(false);
+    setReviewDiff(undefined);
+    if (entry.source === 'editor') {
+      openWorkspaceFile(path, { line: start - 1, character: 0 });
+      return;
+    }
+    if (entry.diffType === 'commit' && entry.baseCommit) {
+      setCommit(entry.baseCommit);
+      setHistoryReviewTarget({ hash: entry.baseCommit, path });
+      setActivity('history');
+    } else if (entry.diffType && entry.diffType !== 'commit') {
+      const file = status?.staged.find((candidate) => candidate.path === path);
+      const originalPath = file?.originalPath ?? (path === entry.filePath ? entry.originalPath : undefined);
+      const target = { path, originalPath, kind: entry.diffType };
+      setReviewDiff(target);
+      editProject(id, { selection: target });
+      setActivity('git');
+    }
+    editLayout(id, { sidebar: true, diff: true, expanded: false });
+  }
   const previewing = activity === 'files' || activity === 'search';
   const diffContent = previewing
     ? <FilePreview repositoryId={id} path={file} position={filePosition} revision={status?.revision}
         onDefinition={openWorkspaceFile} onHide={hideDiff} />
-    : activity === 'history' ? <HistoryDiff id={id} hash={commit} />
+    : activity === 'history' ? <HistoryDiff id={id} hash={commit} reviewTarget={historyReviewTarget} />
     : selection?.kind === 'conflict'
       ? <Suspense fallback={<div className="panel-loading" role="status">충돌 편집기를 여는 중</div>}>
           <ConflictPanel key={selection.path} repositoryId={id} path={selection.path} revision={status?.revision}
@@ -323,7 +352,8 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   ];
 
   return (
-    <>
+    <ReviewWorkspace repository={repository} status={status} onNavigate={showReview}
+      onOpenTerminal={() => editLayout(id, { terminal: true, expanded: false })}>
       {!workspaceHidden && <QuickOpen repositoryId={id} open={quickOpen} onOpenChange={setQuickOpen} onSelect={(path) => showFile(path)} />}
       <div className="workspace-core" onPointerDown={panelDock.start} onClickCapture={panelDock.blockDragClick}>
         <aside className="activity-bar" aria-label="작업 영역">
@@ -371,6 +401,6 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
           <span className="truncate">{repository.rootPath}</span>
         </button>
       </footer>
-    </>
+    </ReviewWorkspace>
   );
 }

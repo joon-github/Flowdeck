@@ -7,6 +7,7 @@ import { nativeAvailable } from '../../services/tauri/client';
 import { languageServerExtension, notifyLanguageServerSaved, subscribeLanguageServer } from '../editor/language-server';
 import { lspLanguage } from '../editor/lsp-support';
 import type { FilePosition, LspStatus } from '../editor/lsp-support';
+import { useReviewSurface } from '../agent-review/useReviewSurface';
 import { codeExtensions, fileLanguage, language } from '../editor/read-only';
 
 const mode = new Compartment();
@@ -33,6 +34,7 @@ export default function FileText({ repositoryId, path, title, text, readOnly, po
   onLspStatus, onDefinition, onChange, onSave }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
+  const review = useReviewSurface(readOnly ? undefined : { filePath: path, source: 'editor' });
   const latest = useRef({ text, readOnly, onChange, onSave, onDefinition });
   latest.current = { text, readOnly, onChange, onSave, onDefinition };
 
@@ -52,6 +54,7 @@ export default function FileText({ repositoryId, path, title, text, readOnly, po
         }),
         mode.of(editMode(latest.current.readOnly)),
         lsp.of([]),
+        review.extension('editor'),
         history(),
         keymap.of([{ key: 'Mod-s', run: () => { latest.current.onSave(); return true; } },
           ...foldKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
@@ -124,5 +127,5 @@ export default function FileText({ repositoryId, path, title, text, readOnly, po
     if (editor.current && savedFile) notifyLanguageServerSaved(editor.current, savedFile.text);
   }, [savedFile]);
 
-  return <div className="file-preview-editor" ref={host} />;
+  return <><div className="file-preview-editor" ref={host} />{review.overlay}</>;
 }
