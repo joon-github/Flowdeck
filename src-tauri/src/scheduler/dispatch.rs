@@ -63,10 +63,12 @@ pub async fn gate(app: &AppHandle, schedule: &ScheduledTask) -> Gate {
     }
 }
 
+// Ok(None): the execution was cancelled or deleted while waiting for registration.
 pub async fn launch(
     app: &AppHandle,
     schedule: &ScheduledTask,
-) -> Result<(String, Option<String>), String> {
+    execution: &str,
+) -> Result<Option<(String, Option<String>)>, String> {
     let state = app.state::<Workspace>();
     let manager = app.state::<Manager>();
     let path = &schedule.worktree_path;
@@ -75,6 +77,10 @@ pub async fn launch(
         .ok()
         .and_then(|status| status.head);
     let _registration = state.registration.lock().await;
+    let scheduler = app.state::<Scheduler>();
+    if !scheduler.book.lock().unwrap().dispatchable(execution) {
+        return Ok(None);
+    }
     if state.terminals.has_agent_in(path) || manager.reserves(path) {
         return Err(BUSY_WORKTREE.into());
     }
@@ -93,7 +99,7 @@ pub async fn launch(
         None,
         Vec::new(),
     ) {
-        Ok(task) => Ok((task.id, head)),
+        Ok(task) => Ok(Some((task.id, head))),
         Err(error) => {
             if let Err(error) = manager.delete(&task.repository_id, &task.id) {
                 tracing::warn!(%error, "scheduled run cleanup");

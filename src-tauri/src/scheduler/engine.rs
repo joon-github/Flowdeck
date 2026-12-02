@@ -431,6 +431,10 @@ impl Book {
             .collect()
     }
 
+    pub fn dispatchable(&self, execution: &str) -> bool {
+        self.ready().iter().any(|id| id == execution)
+    }
+
     pub fn apply_gate(&mut self, execution: &str, gate: Gate, now: u64) -> GateOutcome {
         let Some(record) = self
             .executions
@@ -479,18 +483,20 @@ impl Book {
         managed: String,
         base_head: Option<String>,
         now: u64,
-    ) {
-        if let Some(record) = self
+    ) -> bool {
+        let Some(record) = self
             .executions
             .iter_mut()
             .find(|e| e.id == execution && e.status == ExecutionStatus::Pending)
-        {
-            record.status = ExecutionStatus::Running;
-            record.managed_task_id = Some(managed);
-            record.started_at = Some(now);
-            record.base_head = base_head;
-            record.waiting_since = None;
-        }
+        else {
+            return false;
+        };
+        record.status = ExecutionStatus::Running;
+        record.managed_task_id = Some(managed);
+        record.started_at = Some(now);
+        record.base_head = base_head;
+        record.waiting_since = None;
+        true
     }
 
     pub fn start_failed(&mut self, execution: &str, error: String, now: u64) {

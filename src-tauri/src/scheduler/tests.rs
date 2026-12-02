@@ -1082,3 +1082,28 @@ fn scheduler_open_creates_schedule_file_lazily() {
     assert!(path.is_dir());
     assert!(!path.join("schedules.json").exists());
 }
+
+#[test]
+fn started_rejects_cancelled_or_deleted_execution() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let at = seoul("2026-12-02 08:00");
+    let execution = book.enqueue_manual(&id, at).unwrap();
+    assert!(book.dispatchable(&execution));
+    assert_eq!(
+        book.apply_gate(&execution, Gate::Ready, at),
+        GateOutcome::Dispatch
+    );
+    book.set_enabled(&id, false, at + 1).unwrap();
+    assert!(!book.dispatchable(&execution));
+    assert!(!book.started(&execution, "m1".into(), None, at + 2));
+    let record = find(&book, &execution);
+    assert_eq!(record.status, ExecutionStatus::Cancelled);
+    assert!(record.managed_task_id.is_none());
+    assert_eq!(book.running_count(), 0);
+
+    book.set_enabled(&id, true, at + 3).unwrap();
+    let execution = book.enqueue_manual(&id, at + 4).unwrap();
+    book.delete(&id).unwrap();
+    assert!(!book.dispatchable(&execution));
+    assert!(!book.started(&execution, "m2".into(), None, at + 5));
+}

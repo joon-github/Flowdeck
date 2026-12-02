@@ -33,25 +33,27 @@ pub struct Scheduler {
     book: Mutex<Book>,
     wake: Notify,
     finished: Mutex<Vec<Finished>>,
+    saved: Mutex<Option<Vec<u8>>>,
 }
 
 impl Scheduler {
     pub fn open(directory: PathBuf) -> Result<Self, String> {
         let book = store::open(&directory)?;
+        let saved = serde_json::to_vec(&book).ok();
         Ok(Self {
             directory,
             book: Mutex::new(book),
             wake: Notify::new(),
             finished: Mutex::new(Vec::new()),
+            saved: Mutex::new(saved),
         })
     }
 
     pub fn spawn(app: AppHandle) {
         tauri::async_runtime::spawn(async move {
             let scheduler = app.state::<Scheduler>();
-            let mut saved = serde_json::to_vec(&*scheduler.book.lock().unwrap()).ok();
             loop {
-                tick(&app, &mut saved).await;
+                tick(&app).await;
                 let now = timestamp();
                 let wait = {
                     let book = scheduler.book.lock().unwrap();
@@ -91,6 +93,7 @@ impl Scheduler {
             let mut next = book.clone();
             let result = f(&mut next)?;
             store::save(&self.directory, &next)?;
+            *self.saved.lock().unwrap() = serde_json::to_vec(&next).ok();
             *book = next;
             (result, book.list())
         };
@@ -157,7 +160,7 @@ fn view(task: &Task) -> ManagedView {
     }
 }
 
-async fn tick(app: &AppHandle, saved: &mut Option<Vec<u8>>) {
+async fn tick(app: &AppHandle) {
     let scheduler = app.state::<Scheduler>();
     let manager = app.state::<Manager>();
     let mut alerts = Vec::new();
@@ -196,7 +199,7 @@ async fn tick(app: &AppHandle, saved: &mut Option<Vec<u8>>) {
     for execution in candidates {
         let schedule = {
             let book = scheduler.book.lock().unwrap();
-            if !book.ready().contains(&execution) {
+            if !book.dispatchable(&execution) {
                 continue;
             }
             book.executions
@@ -217,13 +220,26 @@ async fn tick(app: &AppHandle, saved: &mut Option<Vec<u8>>) {
         match outcome {
             GateOutcome::Wait => {}
             GateOutcome::Failed => alerts.extend(scheduler.failure(&execution)),
-            GateOutcome::Dispatch => match dispatch::launch(app, &schedule).await {
-                Ok((managed, head)) => {
-                    scheduler
-                        .book
-                        .lock()
-                        .unwrap()
-                        .started(&execution, managed, head, timestamp());
+            GateOutcome::Dispatch => match dispatch::launch(app, &schedule, &execution).await {
+                Ok(None) => {}
+                Ok(Some((managed, head))) => {
+                    let tracked = scheduler.book.lock().unwrap().started(
+                        &execution,
+                        managed.clone(),
+                        head,
+                        timestamp(),
+                    );
+                    if !tracked {
+                        // Cancelled between the registration check and now; nothing
+                        // would enforce its limit or history, so stop it.
+                        tracing::warn!(execution, "scheduled run cancelled during launch");
+                        if let Err(error) =
+                            manager.stop(app, &schedule.repository_id, &managed, Stop::Pause)
+                        {
+                            tracing::warn!(%error, "scheduled run pause");
+                        }
+                        continue;
+                    }
                     // Manager::start emits before the managed id is recorded, so an
                     // early terminal update could not be matched by observe.
                     finished.extend(scheduler.reconcile(&manager));
@@ -245,18 +261,27 @@ async fn tick(app: &AppHandle, saved: &mut Option<Vec<u8>>) {
         settle(app, &scheduler, &manager, &outcome).await;
     }
 
-    {
+    let updated = {
         let book = scheduler.book.lock().unwrap();
         let bytes = serde_json::to_vec(&*book).ok();
-        if bytes.is_some() && bytes != *saved {
+        let mut saved = scheduler.saved.lock().unwrap();
+        if bytes.is_none() || bytes == *saved {
+            None
+        } else {
             match store::save(&scheduler.directory, &book) {
                 Ok(()) => {
                     *saved = bytes;
-                    let _ = app.emit("schedule:updated", book.list());
+                    Some(book.list())
                 }
-                Err(error) => tracing::error!(%error, "schedule save"),
+                Err(error) => {
+                    tracing::error!(%error, "schedule save");
+                    None
+                }
             }
         }
+    };
+    if let Some(list) = updated {
+        let _ = app.emit("schedule:updated", list);
     }
 
     if manager.settings().notifications.completion {
