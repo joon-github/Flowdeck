@@ -384,3 +384,11 @@ fn store_round_trips_and_missing_file_is_empty() {
         serde_json::to_value(&book).unwrap()
     );
 }
+
+#[test]
+fn input_defaults_runtime_to_120_minutes() {
+    let mut value = serde_json::to_value(input("run")).unwrap();
+    value.as_object_mut().unwrap().remove("maxRuntimeMinutes");
+    let parsed: ScheduleInput = serde_json::from_value(value).unwrap();
+    assert_eq!(parsed.max_runtime_minutes, 120);
+}

@@ -160,17 +160,17 @@ pub struct ScheduleInput {
 }
 
 fn default_runtime() -> u32 {
-    60
+    120
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Book {
     pub schedules: Vec<ScheduledTask>,
     pub executions: Vec<Execution>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ScheduleList {
     pub schedules: Vec<ScheduledTask>,
     pub latest: Vec<Execution>,
