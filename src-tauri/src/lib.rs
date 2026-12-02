@@ -5,6 +5,8 @@ mod git;
 mod lsp;
 mod orchestration;
 mod repository;
+#[allow(dead_code)]
+mod scheduler;
 mod session;
 mod settings;
 mod state;
