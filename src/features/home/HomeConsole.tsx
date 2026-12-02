@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, ChevronDown, ChevronUp, FolderGit2, SquareTerminal } from 'lucide-react'
+import { ArrowUp, Bot, CalendarClock, ChevronDown, ChevronUp, FolderGit2, SquareTerminal } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { useShallow } from 'zustand/react/shallow'
@@ -11,6 +11,7 @@ import { useWorkspace } from '../../stores/workspace'
 import { providerLabel } from '../agent-failover/model'
 import { StartManagedTask } from '../agent-failover/ManagedTaskPane'
 import { rememberManagedTask, selectManagedTask, setFailoverSettings } from '../agent-failover/useManagedTasks'
+import { SchedulePopover } from '../scheduler/SchedulePopover'
 import { runInNewShell } from '../terminal/ServerLauncher'
 
 const TerminalPanel = lazy(() => import('../terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
@@ -60,7 +61,8 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
     const stored = read(agentKey)
     return agents.find((entry) => entry === stored) ?? 'auto'
   })
-  const [pending, setPending]= useState(false)
+  const [pending, setPending] = useState(false)
+  const [scheduling, setScheduling] = useState(false)
   const [setup, setSetup] = useState<{ settings?: FailoverSettings; error?: string; prompt: string } | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const repository = repositories.find(({ id }) => id === chosen)
@@ -86,7 +88,7 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
     write(agentKey, next)
   }
 
-  const switchMode =(next: Mode) => {
+  const switchMode = (next: Mode) => {
     setMode(next)
     write(modeKey, next)
     input.current?.focus()
@@ -175,6 +177,12 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
         </div>
         <textarea ref={input} rows={1} value={prompt} placeholder={placeholder} aria-label={mode === 'agent' ? 'Agent 요청' : '실행할 명령'}
           spellCheck={mode === 'agent'} autoComplete="off" onChange={(event) => setPrompt(event.target.value)} onKeyDown={onKeyDown} />
+        {mode === 'agent' && (
+          <button type="button" className="home-console-toggle" data-schedule-trigger aria-label="예약 실행" aria-expanded={scheduling}
+            title="예약 실행" disabled={!prompt.trim()} onClick={() => setScheduling((current) => !current)}>
+            <CalendarClock size={15} aria-hidden="true" />
+          </button>
+        )}
         <button type="submit" className="home-composer-send" aria-label={mode === 'agent' ? '요청 보내기' : '명령 실행'} disabled={!prompt.trim() || pending}>
           <ArrowUp size={15} aria-hidden="true" />
         </button>
@@ -183,6 +191,15 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
           {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
         </button>
       </form>
+      {scheduling && mode === 'agent' && repository && (
+        <SchedulePopover repository={repository} agent={agent} prompt={prompt.trim()}
+          onClose={() => setScheduling(false)} onError={onError}
+          onSaved={() => {
+            setScheduling(false)
+            setPrompt('')
+            onNotice('예약을 등록했습니다.')
+          }} />
+      )}
       {open && repository && (
         <div className="home-console-terminal" id="home-console-terminal">
           <Suspense fallback={<div className="panel-loading" role="status">터미널을 여는 중</div>}>

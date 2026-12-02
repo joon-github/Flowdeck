@@ -157,6 +157,7 @@
 .home-tabs [role="tab"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: 4px; }
 
 .home-console {
+  position: relative;
   container-type: inline-size;
   display: flex;
   flex: none;

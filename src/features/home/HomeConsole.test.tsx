@@ -107,3 +107,18 @@ it('runs shell commands in a new terminal and shows the selected repository term
   expect(mocks.shell).toHaveBeenCalledWith('one', 'pnpm test')
   expect(await screen.findByText('terminal:one')).toBeTruthy()
 })
+
+it('opens the schedule popover only in agent mode with a prompt', async () => {
+  const user = userEvent.setup()
+  setup()
+
+  const field = screen.getByRole('textbox', { name: 'Agent 요청' })
+  await user.clear(field)
+  expect((screen.getByRole('button', { name: '예약 실행' }) as HTMLButtonElement).disabled).toBe(true)
+  await user.type(field, '매일 점검')
+  await user.click(screen.getByRole('button', { name: '예약 실행' }))
+  expect(screen.getByRole('dialog', { name: '예약 실행' })).toBeTruthy()
+
+  await user.click(screen.getByRole('radio', { name: /셸/ }))
+  expect(screen.queryByRole('button', { name: '예약 실행' })).toBeNull()
+})
