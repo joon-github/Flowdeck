@@ -20,6 +20,13 @@ export interface FailoverSettings {
   transfers: Transfer[]
   projects: Record<string, boolean>
   retentionDays: number
+  notifications: AgentNotifications
+}
+
+export interface AgentNotifications {
+  question: boolean
+  approval: boolean
+  completion: boolean
 }
 
 export interface AgentUsage {
@@ -71,6 +78,7 @@ export interface ManagedTask {
   title: string
   status: TaskStatus
   activeAgent: Provider | null
+  initialProvider?: Provider
   attempts: Attempt[]
   hasPrompt?: boolean
   attachmentSet?: string

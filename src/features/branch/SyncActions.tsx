@@ -27,7 +27,10 @@ export function SyncActions(props: GitViewProps) {
         type="button"
         className="gw-status__button"
         disabled={busy || !status?.branch || status.isDetachedHead || status.isUnborn}
-        title={status?.upstream ? 'Push commits' : 'Publish branch'}
+        title={!status?.upstream ? 'Publish branch'
+          : status.ahead && status.behind ? '원격과 갈라졌습니다. Pull 하거나, 히스토리를 고쳐 쓴 경우 ▾ 메뉴의 강제 푸시를 사용하세요.'
+          : 'Push commits'}
+        data-diverged={Boolean(status?.ahead && status?.behind) || undefined}
         onClick={() => status?.upstream ? void props.onOperation({ type: 'push' }) : setPublishRequest((request) => request + 1)}
       >
         <ArrowUp size={13} /> {status?.upstream ? 'Push' : 'Publish'} {status?.ahead ? <span>{status.ahead}</span> : null}

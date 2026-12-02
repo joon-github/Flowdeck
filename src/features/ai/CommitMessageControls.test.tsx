@@ -16,7 +16,7 @@ vi.mock('./commit-ai', async (importOriginal) => {
 const file = { path: 'app.ts', indexStatus: 'M', workTreeStatus: ' ' }
 const status: GitStatus = {
   repositoryId: 'repo', branch: 'main', upstream: null, ahead: null, behind: null,
-  staged: [file], unstaged: [], conflicts: [], untracked: [], isDetachedHead: false, isUnborn: false, revision: 1,
+  staged: [file], unstaged: [], conflicts: [], untracked: [], isDetachedHead: false, isUnborn: false, inProgress: null, head: null, revision: 1,
 }
 const props: GitViewProps = {
   repository: { id: 'repo', name: 'repo', rootPath: '/repo', path: '/repo', gitDir: '/repo/.git', commonGitDir: '/repo/.git', createdAt: 0, lastOpenedAt: 0 },

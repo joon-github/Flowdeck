@@ -32,6 +32,22 @@ pub struct Settings {
     pub transfers: Vec<Transfer>,
     pub projects: HashMap<String, bool>,
     pub retention_days: u16,
+    pub notifications: Notifications,
+}
+
+/// Which Auto Agent events raise an OS notification while Flowdeck is in the background.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Notifications {
+    pub question: bool,
+    pub approval: bool,
+    pub completion: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self { question: true, approval: true, completion: true }
+    }
 }
 
 impl Default for Settings {
@@ -57,6 +73,7 @@ impl Default for Settings {
                 .collect(),
             projects: HashMap::new(),
             retention_days: 30,
+            notifications: Notifications::default(),
         }
     }
 }
@@ -279,6 +296,8 @@ pub struct Task {
     pub title: String,
     pub status: TaskStatus,
     pub active_agent: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_provider: Option<Provider>,
     pub attempts: Vec<Attempt>,
     #[serde(default)]
     pub turn: u32,
@@ -333,6 +352,8 @@ pub struct Launch {
     pub omit_saved_images: bool,
     #[serde(skip)]
     pub manual: bool,
+    #[serde(skip)]
+    pub disable_automatic_failover: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

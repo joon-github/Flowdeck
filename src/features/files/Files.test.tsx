@@ -100,7 +100,7 @@ it('opens the diff on click and the selected worktree file on double-click', asy
   const status: GitStatus = {
     repositoryId: repository.id, branch: 'main', upstream: null, ahead: null, behind: null,
     staged: [], unstaged: [changed, deleted], untracked: [], conflicts: [],
-    isDetachedHead: false, isUnborn: false, revision: 1,
+    isDetachedHead: false, isUnborn: false, inProgress: null, head: null, revision: 1,
   };
   invoke.mockImplementation(async (command, args) => {
     if (command === 'git_diff') return { before: '', after: '', patch: '', binary: false, tooLarge: false };
@@ -174,6 +174,29 @@ it('saves later edits against the new disk contents after an in-flight save', as
   expect(invoke).toHaveBeenCalledWith('repository_save_file', {
     repositoryId: repository.id, path: 'edit.txt', expected: 'first base', text: 'next first base',
   });
+});
+
+it('centers the requested line when the file opens and when its target changes', async () => {
+  const line = 300;
+  const source = Array.from({ length: 600 }, (_, index) => `line ${index + 1}`).join('\n');
+  const scroll = vi.spyOn(EditorView, 'scrollIntoView');
+  vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+  invoke.mockResolvedValue({ kind: 'text', text: source, truncated: false });
+  const file = { repositoryId: repository.id, path: 'long.txt', onHide: () => {} };
+  const { rerender } = render(<FilePreview {...file} position={{ line, character: 2 }} />);
+
+  const content = await screen.findByLabelText('long.txt 내용');
+  const editor = content.closest<HTMLElement>('.cm-editor');
+  const view = editor && EditorView.findFromDOM(editor);
+  if (!view) throw new Error('CodeMirror is missing');
+  const anchor = view.state.doc.line(line + 1).from + 2;
+  expect(view.state.selection.main.head).toBe(anchor);
+  expect(scroll).toHaveBeenCalledWith(anchor, { y: 'center' });
+
+  rerender(<FilePreview {...file} position={{ line: 100, character: 4 }} />);
+  const next = view.state.doc.line(101).from + 4;
+  expect(view.state.selection.main.head).toBe(next);
+  expect(scroll).toHaveBeenLastCalledWith(next, { y: 'center' });
 });
 
 it.each([

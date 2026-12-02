@@ -80,7 +80,7 @@ pub async fn status(
     )
     .await?;
     let mut status = status::parse(&bytes, repository_id, revision)?;
-    status.in_progress = advanced::in_progress(root, path_env).await?;
+    status.in_progress = Box::pin(advanced::in_progress(root, path_env)).await?;
     Ok(status)
 }
 

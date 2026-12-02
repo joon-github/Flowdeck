@@ -89,6 +89,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::agent_review::agent_review_load,
+            commands::agent_review::agent_review_save,
             repository_commands::repository_add,
             repository_commands::repository_list,
             repository_commands::repository_validate,

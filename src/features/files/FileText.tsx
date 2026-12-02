@@ -96,7 +96,7 @@ export default function FileText({ repositoryId, path, title, text, readOnly, po
     if (!view || !position || position.line >= view.state.doc.lines) return;
     const line = view.state.doc.line(position.line + 1);
     const anchor = line.from + Math.min(position.character, line.length);
-    view.dispatch({ selection: { anchor }, scrollIntoView: true });
+    view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
     view.focus();
   }, [path, position]);
 

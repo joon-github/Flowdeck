@@ -38,8 +38,13 @@ export interface GitStatus {
   untracked: GitFile[];
   isDetachedHead: boolean;
   isUnborn: boolean;
+  inProgress: InProgress | null;
+  head: string | null;
   revision: number;
 }
+
+export type InProgress = 'merge' | 'rebase' | 'cherryPick' | 'revert';
+export type ResetMode = 'soft' | 'mixed' | 'hard';
 
 export type DiffKind = 'staged' | 'unstaged' | 'untracked' | 'conflict';
 
@@ -74,7 +79,19 @@ export type GitOperation =
   | { type: 'switchBranch'; name: string; remote: boolean }
   | { type: 'createBranch' | 'deleteBranch'; name: string }
   | { type: 'renameBranch'; name: string; newName: string }
-  | { type: 'setUpstream'; upstream: string };
+  | { type: 'setUpstream'; upstream: string }
+  | { type: 'checkoutCommit' | 'revert'; hash: string }
+  | { type: 'switchPrevious' | 'forcePush' }
+  | { type: 'createBranchAt'; name: string; hash: string; checkout: boolean }
+  | { type: 'cherryPick'; hash: string; noCommit: boolean }
+  | { type: 'restoreTo'; hash: string; push: boolean }
+  | { type: 'reset'; hash: string; mode: ResetMode; forcePush: boolean }
+  | { type: 'createTag'; name: string; hash: string; message: string | null; remote: string | null }
+  | { type: 'deleteTag'; name: string }
+  | { type: 'pushTag'; name: string; remote: string }
+  | { type: 'merge'; reference: string; noFf: boolean }
+  | { type: 'rebase'; reference: string }
+  | { type: 'resolve'; resolution: 'continue' | 'skip' | 'abort' };
 
 export interface OperationResult {
   message: string;

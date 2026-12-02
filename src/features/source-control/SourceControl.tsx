@@ -4,6 +4,7 @@ import { Check, ChevronDown, GitCommitHorizontal, History, RefreshCw } from 'luc
 import { CommitMessageControls } from '../ai/CommitMessageControls'
 import { useRef } from 'react'
 import type { ReactNode } from 'react'
+import { GitStateBanner } from '../branch/GitStateBanner'
 import { SyncActions } from '../branch/SyncActions'
 import { ChangeList } from './ChangeList'
 import type { ChangeListProps } from './ChangeList'
@@ -53,6 +54,7 @@ export function SourceControl(props: ChangeListProps & { management?: ReactNode 
         </div>
       </div>
       <SyncActions {...props} />
+      <GitStateBanner {...props} />
       <form className="gw-source__commit" onSubmit={(event) => {
         event.preventDefault()
         if (canCommit) commitAction()

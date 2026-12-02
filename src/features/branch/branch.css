@@ -321,3 +321,61 @@
   height: 24px;
   border-radius: 4px;
 }
+
+.gw-git-dialog__footer button[type='submit'][data-danger]:enabled {
+  background: var(--negative);
+  border-color: var(--negative);
+}
+
+.gw-sync .gw-status__button[data-diverged] { color: var(--warning); }
+
+.gw-state {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 9px 0;
+  padding: 7px 8px 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  font-size: 12px;
+}
+.gw-state[data-tone='warning'] {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--line));
+  background: color-mix(in srgb, var(--warning) 9%, var(--surface));
+}
+.gw-state > svg { flex: none; color: var(--accent); }
+.gw-state[data-tone='warning'] > svg { color: var(--warning); }
+.gw-state__text { display: grid; flex: 1; gap: 1px; min-width: 0; }
+.gw-state__text strong { font-weight: 650; }
+.gw-state__text small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gw-state__actions { display: flex; flex: none; gap: 4px; }
+.gw-state__actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.gw-state__actions button:hover:enabled { background: var(--hover); }
+.gw-state__actions .gw-state__primary:enabled {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+.gw-state__actions button:disabled { cursor: default; opacity: .45; }

@@ -4,7 +4,7 @@ import type { GitStatus, Repository } from '../services/tauri/types';
 
 const baseline: GitStatus = {
   repositoryId: 'project', branch: 'main', upstream: null, ahead: null, behind: null,
-  staged: [], unstaged: [], conflicts: [], untracked: [], isDetachedHead: false, isUnborn: false, revision: 2,
+  staged: [], unstaged: [], conflicts: [], untracked: [], isDetachedHead: false, isUnborn: false, inProgress: null, head: null, revision: 2,
 };
 
 describe('workspace state', () => {

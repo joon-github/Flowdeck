@@ -348,6 +348,15 @@ pub async fn operate(
     path_env: &OsStr,
     operation: GitOperation,
 ) -> Result<OperationResult, String> {
+    // Boxed so callers do not inline every operation's state machine on their stack.
+    Box::pin(run(root, path_env, operation)).await
+}
+
+async fn run(
+    root: &Path,
+    path_env: &OsStr,
+    operation: GitOperation,
+) -> Result<OperationResult, String> {
     let mut committed = false;
     let message: String = match operation {
         GitOperation::Stage {
@@ -508,21 +517,21 @@ pub async fn operate(
             git(root, path_env, ["branch", "-d", "--", &name]).await?;
             format!("Branch {name} deleted")
         }
-        GitOperation::CheckoutCommit { hash } => advanced::checkout(root, path_env, &hash).await?,
-        GitOperation::SwitchPrevious => advanced::switch_back(root, path_env).await?,
+        GitOperation::CheckoutCommit { hash } => Box::pin(advanced::checkout(root, path_env, &hash)).await?,
+        GitOperation::SwitchPrevious => Box::pin(advanced::switch_back(root, path_env)).await?,
         GitOperation::CreateBranchAt { name, hash, checkout } => {
-            advanced::branch_at(root, path_env, &name, &hash, checkout).await?
+            Box::pin(advanced::branch_at(root, path_env, &name, &hash, checkout)).await?
         }
         GitOperation::CherryPick { hash, no_commit } => {
             committed = !no_commit;
-            advanced::cherry_pick(root, path_env, &hash, no_commit).await?
+            Box::pin(advanced::cherry_pick(root, path_env, &hash, no_commit)).await?
         }
         GitOperation::Revert { hash } => {
             committed = true;
-            advanced::revert(root, path_env, &hash).await?
+            Box::pin(advanced::revert(root, path_env, &hash)).await?
         }
         GitOperation::RestoreTo { hash, push: should_push } => {
-            let message = advanced::restore(root, path_env, &hash).await?;
+            let message = Box::pin(advanced::restore(root, path_env, &hash)).await?;
             committed = true;
             if should_push {
                 match push(root, path_env).await {
@@ -534,9 +543,9 @@ pub async fn operate(
             }
         }
         GitOperation::Reset { hash, mode, force_push } => {
-            let message = advanced::reset(root, path_env, &hash, mode).await?;
+            let message = Box::pin(advanced::reset(root, path_env, &hash, mode)).await?;
             if force_push {
-                match advanced::force_push(root, path_env).await {
+                match Box::pin(advanced::force_push(root, path_env)).await {
                     Ok(pushed) => format!("{message} {pushed}"),
                     Err(error) => format!("{message} 원격 반영은 실패했습니다. {error}"),
                 }
@@ -544,25 +553,25 @@ pub async fn operate(
                 message
             }
         }
-        GitOperation::ForcePush => advanced::force_push(root, path_env).await?,
+        GitOperation::ForcePush => Box::pin(advanced::force_push(root, path_env)).await?,
         GitOperation::CreateTag { name, hash, message, remote } => {
-            let created = advanced::create_tag(root, path_env, &name, &hash, message.as_deref()).await?;
+            let created = Box::pin(advanced::create_tag(root, path_env, &name, &hash, message.as_deref())).await?;
             match remote {
-                Some(remote) => match advanced::push_tag(root, path_env, &name, &remote).await {
+                Some(remote) => match Box::pin(advanced::push_tag(root, path_env, &name, &remote)).await {
                     Ok(pushed) => pushed,
                     Err(error) => format!("{created} 푸시는 실패했습니다. {error}"),
                 },
                 None => created,
             }
         }
-        GitOperation::DeleteTag { name } => advanced::delete_tag(root, path_env, &name).await?,
-        GitOperation::PushTag { name, remote } => advanced::push_tag(root, path_env, &name, &remote).await?,
+        GitOperation::DeleteTag { name } => Box::pin(advanced::delete_tag(root, path_env, &name)).await?,
+        GitOperation::PushTag { name, remote } => Box::pin(advanced::push_tag(root, path_env, &name, &remote)).await?,
         GitOperation::Merge { reference, no_ff } => {
             committed = true;
-            advanced::merge(root, path_env, &reference, no_ff).await?
+            Box::pin(advanced::merge(root, path_env, &reference, no_ff)).await?
         }
-        GitOperation::Rebase { reference } => advanced::rebase(root, path_env, &reference).await?,
-        GitOperation::Resolve { resolution } => advanced::resolve(root, path_env, resolution).await?,
+        GitOperation::Rebase { reference } => Box::pin(advanced::rebase(root, path_env, &reference)).await?,
+        GitOperation::Resolve { resolution } => Box::pin(advanced::resolve(root, path_env, resolution)).await?,
         GitOperation::PreviousMessage => {
             let raw = git(root, path_env, ["log", "-1", "--format=%B", "HEAD", "--"]).await?;
             String::from_utf8_lossy(&raw)

@@ -291,7 +291,8 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
       {activity === 'files' ? <FileExplorer repositoryId={id} selected={file} revision={status?.revision}
         onSelect={openWorkspaceFile} />
         : activity === 'search' ? <SearchPanel repositoryId={id} revision={status?.revision} focusRequest={searchFocus} onOpen={showFile} />
-        : activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision} />
+        : activity === 'history' ? <HistoryList id={id} selected={commit} onSelect={(hash) => { setCommit(hash); editLayout(id, { diff: true }); }} revision={status?.revision}
+          git={{ status, busy, onOperation: operate, onError }} />
         : <SourceControl {...view} onOpenFile={openWorkspaceFile} management={
           <Suspense fallback={null}>
             <GitManagement repository={repository} revision={status?.revision} busy={busy} onError={onError}

@@ -62,6 +62,21 @@ pub(super) fn start(app: AppHandle) {
     });
 }
 
+/// Shows an OS notification unless a Flowdeck window already has focus.
+pub(super) fn notify(app: &AppHandle, title: &str, body: &str) {
+    if app
+        .webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false))
+    {
+        return;
+    }
+    let body: String = crate::context::redact(body).chars().take(180).collect();
+    if let Err(error) = app.notification().builder().title(title).body(body).show() {
+        tracing::warn!(%error, "agent notification");
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Alert {
     Exhausted(String),

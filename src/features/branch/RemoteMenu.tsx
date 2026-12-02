@@ -1,11 +1,15 @@
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
-import { ArrowDown, ChevronDown, GitMerge, GitPullRequest, RefreshCw } from 'lucide-react'
+import { ask } from '@tauri-apps/plugin-dialog'
+import { ArrowDown, ChevronDown, GitMerge, GitPullRequest, RefreshCw, ShieldAlert } from 'lucide-react'
+import { protectedBranches, upstreamBranch } from '../history/commit-refs'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../services/tauri/client'
 import type { GitViewProps } from '../../services/tauri/types'
 import { GitActionDialog } from './GitActionDialog'
 
 type RemoteAction = 'publish' | 'upstream'
+
+const activeBranchName = (status: GitViewProps['status']) => status?.branch && !status.isDetachedHead ? status.branch : null
 
 export function RemoteMenu({ repository, status, busy, onOperation, onError, publishRequest }: GitViewProps & { publishRequest: number }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -60,6 +64,14 @@ export function RemoteMenu({ repository, status, busy, onOperation, onError, pub
   }
 
   const isPublish = action === 'publish'
+  const upstreamName = upstreamBranch(upstream, remoteNames)
+  const forceBlocked = !upstream || !activeBranchName(status) || (upstreamName !== null && protectedBranches.includes(upstreamName))
+
+  async function forcePush() {
+    if (await ask(`${upstream}을(를) 로컬 ${currentBranch} 브랜치 상태로 덮어씁니다. 마지막 Fetch 이후 다른 사람이 푸시했다면 안전하게 실패합니다.`, {
+      title: '강제 푸시', kind: 'warning', okLabel: '강제 푸시', cancelLabel: '취소',
+    })) await onOperation({ type: 'forcePush' })
+  }
   const activeBranch = currentBranch && !status?.isDetachedHead && !status?.isUnborn
 
   return (
@@ -80,6 +92,10 @@ export function RemoteMenu({ repository, status, busy, onOperation, onError, pub
             <Dropdown.Item className="gw-git-item" disabled={!upstream} onSelect={() => void onOperation({ type: 'pull', strategy: 'merge' })}><GitMerge size={14} /> Pull with merge</Dropdown.Item>
             <Dropdown.Item className="gw-git-item" disabled={!upstream} onSelect={() => void onOperation({ type: 'pull', strategy: 'rebase' })}><GitPullRequest size={14} /> Pull with rebase</Dropdown.Item>
             <Dropdown.Item className="gw-git-item" disabled={!upstream} onSelect={() => void onOperation({ type: 'sync' })}><RefreshCw size={14} /> Sync Changes</Dropdown.Item>
+            <Dropdown.Item className="gw-git-item gw-git-item--danger" disabled={forceBlocked} onSelect={() => void forcePush()}
+              title={forceBlocked && upstream ? '기본 브랜치(main, master)는 강제 푸시할 수 없습니다.' : '원격이 그사이 바뀌지 않았을 때만 덮어씁니다 (--force-with-lease).'}>
+              <ShieldAlert size={14} /> 강제 푸시 (안전 모드)
+            </Dropdown.Item>
             <Dropdown.Separator className="gw-git-menu-line" />
             <Dropdown.Item className="gw-git-item" disabled={!activeBranch} onSelect={() => setAction('upstream')}><GitPullRequest size={14} /> Set upstream branch</Dropdown.Item>
           </Dropdown.Content>

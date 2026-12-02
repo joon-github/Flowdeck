@@ -36,7 +36,8 @@ impl Manager {
                 .collect();
             let requested = launch
                 .provider
-                .or_else(|| launch.manual.then_some(source).flatten());
+                .or_else(|| launch.manual.then_some(source).flatten())
+                .or_else(|| source.is_none().then_some(task.initial_provider).flatten());
             let visited: Vec<_> = task
                 .current_attempts()
                 .map(|attempt| attempt.provider)
@@ -401,6 +402,7 @@ impl Manager {
                 }
                 launch = Launch {
                     provider: Some(target),
+                    disable_automatic_failover: launch.disable_automatic_failover,
                     ..Launch::default()
                 };
                 continue;
@@ -419,7 +421,8 @@ impl Manager {
             let verified = limit.as_ref().is_some_and(|usage| {
                 usage.state == UsageState::Exhausted && usage.confidence == Confidence::Verified
             });
-            let auto = automatic(&settings, &task, verified, next.is_some());
+            let auto = !launch.disable_automatic_failover
+                && automatic(&settings, &task, verified, next.is_some());
             if auto {
                 task = self.change(app, &task, |entry| {
                     entry.status = TaskStatus::SwitchingAgent;

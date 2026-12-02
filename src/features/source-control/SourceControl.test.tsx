@@ -16,7 +16,7 @@ const status: GitStatus = {
   conflicts: [],
   untracked: [],
   isDetachedHead: false,
-  isUnborn: false,
+  isUnborn: false, inProgress: null, head: null,
   revision: 0,
 }
 const props: GitViewProps = {

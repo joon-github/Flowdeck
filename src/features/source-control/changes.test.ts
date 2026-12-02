@@ -16,7 +16,7 @@ const status: GitStatus = {
   untracked: [untracked],
   conflicts: [],
   isDetachedHead: false,
-  isUnborn: false,
+  isUnborn: false, inProgress: null, head: null,
   revision: 3,
 }
 

@@ -21,7 +21,7 @@ const props: GitViewProps = {
     conflicts: [],
     untracked: [],
     isDetachedHead: false,
-    isUnborn: false,
+    isUnborn: false, inProgress: null, head: null,
     revision: 0,
   },
   selection: null,

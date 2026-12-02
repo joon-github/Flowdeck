@@ -11,14 +11,16 @@ interface Props {
   disabled: boolean
   onSubmit: () => void
   children: ReactNode
+  className?: string
+  danger?: boolean
 }
 
-export function GitActionDialog({ open, onClose, title, description, action, disabled, onSubmit, children }: Props) {
+export function GitActionDialog({ open, onClose, title, description, action, disabled, onSubmit, children, className, danger }: Props) {
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="gw-git-dialog-overlay" />
-        <Dialog.Content className="gw-git-dialog">
+        <Dialog.Content className={className ? `gw-git-dialog ${className}` : 'gw-git-dialog'}>
           <div className="gw-git-dialog__heading">
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Close asChild>
@@ -33,7 +35,7 @@ export function GitActionDialog({ open, onClose, title, description, action, dis
             {children}
             <div className="gw-git-dialog__footer">
               <Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close>
-              <button type="submit" disabled={disabled}>{action}</button>
+              <button type="submit" disabled={disabled} data-danger={danger || undefined}>{action}</button>
             </div>
           </form>
         </Dialog.Content>

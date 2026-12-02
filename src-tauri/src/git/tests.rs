@@ -471,3 +471,110 @@ async fn failed_commit_hook_surfaces_error_and_keeps_the_index() {
     assert!(status.is_unborn);
     assert_eq!(status.staged[0].path, "staged");
 }
+
+impl Fixture {
+    async fn head(&self) -> String {
+        String::from_utf8(self.git(["rev-parse", "HEAD"]).await).unwrap().trim().into()
+    }
+
+    async fn commit_file(&self, path: &str, text: &str, message: &str) -> String {
+        self.write(path, text);
+        self.stage(path).await;
+        self.commit(message).await;
+        self.head().await
+    }
+
+    async fn fails(&self, operation: GitOperation) -> String {
+        operate(&self.root, &self.path_env, operation).await.err().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn checkout_branch_cherry_pick_and_revert_work_from_commit_hashes() {
+    use super::advanced::Resolution;
+    let repo = Fixture::new().await;
+    let first = repo.commit_file("file", "one\n", "first").await;
+    let second = repo.commit_file("file", "two\n", "second").await;
+
+    repo.operate(GitOperation::CheckoutCommit { hash: first.clone() }).await;
+    let status = repo.status().await;
+    assert!(status.is_detached_head);
+    assert_eq!(status.head.as_deref(), Some(first.as_str()));
+    repo.operate(GitOperation::SwitchPrevious).await;
+    assert_eq!(repo.status().await.branch.as_deref(), Some("main"));
+
+    repo.operate(GitOperation::CreateBranchAt { name: "topic".into(), hash: first.clone(), checkout: true }).await;
+    let other = repo.commit_file("other", "x\n", "other").await;
+    repo.operate(GitOperation::CherryPick { hash: second.clone(), no_commit: false }).await;
+    assert_eq!(fs::read_to_string(repo.root.join("file")).unwrap(), "two\n");
+    repo.operate(GitOperation::Revert { hash: other }).await;
+    assert!(!repo.root.join("other").exists());
+
+    repo.commit_file("file", "conflict\n", "diverge").await;
+    let error = repo.fails(GitOperation::CherryPick { hash: second.clone(), no_commit: false }).await;
+    assert!(error.contains("충돌"));
+    assert_eq!(repo.status().await.in_progress, Some(InProgress::CherryPick));
+    repo.operate(GitOperation::Resolve { resolution: Resolution::Abort }).await;
+    assert_eq!(repo.status().await.in_progress, None);
+    assert!(repo.fails(GitOperation::CheckoutCommit { hash: "--orphan".into() }).await.contains("hash"));
+}
+
+#[tokio::test]
+async fn restore_reset_tags_and_force_push_protect_the_default_branch() {
+    use super::advanced::ResetMode;
+    let repo = Fixture::new().await;
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &repo.path_env, ["init", "--bare", "-b", "main"]).await.unwrap();
+    repo.git(["remote", "add", "origin", bare.path().to_str().unwrap()]).await;
+    let first = repo.commit_file("file", "one\n", "first").await;
+    repo.commit_file("added", "new\n", "second").await;
+    repo.operate(GitOperation::Publish { remote: "origin".into(), branch: "main".into() }).await;
+
+    repo.operate(GitOperation::RestoreTo { hash: first.clone(), push: true }).await;
+    assert!(!repo.root.join("added").exists());
+    assert_eq!(repo.status().await.ahead, Some(0));
+    assert!(repo.fails(GitOperation::RestoreTo { hash: first.clone(), push: false }).await.contains("같습니다"));
+
+    repo.operate(GitOperation::Reset { hash: first.clone(), mode: ResetMode::Hard, force_push: false }).await;
+    assert_eq!(repo.head().await, first);
+    assert!(repo.fails(GitOperation::ForcePush).await.contains("기본 브랜치"));
+
+    repo.operate(GitOperation::CreateBranch { name: "feature".into() }).await;
+    let feature = repo.commit_file("feature", "f\n", "feature").await;
+    repo.operate(GitOperation::Publish { remote: "origin".into(), branch: "feature".into() }).await;
+    repo.operate(GitOperation::Reset { hash: first.clone(), mode: ResetMode::Mixed, force_push: true }).await;
+    assert!(repo.root.join("feature").exists());
+    let remote = git(bare.path(), &repo.path_env, ["rev-parse", "refs/heads/feature"]).await.unwrap();
+    assert_eq!(String::from_utf8(remote).unwrap().trim(), first);
+
+    repo.operate(GitOperation::CreateTag {
+        name: "v1.0".into(), hash: feature, message: Some("release".into()), remote: Some("origin".into()),
+    }).await;
+    assert!(git(bare.path(), &repo.path_env, ["rev-parse", "refs/tags/v1.0"]).await.is_ok());
+    repo.operate(GitOperation::DeleteTag { name: "v1.0".into() }).await;
+    assert!(repo.fails(GitOperation::DeleteTag { name: "-d".into() }).await.contains("tag"));
+}
+
+#[tokio::test]
+async fn merge_and_rebase_accept_branches_and_report_conflicts() {
+    use super::advanced::Resolution;
+    let repo = Fixture::new().await;
+    let base = repo.commit_file("file", "base\n", "base").await;
+    repo.operate(GitOperation::CreateBranchAt { name: "side".into(), hash: base.clone(), checkout: true }).await;
+    repo.commit_file("side", "s\n", "side").await;
+    repo.operate(GitOperation::SwitchBranch { name: "main".into(), remote: false }).await;
+    repo.commit_file("main", "m\n", "main").await;
+    repo.operate(GitOperation::Merge { reference: "side".into(), no_ff: false }).await;
+    assert!(repo.root.join("side").exists());
+    repo.commit_file("file", "main\n", "main change").await;
+
+    repo.operate(GitOperation::CreateBranchAt { name: "rebased".into(), hash: base, checkout: true }).await;
+    repo.commit_file("file", "rebased\n", "rebased").await;
+    let error = repo.fails(GitOperation::Rebase { reference: "main".into() }).await;
+    assert!(error.contains("충돌"), "{error}");
+    assert_eq!(repo.status().await.in_progress, Some(InProgress::Rebase));
+    assert!(repo.fails(GitOperation::Reset { hash: repo.head().await, mode: super::advanced::ResetMode::Soft, force_push: false }).await.contains("진행 중"));
+    repo.operate(GitOperation::Resolve { resolution: Resolution::Abort }).await;
+    assert_eq!(repo.status().await.branch.as_deref(), Some("rebased"));
+    assert!(repo.fails(GitOperation::Merge { reference: "missing".into(), no_ff: true }).await.contains("branch"));
+}

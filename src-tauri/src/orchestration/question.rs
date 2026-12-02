@@ -17,6 +17,12 @@ pub struct Question {
     secret: bool,
 }
 
+impl Question {
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct OptionLabel {
     label: String,

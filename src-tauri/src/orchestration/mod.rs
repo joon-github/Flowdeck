@@ -200,6 +200,7 @@ impl Manager {
         event: process::ApprovalEvent,
     ) {
         let mut inner = self.inner.lock().unwrap();
+        let mut alert = None;
         match event {
             process::ApprovalEvent::Requested {
                 mut request,
@@ -259,6 +260,17 @@ impl Manager {
                     can_allow_for_session: permission.is_some(),
                     questions: request.questions.as_ref().map(|questions| questions.prompts.clone()),
                 };
+                let notifications = inner.journal.settings.notifications;
+                alert = match view.questions.as_ref().and_then(|questions| questions.first()) {
+                    Some(question) if notifications.question => {
+                        Some((format!("{} 질문", view.provider.label()), format!("{}\n{}", task.title, question.prompt())))
+                    }
+                    None if notifications.approval => Some((
+                        format!("{} 권한 요청", view.provider.label()),
+                        format!("{}\n{}: {}", task.title, view.action, view.detail),
+                    )),
+                    _ => None,
+                };
                 inner.approvals.push(approval::Pending {
                     view,
                     attempt: attempt.into(),
@@ -280,6 +292,10 @@ impl Manager {
             }
         }
         inner.emit_approvals(app, &task.repository_id);
+        drop(inner);
+        if let Some((title, body)) = alert {
+            monitor::notify(app, &title, &body);
+        }
     }
 
     fn clear_approvals(&self, app: &AppHandle, task: &Task) -> bool {
@@ -392,11 +408,25 @@ impl Manager {
         path: PathBuf,
         prompt: Option<&str>,
     ) -> Result<Task, String> {
+        self.create_with_provider(app, repository, path, prompt, None)
+    }
+
+    pub(crate) fn create_with_provider(
+        &self,
+        app: &AppHandle,
+        repository: String,
+        path: PathBuf,
+        prompt: Option<&str>,
+        provider: Option<Provider>,
+    ) -> Result<Task, String> {
         self.sweep()?;
         let id = Uuid::new_v4().to_string();
         let task = self.update(|data| {
             if !data.settings.enabled_for(&repository) {
                 return Err("설정에서 이 프로젝트의 Auto Agent 사용을 허용하세요.".into());
+            }
+            if provider.is_some_and(|provider| !data.settings.enabled_providers.contains(&provider)) {
+                return Err("설정에서 선택한 Agent를 사용하도록 설정하세요.".into());
             }
             if data.tasks.len() >= 128 {
                 return Err("Auto Agent 작업을 최대 128개까지 저장할 수 있습니다.".into());
@@ -413,12 +443,13 @@ impl Manager {
                 title,
                 status: TaskStatus::Idle,
                 active_agent: None,
+                initial_provider: provider,
                 attempts: Vec::new(),
                 turn: 0,
                 has_prompt: prompt.is_some(),
                 attachment_set: None,
                 failover_count: 0,
-                auto_failover_enabled: true,
+                auto_failover_enabled: provider.is_none(),
                 message: None,
                 created_at: now,
                 updated_at: now,
@@ -629,6 +660,48 @@ impl Manager {
         Ok(self.get(repository, id)?)
     }
 
+    pub(crate) fn resume_review(
+        &self,
+        app: &AppHandle,
+        repository: &str,
+        worktree: &Path,
+        id: &str,
+        provider: Provider,
+        prompt: String,
+    ) -> Result<Task, String> {
+        let task = self.get(repository, id)?;
+        let current_provider = task
+            .active_agent
+            .or_else(|| task.attempts.last().map(|attempt| attempt.provider))
+            .or(task.initial_provider);
+        if task.worktree_path != worktree || current_provider != Some(provider) {
+            return Err("리뷰를 전달할 Agent 세션 또는 Worktree가 변경되었습니다.".into());
+        }
+        if !matches!(
+            task.status,
+            TaskStatus::Idle | TaskStatus::AwaitingUser | TaskStatus::Paused | TaskStatus::Completed | TaskStatus::Failed
+        ) || task.context_requires_review
+            || task.worktree_review.is_some()
+        {
+            return Err("Agent 세션에서 사용자 확인을 마치고 입력할 수 있을 때 다시 시도하세요.".into());
+        }
+        if !self.settings().enabled_providers.contains(&provider) {
+            return Err("설정에서 선택한 Agent를 사용하도록 설정하세요.".into());
+        }
+        self.start(
+            app,
+            repository,
+            id,
+            Launch {
+                provider: Some(provider),
+                disable_automatic_failover: true,
+                ..Launch::default()
+            },
+            Some(prompt),
+            Vec::new(),
+        )
+    }
+
     fn finish_job(
         &self,
         app: &AppHandle,
@@ -653,9 +726,14 @@ impl Manager {
         }
         inner.jobs.remove(&task.id);
         let current = find(&inner.journal.tasks, &task.repository_id, &task.id).cloned();
+        let notify = inner.journal.settings.notifications.completion && !inner.shutting_down;
         drop(inner);
         if let Ok(current) = current {
             emit_task(app, &current);
+            if let Some(title) = notify.then(|| completion_title(current.status)).flatten() {
+                let body = current.message.as_deref().map_or_else(|| current.title.clone(), |message| format!("{}\n{message}", current.title));
+                monitor::notify(app, title, &body);
+            }
         }
     }
 
@@ -1009,6 +1087,15 @@ fn find_mut<'a>(tasks: &'a mut [Task], repository: &str, id: &str) -> Result<&'a
 fn bump(task: &mut Task) {
     task.updated_at = timestamp();
     task.revision += 1;
+}
+
+fn completion_title(status: TaskStatus) -> Option<&'static str> {
+    match status {
+        TaskStatus::Completed => Some("Agent 작업 완료"),
+        TaskStatus::Failed => Some("Agent 작업 실패"),
+        TaskStatus::AwaitingUser | TaskStatus::WaitingForQuota | TaskStatus::LimitDetected => Some("Agent 작업 확인 필요"),
+        _ => None,
+    }
 }
 
 fn emit_task(app: &AppHandle, task: &Task) {

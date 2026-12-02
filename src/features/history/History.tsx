@@ -5,6 +5,9 @@ import { api, errorMessage } from '../../services/tauri/client';
 import type { Commit, GitDiff, HistoryFile } from '../../services/tauri/types';
 import { buildCommitGraph, graphColumn, graphPath, graphWidth } from './commit-graph';
 import type { GraphRow } from './commit-graph';
+import { BranchDialog, CommitMenu, RevertDialog, TagDialog } from './CommitActions';
+import type { CommitDialog, CommitGit } from './CommitActions';
+import { parseRefs } from './commit-refs';
 import './history.css';
 
 const Editor = lazy(() => import('../diff/DiffEditor'));
@@ -29,10 +32,21 @@ function CommitGraphCell({ row, width }: { row: GraphRow; width: number }) {
   );
 }
 
-export function HistoryList({ id, revision, selected, onSelect }: {
+export function HistoryList({ id, revision, selected, onSelect, git }: {
   id: string; revision?: number; selected: string | null; onSelect: (hash: string) => void;
+  git?: Omit<CommitGit, 'remotes'>;
 }) {
   const [graph, setGraph] = useState(false);
+  const [remotes, setRemotes] = useState<string[]>([]);
+  const [menu, setMenu] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<CommitDialog | null>(null);
+  const actions = git && { ...git, remotes };
+  useEffect(() => {
+    if (!git) return;
+    let active = true;
+    void api.remotes(id).then((names) => { if (active) setRemotes(names); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [id, revision, Boolean(git)]);
   const [result, setResult] = useState<Result<Commit[]>>();
   const key = JSON.stringify([id, graph]);
   useEffect(() => {
@@ -58,8 +72,13 @@ export function HistoryList({ id, revision, selected, onSelect }: {
       {!current && <p role="status">커밋을 불러오는 중</p>}
       {current?.data?.length === 0 && <p>아직 커밋이 없습니다.</p>}
       <ul>
-        {current?.data?.map((commit, index) => (
-          <li key={commit.hash} style={graphLayout ? { minWidth: width + 132 } : undefined}>
+        {current?.data?.map((commit, index) => {
+          const refs = parseRefs(commit.refs, remotes);
+          const head = git?.status?.head === commit.hash;
+          return (
+          <li key={commit.hash} style={graphLayout ? { minWidth: width + 132 } : undefined} data-head={head || undefined}
+            data-menu={menu === commit.hash || undefined}
+            onContextMenu={actions ? (event) => { event.preventDefault(); onSelect(commit.hash); setMenu(commit.hash); } : undefined}>
             <button type="button" className={graphLayout ? 'history-graph-row' : undefined}
               style={graphLayout ? { gridTemplateColumns: `${width}px minmax(0, 1fr)` } : undefined}
               title={commit.hash} aria-pressed={selected === commit.hash} onClick={() => onSelect(commit.hash)}>
@@ -67,12 +86,23 @@ export function HistoryList({ id, revision, selected, onSelect }: {
               <span className="history-commit-info">
                 <strong className="truncate">{commit.message || '제목 없는 커밋'}</strong>
                 <span className="truncate">{commit.author}　{formatDate(commit.date)}</span>
-                <span className="history-refs"><code>{commit.hash.slice(0, 8)}</code>{commit.refs.map((ref) => <span key={ref}>{ref}</span>)}</span>
+                <span className="history-refs"><code>{commit.hash.slice(0, 8)}</code>
+                  {head && <span className="history-ref history-ref--head">HEAD</span>}
+                  {refs.branches.map((ref) => <span key={ref} className="history-ref history-ref--branch">{ref}</span>)}
+                  {refs.remoteBranches.map((ref) => <span key={ref} className="history-ref history-ref--remote">{ref}</span>)}
+                  {refs.tags.map((ref) => <span key={ref} className="history-ref history-ref--tag">{ref}</span>)}
+                </span>
               </span>
             </button>
+            {actions && <CommitMenu commit={commit} refs={refs} git={actions} open={menu === commit.hash}
+              onOpenChange={(open) => setMenu(open ? commit.hash : null)} onDialog={setDialog} />}
           </li>
-        ))}
+          );
+        })}
       </ul>
+      {actions && dialog?.kind === 'revert' && <RevertDialog commit={dialog.commit} git={actions} onClose={() => setDialog(null)} />}
+      {actions && dialog?.kind === 'branch' && <BranchDialog commit={dialog.commit} git={actions} onClose={() => setDialog(null)} />}
+      {actions && dialog?.kind === 'tag' && <TagDialog commit={dialog.commit} git={actions} onClose={() => setDialog(null)} />}
     </section>
   );
 }
