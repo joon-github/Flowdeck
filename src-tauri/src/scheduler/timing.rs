@@ -23,7 +23,13 @@ fn time_of_day(text: Option<&str>) -> Result<(u32, u32), String> {
     let text = text.ok_or("실행 시각이 필요합니다")?;
     let invalid = || format!("실행 시각 형식이 올바르지 않습니다: {text}");
     let (hour, minute) = text.split_once(':').ok_or_else(invalid)?;
-    if hour.len() != 2 || minute.len() != 2 {
+    if hour.len() != 2
+        || minute.len() != 2
+        || !hour
+            .bytes()
+            .chain(minute.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
         return Err(invalid());
     }
     let hour: u32 = hour.parse().map_err(|_| invalid())?;
@@ -136,6 +142,9 @@ pub fn resolve(schedule: &mut Schedule) -> Result<(), String> {
             schedule.start_at.saturating_sub(1),
             INTERVAL_SAMPLES,
         );
+        if runs.is_empty() {
+            return Err("366일 안에 실행되는 일정이 없습니다".into());
+        }
         if runs
             .windows(2)
             .any(|pair| pair[1] - pair[0] < MIN_INTERVAL_MS)
@@ -150,7 +159,10 @@ pub fn next_after(schedule: &Schedule, after: u64) -> Option<u64> {
     if schedule.kind == ScheduleKind::Once {
         return (schedule.start_at > after).then_some(schedule.start_at);
     }
-    let plan = Plan::new(schedule).ok()?;
+    find_next(schedule, &Plan::new(schedule).ok()?, after)
+}
+
+fn find_next(schedule: &Schedule, plan: &Plan, after: u64) -> Option<u64> {
     let begin = DateTime::from_timestamp_millis(i64::try_from(after).ok()?)?
         .with_timezone(&plan.tz)
         .date_naive()
@@ -162,12 +174,37 @@ pub fn next_after(schedule: &Schedule, after: u64) -> Option<u64> {
         .find_map(|date| plan.day_times(date).into_iter().find(|time| *time > floor))
 }
 
+fn occurrences(schedule: &Schedule, after: u64, limit: usize) -> Vec<u64> {
+    let mut runs = Vec::new();
+    if schedule.kind == ScheduleKind::Once {
+        runs.extend(next_after(schedule, after));
+        return runs;
+    }
+    let Ok(plan) = Plan::new(schedule) else {
+        return runs;
+    };
+    let mut cursor = after;
+    while runs.len() < limit {
+        let Some(time) = find_next(schedule, &plan, cursor) else {
+            break;
+        };
+        runs.push(time);
+        cursor = time;
+    }
+    runs
+}
+
 pub fn due(schedule: &Schedule, after: u64, now: u64) -> (u32, Option<u64>) {
     let mut count = 0;
     let mut latest = None;
     let mut cursor = after;
+    let plan = Plan::new(schedule).ok();
     while count < DUE_LIMIT {
-        match next_after(schedule, cursor) {
+        let next = match (&plan, schedule.kind) {
+            (Some(plan), kind) if kind != ScheduleKind::Once => find_next(schedule, plan, cursor),
+            _ => next_after(schedule, cursor),
+        };
+        match next {
             Some(time) if time <= now => {
                 count += 1;
                 latest = Some(time);
@@ -180,14 +217,5 @@ pub fn due(schedule: &Schedule, after: u64, now: u64) -> (u32, Option<u64>) {
 }
 
 pub fn preview(schedule: &Schedule, now: u64, count: usize) -> Vec<u64> {
-    let mut runs = Vec::with_capacity(count);
-    let mut cursor = now;
-    while runs.len() < count {
-        let Some(time) = next_after(schedule, cursor) else {
-            break;
-        };
-        runs.push(time);
-        cursor = time;
-    }
-    runs
+    occurrences(schedule, now, count)
 }

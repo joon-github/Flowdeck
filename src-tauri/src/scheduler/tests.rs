@@ -236,3 +236,26 @@ fn resolve_rejects_invalid_input() {
     let mut s = base(ScheduleKind::Weekly);
     assert!(resolve(&mut s).is_ok());
 }
+
+#[test]
+fn resolve_rejects_cron_without_occurrence_in_a_year() {
+    assert!(resolve_custom("0 0 30 2 *").is_err());
+    assert!(resolve_custom("0 0 31 4 *").is_err());
+    assert!(resolve_custom("*/10 * 29 2 *").is_err());
+}
+
+#[test]
+fn resolve_rejects_signed_time_of_day() {
+    for text in ["+7:30", "07:+5", "-1:00"] {
+        let mut s = Schedule {
+            kind: ScheduleKind::Daily,
+            timezone: SEOUL.into(),
+            start_date: "2026-12-02".into(),
+            start_at: 0,
+            time_of_day: Some(text.into()),
+            weekdays: Vec::new(),
+            cron: None,
+        };
+        assert!(resolve(&mut s).is_err(), "{text}");
+    }
+}
