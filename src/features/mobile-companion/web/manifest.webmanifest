@@ -1,0 +1,14 @@
+{
+  "id": "./",
+  "name": "Flowdeck 모바일",
+  "short_name": "Flowdeck",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#11171c",
+  "theme_color": "#11171c",
+  "icons": [
+    { "src": "./icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

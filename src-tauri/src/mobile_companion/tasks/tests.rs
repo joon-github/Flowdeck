@@ -1,0 +1,184 @@
+use super::*;
+use serde_json::{json, to_value};
+use std::{fs, sync::Arc};
+
+#[test]
+fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("registered");
+    let workspace = Workspace::new();
+    let repository = Repository {
+        id: "registered".into(),
+        name: "Project".into(),
+        path: project.clone(),
+        root_path: project.clone(),
+        git_dir: project.join(".git"),
+        common_git_dir: project.join(".git"),
+        created_at: 0,
+        last_opened_at: 0,
+    };
+    workspace.repositories.write().unwrap().insert(
+        repository.id.clone(),
+        Arc::new(crate::repository::RegisteredRepository::new(repository)),
+    );
+    let saved_task = |repository: &str| {
+        json!({
+            "id": uuid::Uuid::new_v4().to_string(), "repositoryId": repository,
+            "worktreePath": project, "title": format!("Build {}", project.display()),
+            "status":"idle", "attempts":[], "failoverCount":0,
+            "autoFailoverEnabled":false, "message":"private details", "createdAt":0,
+            "updatedAt":1, "revision":1, "initialProvider":"claude"
+        })
+    };
+    fs::write(
+        directory.path().join("tasks.json"),
+        serde_json::to_vec(&json!({"tasks":[saved_task("registered"), saved_task("removed")]}))
+            .unwrap(),
+    )
+    .unwrap();
+    let manager = Manager::open(directory.path().to_owned()).unwrap();
+    let overview = to_value(workspace_overview(&manager, &workspace)).unwrap();
+    let tasks = overview["tasks"].as_array().unwrap();
+
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["repositoryId"], "registered");
+    assert_eq!(tasks[0]["title"], "Build [작업 경로]");
+    assert_eq!(tasks[0]["provider"], "claude");
+    assert!(tasks[0].get("message").is_none());
+    assert!(tasks[0].get("worktreePath").is_none());
+}
+
+#[test]
+fn overview_preserves_active_and_pending_work_beyond_recent_history() {
+    let mut tasks: Vec<_> = (0..24)
+        .map(|index| task_summary(format!("recent-{index}"), TaskStatus::Completed, index))
+        .collect();
+    tasks.push(task_summary("running".into(), TaskStatus::Running, 0));
+    tasks.push(task_summary("pending".into(), TaskStatus::Paused, 1));
+    let tasks = select_tasks(tasks, &HashSet::from(["pending"]));
+    let ids: Vec<_> = tasks.iter().map(|task| task.id.as_str()).collect();
+
+    assert_eq!(ids.len(), 17);
+    assert_eq!(&ids[..3], &["pending", "running", "recent-23"]);
+    assert_eq!(ids.last(), Some(&"recent-9"));
+}
+
+#[test]
+fn mobile_output_omits_user_entries_and_sanitizes_displayed_text() {
+    let history = vec![
+        output_row("user", "private user input"),
+        output_row(
+            "assistant",
+            "explanation for /home/name/project/src/main.rs",
+        ),
+        output_row("status", "token=private-value"),
+    ];
+    let paths = [Path::new("/home/name/project")];
+
+    assert_eq!(
+        to_value(summarize_output(history, &paths)).unwrap(),
+        json!({"entries":[
+            {"kind":"assistant", "text":"explanation for [작업 경로]/src/main.rs"},
+            {"kind":"status", "text":"[redacted]"}
+        ]})
+    );
+}
+
+#[test]
+fn mobile_output_caps_recent_text_without_splitting_utf8() {
+    let long = "가".repeat(3_000);
+    let mut history: Vec<_> = (0..65)
+        .map(|_| output_row("status", "old activity"))
+        .collect();
+    history.extend((0..70).map(|_| output_row("assistant", &long)));
+    history.push(output_row("status", "latest activity"));
+    let output = summarize_output(history, &[]);
+
+    assert_eq!(output.entries.last().unwrap().text, "latest activity");
+    assert!(
+        output
+            .entries
+            .iter()
+            .all(|entry| entry.text != "old activity")
+    );
+    assert!(output.entries.len() <= 60);
+    assert!(
+        output
+            .entries
+            .iter()
+            .map(|entry| entry.text.len())
+            .sum::<usize>()
+            <= 32_000
+    );
+}
+
+#[test]
+fn response_wire_shape_rejects_session_permissions() {
+    let mut request = json!({
+        "kind":"approval", "repositoryId":"repo", "taskId":"task",
+        "requestId":"request", "allow":true
+    });
+    assert!(serde_json::from_value::<ResponseRequest>(request.clone()).is_ok());
+    request["forSession"] = json!(true);
+    assert!(serde_json::from_value::<ResponseRequest>(request).is_err());
+}
+
+#[test]
+fn approval_description_preserves_relative_scope_and_removes_session_grant() {
+    let approval = approval("git status in /home/name/project/src");
+    let paths = [Path::new("/home/name/project")];
+    let request = to_value(MobileRequest::from_approval(approval, &paths)).unwrap();
+
+    assert_eq!(request["canAllow"], true);
+    assert_eq!(request["canAllowForSession"], false);
+    assert_eq!(request["detail"], "git status in [작업 경로]/src");
+    assert!(request.get("desktopOnly").is_none());
+}
+
+#[test]
+fn pending_questions_cannot_be_answered_through_approval_path() {
+    let mut approval = approval("");
+    assert!(!MobileRequest::matches_kind(
+        &approval,
+        RequestKind::Question
+    ));
+    approval.questions = Some(Vec::new());
+    assert!(!MobileRequest::matches_kind(
+        &approval,
+        RequestKind::Approval
+    ));
+    assert!(MobileRequest::matches_kind(
+        &approval,
+        RequestKind::Question
+    ));
+}
+
+fn approval(detail: &str) -> Approval {
+    Approval {
+        id: "request".into(),
+        repository_id: "repo".into(),
+        task_id: "task".into(),
+        provider: AgentProvider::Codex,
+        action: "도구 실행".into(),
+        detail: detail.into(),
+        can_allow: true,
+        can_allow_for_session: true,
+        questions: None,
+    }
+}
+
+fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary {
+    TaskSummary {
+        id,
+        repository_id: "repo".into(),
+        repository_name: "Repo".into(),
+        title: "Task".into(),
+        status,
+        provider: None,
+        updated_at,
+    }
+}
+
+fn output_row(kind: &str, text: &str) -> StoredOutput {
+    serde_json::from_value(json!({"attemptId":"fixture", "kind":kind, "text":text})).unwrap()
+}

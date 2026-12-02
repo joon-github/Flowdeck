@@ -1,0 +1,96 @@
+.workspace-dialog.phone-connection-dialog {
+  display: grid;
+  gap: 14px;
+  width: min(540px, calc(100vw - 28px));
+  border-radius: 9px;
+  padding: 18px 20px;
+}
+
+.phone-connection-dialog .phone-connection-header h2 {
+  font-size: 18px;
+  font-weight: 680;
+}
+
+.phone-connection-header .icon-button { width: 30px; height: 30px; }
+
+.phone-connection-dialog :is(p, .dialog-heading) { margin: 0; }
+.phone-connection-dialog p { line-height: 1.55; }
+
+.phone-connection-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--muted);
+  font-weight: 620;
+}
+
+.phone-connection-status > span {
+  width: 7px;
+  height: 7px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.phone-connection-status[data-running="true"] { color: var(--positive); }
+.phone-connection-status[data-running="true"] > span { background: currentColor; }
+
+.phone-connection-setup,
+.phone-connection-device {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.phone-connection-setup > * + *, .phone-connection-device > * + * { margin-block-start: 8px; }
+.phone-connection-setup :is(h3, summary), .phone-connection-device h3 { font-size: 14px; font-weight: 650; }
+.phone-connection-setup summary { width: fit-content; cursor: pointer; }
+.phone-connection-device h3 { display: flex; align-items: center; gap: 7px; }
+.phone-connection-device h3 svg { color: var(--positive); }
+
+.phone-connection-value, .phone-connection-input, .phone-connection-pairing, .phone-connection-footer {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.phone-connection-value {
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 4px;
+  background: var(--canvas);
+}
+
+.phone-connection-value code {
+  min-width: 0;
+  padding-inline-start: 5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.phone-connection-value button, .phone-connection-input button, .phone-connection-pairing button { flex: none; }
+.phone-connection-input input { min-width: 0; flex: 1; }
+.phone-connection-dialog .phone-connection-setup label { margin: 0 0 4px; color: var(--text); }
+.phone-connection-setup form > p { margin-block-start: 4px; }
+
+.phone-connection-pairing {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 9px;
+  background: var(--selection);
+  border-radius: 5px;
+}
+
+.phone-connection-code { display: grid; gap: 1px; }
+.phone-connection-code code { font-size: 20px; font-weight: 650; letter-spacing: .08em; user-select: text; }
+.phone-connection-code span { font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.phone-connection-footer { justify-content: flex-end; flex-wrap: wrap; }
+.phone-connection-footer:empty { display: none; }
+.phone-connection-footer > span { margin-inline-end: auto; }
+
+@media (max-width: 450px) {
+  .workspace-dialog.phone-connection-dialog { padding-inline: 14px; }
+}

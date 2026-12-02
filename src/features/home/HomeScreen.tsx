@@ -1,16 +1,19 @@
-import { ChartNoAxesColumnIncreasing, LayoutDashboard } from 'lucide-react'
+import { CalendarClock, ChartNoAxesColumnIncreasing, LayoutDashboard } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import type { Repository } from '../../services/tauri/types'
 import { isTerminalToggle } from '../../stores/workspace'
+import { scheduleAttention } from '../scheduler/ScheduleTab'
+import { useSchedules } from '../scheduler/useSchedules'
 import { UsageDashboard } from '../usage/UsageDashboard'
 import { HomeConsole } from './HomeConsole'
 
-export type HomeTab = 'overview' | 'usage'
+export type HomeTab = 'overview' | 'schedule' | 'usage'
 
 const tabs = [
   { id: 'overview', label: '개요', Icon: LayoutDashboard },
+  { id: 'schedule', label: '예약', Icon: CalendarClock },
   { id: 'usage', label: '사용량', Icon: ChartNoAxesColumnIncreasing },
 ] as const
 
@@ -46,12 +49,14 @@ interface Props {
   tab: HomeTab
   onTab: (tab: HomeTab) => void
   overview: ReactNode
+  schedule: ReactNode
   repositories: Repository[]
   onError: (message: string) => void
   onNotice: (message: string) => void
 }
 
-export function HomeScreen({ tab, onTab, overview, repositories, onError, onNotice }: Props) {
+export function HomeScreen({ tab, onTab, overview, schedule, repositories, onError, onNotice }: Props) {
+  const attention = scheduleAttention(useSchedules())
   const [open, setOpen] = useState(storedOpen)
   const [expanded, setExpanded] = useState(false)
   const showConsole = open && repositories.length > 0
@@ -92,18 +97,19 @@ export function HomeScreen({ tab, onTab, overview, repositories, onError, onNoti
                 document.getElementById(`home-tab-${next}`)?.focus()
               }}>
               <Icon size={14} aria-hidden="true" /> {label}
+              {id === 'schedule' && attention > 0 && <span className="home-tab-badge" aria-label={`확인 필요 ${attention}건`}>{attention}</span>}
             </button>
           ))}
         </div>
       </div>
       <div className="home-tab-panel" id="home-tab-panel" role="tabpanel" aria-labelledby={`home-tab-${tab}`}>
-        {tab === 'usage' ? <UsageDashboard /> : overview}
+        {tab === 'usage' ? <UsageDashboard /> : tab === 'schedule' ? schedule : overview}
       </div>
     </div>
   )
   const consoleView = (
     <HomeConsole repositories={repositories} open={showConsole} expanded={expanded} onOpenChange={changeOpen}
-      onToggleExpanded={() => setExpanded((current) => !current)} onError={onError} onNotice={onNotice} />
+      onToggleExpanded={() => setExpanded((current) => !current)} onSchedule={() => onTab('schedule')} onError={onError} onNotice={onNotice} />
   )
 
   if (!showConsole) {

@@ -3,6 +3,7 @@ mod commands;
 mod context;
 mod git;
 mod lsp;
+mod mobile_companion;
 mod orchestration;
 mod repository;
 mod scheduler;
@@ -70,6 +71,7 @@ pub fn run() {
                 approved: AtomicBool::new(false),
             });
             app.manage(Workspace::new());
+            app.manage(mobile_companion::MobileCompanion::default());
             match app
                 .path()
                 .app_data_dir()
@@ -102,6 +104,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            mobile_companion::mobile_companion_status,
+            mobile_companion::mobile_companion_start,
+            mobile_companion::mobile_companion_set_origin,
+            mobile_companion::mobile_companion_pair,
+            mobile_companion::mobile_companion_revoke,
+            mobile_companion::mobile_companion_stop,
             commands::agent_review::agent_review_load,
             commands::agent_review::agent_review_save,
             commands::agent_review::agent_review_renames,
@@ -230,6 +238,7 @@ pub fn run() {
                 confirm_terminal_exit(handle);
             }
             RunEvent::Exit => {
+                handle.state::<mobile_companion::MobileCompanion>().close();
                 if let Some(manager) = managed {
                     manager.shutdown();
                 }

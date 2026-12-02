@@ -18,10 +18,10 @@ use crate::{
     repository::timestamp,
     state::Workspace,
 };
-pub use approval::ApprovalList;
+pub use approval::{Approval, ApprovalList};
 pub use images::ImageInput;
 use model::*;
-pub use model::{Launch, Settings, Stop, Task, TaskStatus, Usage, UsageState};
+pub use model::{Launch, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState};
 pub use store::StoredOutput;
 pub(crate) use monitor::notify;
 pub(crate) use store::{atomic_write, private_dir};

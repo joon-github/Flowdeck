@@ -5,7 +5,7 @@
 ## 구성
 
 ```text
-React (예약 Popover, 목록, 기록) ── invoke/listen ──┐
+React (홈 예약 탭: 목록, 편집기, 기록) ── invoke/listen ──┐
                                                     ▼
 commands/schedule.rs   IPC 입력 검증, 등록 저장소 확인
                                                     ▼
@@ -21,7 +21,7 @@ scheduler::Scheduler   src-tauri/src/scheduler/
 orchestration::Manager ── emit_task ──▶ Scheduler::observe(task)
 ```
 
-- UI는 `src/features/scheduler`(Popover, 목록, `useSchedules`)와 홈 입력창에 있다. Tauri 계약은 `src/services/tauri/schedule.ts`에 둔다.
+- UI는 `src/features/scheduler`(`ScheduleTab`, `ScheduleEditor`, `DateTimePickers`, `useSchedules`, 입력창→탭 전달용 `draft`)와 홈 입력창에 있다. Tauri 계약은 `src/services/tauri/schedule.ts`에 둔다.
 - Scheduler는 Tauri 관리 상태이며 Manager와 같은 `auto-agent` 디렉터리에 `schedules.json`을 저장한다. 디렉터리 잠금을 Manager가 쥐고 있으므로 단일 프로세스가 보장되고, Manager가 열린 경우에만 시작한다.
 - 상태 전이는 `Book`(engine.rs)에서 일어난다. 락을 쥔 채 Manager나 Git을 호출하지 않고, 락 밖에서 호출한 뒤 결과를 `Book`에 반영한다.
 - `observe`는 Manager의 `emit_task` 안에서 호출되므로 실행 기록 상태만 갱신하고 루프를 깨울 뿐 Manager를 호출하지 않는다(재진입·교착 방지). 큐 실행을 포함한 모든 디스패치는 루프 태스크에서만 일어난다.
@@ -103,8 +103,8 @@ cron은 5필드(분 시 일 월 요일), `*`, 숫자, 범위, 목록, `/n`을 �
 
 ## UI
 
-- 홈 입력창(Agent 모드): `Auto · Claude · Codex · Cursor` 선택과 예약 버튼. Popover에서 실행 방식, 날짜·시각, 요일, cron, 고급 옵션(누락 정책, 중복 정책, 최대 실행 시간, 시간대), 다음 실행 3회 미리보기를 확인하고 등록한다.
-- 홈 개요: 예약이 없으면 Scheduled Tasks 영역을 렌더링하지 않는다. 행에서 즉시 실행, 수정, 일시 중지/활성화, 삭제(확인), 실행 기록 펼침, 놓친 일정의 실행/건너뛰기를 처리한다. 저장소가 없으면 수정은 막는다.
+- 홈 입력창(Agent 모드): `Auto · Claude · Codex · Cursor` 선택과 예약 버튼. 예약 버튼은 입력 중인 저장소·Agent·요청을 넘겨 홈 "예약" 탭의 새 예약 편집기를 연다.
+- 홈 "예약" 탭: 왼쪽 목록과 오른쪽 편집기/상세 두 칸 구성(좁으면 한 열). 편집기는 무엇을·언제·실행 옵션 세 단계와 실시간 요약 카드(다음 실행 3회, 검증 오류)로 확인 단계 없이 등록한다. 날짜는 빠른 선택과 월 달력, 시간은 빠른 선택과 시/분 선택으로 고른다. 상세에서 지금 실행, 수정, 일시 중지/활성화, 삭제(확인), 놓친 일정 실행/건너뛰기, 실행 기록을 처리한다. 탭에는 확인이 필요한 예약 수 배지를 표시한다. 저장소가 없으면 수정은 막는다.
 - 실행 기록: 예정·실제 시각, Agent 전환 이력, 상태·오류, 변경 파일, "작업 열기".
 
 ## 알림

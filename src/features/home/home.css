@@ -287,3 +287,14 @@
 @container (max-width: 640px) {
   .home-composer-mode button { padding: 0 7px; font-size: 0; gap: 0; }
 }
+.home-tab-badge {
+  min-inline-size: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--warning);
+  color: var(--canvas);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}

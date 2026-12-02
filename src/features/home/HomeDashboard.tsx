@@ -10,7 +10,6 @@ import { isProvider, ProviderIcon, ProviderLabel } from '../agent-failover/Provi
 import {
   rememberManagedTask, setTaskPrompt, updateTaskImages, useTaskImages, useTaskOutput, useTaskPrompt,
 } from '../agent-failover/useManagedTasks'
-import { ScheduledTasks } from '../scheduler/ScheduledTasks'
 import { useTerminalOverview } from '../terminal/terminal-runtime'
 import type { WaitingTask } from './model'
 import './home.css'
@@ -96,14 +95,13 @@ function HomeReply({ task }: { task: ManagedTask }) {
   )
 }
 
-export function HomeDashboard({ repositories, tasks, activities, waiting, onOpen, onAdd, onError, canAdd }: {
+export function HomeDashboard({ repositories, tasks, activities, waiting, onOpen, onAdd, canAdd }: {
   repositories: Repository[]
   tasks: ManagedTask[]
   activities: Record<string, TaskActivity | undefined>
   waiting: WaitingTask[]
   onOpen: OpenAgent
   onAdd: () => void
-  onError: (message: string) => void
   canAdd: boolean
 }) {
   const terminals = useTerminalOverview()
@@ -135,7 +133,6 @@ export function HomeDashboard({ repositories, tasks, activities, waiting, onOpen
             <Plus size={15} aria-hidden="true" /> 프로젝트 추가
           </button>}
         </header>
-        <ScheduledTasks repositories={repositories} onOpen={onOpen} onError={onError} />
         <div className="home-grid">
           <section className="home-inbox" aria-labelledby="home-inbox-title">
             <header className="home-section-heading">

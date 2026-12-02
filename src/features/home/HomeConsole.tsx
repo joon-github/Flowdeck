@@ -11,7 +11,7 @@ import { useWorkspace } from '../../stores/workspace'
 import { providerLabel } from '../agent-failover/model'
 import { StartManagedTask } from '../agent-failover/ManagedTaskPane'
 import { rememberManagedTask, selectManagedTask, setFailoverSettings } from '../agent-failover/useManagedTasks'
-import { SchedulePopover } from '../scheduler/SchedulePopover'
+import { openScheduleDraft } from '../scheduler/draft'
 import { runInNewShell } from '../terminal/ServerLauncher'
 
 const TerminalPanel = lazy(() => import('../terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
@@ -44,11 +44,12 @@ interface Props {
   expanded: boolean
   onOpenChange: (open: boolean) => void
   onToggleExpanded: () => void
+  onSchedule: () => void
   onError: (message: string) => void
   onNotice: (message: string) => void
 }
 
-export function HomeConsole({ repositories, open, expanded, onOpenChange, onToggleExpanded, onError, onNotice }: Props) {
+export function HomeConsole({ repositories, open, expanded, onOpenChange, onToggleExpanded, onSchedule, onError, onNotice }: Props) {
   const activeId = useWorkspace((state) => state.preferences.activeId)
   const [chosen, setChosen] = useState(() => read(repositoryKey) ?? '')
   const [mode, setMode] = useState<Mode>(() => read(modeKey) === 'shell' ? 'shell' : 'agent')
@@ -62,7 +63,6 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
     return agents.find((entry) => entry === stored) ?? 'auto'
   })
   const [pending, setPending] = useState(false)
-  const [scheduling, setScheduling] = useState(false)
   const [setup, setSetup] = useState<{ settings?: FailoverSettings; error?: string; prompt: string } | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const repository = repositories.find(({ id }) => id === chosen)
@@ -178,8 +178,11 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
         <textarea ref={input} rows={1} value={prompt} placeholder={placeholder} aria-label={mode === 'agent' ? 'Agent 요청' : '실행할 명령'}
           spellCheck={mode === 'agent'} autoComplete="off" onChange={(event) => setPrompt(event.target.value)} onKeyDown={onKeyDown} />
         {mode === 'agent' && (
-          <button type="button" className="home-console-toggle" data-schedule-trigger aria-label="예약 실행" aria-expanded={scheduling}
-            title="예약 실행" disabled={!prompt.trim()} onClick={() => setScheduling((current) => !current)}>
+          <button type="button" className="home-console-toggle" aria-label="예약 실행" title="예약 탭에서 이 요청을 예약"
+            onClick={() => {
+              openScheduleDraft({ repositoryId, agent, prompt: prompt.trim() })
+              onSchedule()
+            }}>
             <CalendarClock size={15} aria-hidden="true" />
           </button>
         )}
@@ -191,15 +194,6 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
           {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
         </button>
       </form>
-      {scheduling && mode === 'agent' && repository && (
-        <SchedulePopover repository={repository} agent={agent} prompt={prompt.trim()}
-          onClose={() => setScheduling(false)} onError={onError}
-          onSaved={() => {
-            setScheduling(false)
-            setPrompt('')
-            onNotice('예약을 등록했습니다.')
-          }} />
-      )}
       {open && repository && (
         <div className="home-console-terminal" id="home-console-terminal">
           <Suspense fallback={<div className="panel-loading" role="status">터미널을 여는 중</div>}>

@@ -1,0 +1,98 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PhoneConnection } from './PhoneConnection'
+import type { MobileCompanionStatus } from '../../services/tauri/mobile-companion'
+
+const native = vi.hoisted(() => ({ invoke: vi.fn(), copyText: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, isTauri: () => true }))
+vi.mock('../source-control/clipboard', () => ({ copyText: native.copyText }))
+
+const localUrl = 'http://127.0.0.1:37652'
+const origin = 'https://macbook.tailnet.ts.net:8443'
+
+function serve(initial: MobileCompanionStatus) {
+  let status = initial
+  native.invoke.mockImplementation(async (command: string, args?: { origin: string }) => {
+    switch (command) {
+      case 'mobile_companion_status': return status
+      case 'mobile_companion_start': return status = { running: true, localUrl, paired: false }
+      case 'mobile_companion_set_origin': return status = { ...status, origin: args?.origin }
+      case 'mobile_companion_pair': return status = { ...status, pairing: { code: 'ABCD-1234', expiresAt: Date.now() + 300_000 } }
+      case 'mobile_companion_revoke': return status = { ...status, paired: false, pairing: null }
+      case 'mobile_companion_stop': return status = { running: false, paired: false }
+      default: throw new Error(`Unexpected command ${command}`)
+    }
+  })
+  return (next: MobileCompanionStatus) => { status = next }
+}
+
+async function openConnection() {
+  const user = userEvent.setup()
+  render(<PhoneConnection />)
+  await user.click(screen.getByRole('button', { name: '모바일 연결' }))
+  return { user, dialog: within(await screen.findByRole('dialog', { name: '모바일 연결' })) }
+}
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.resetAllMocks()
+})
+
+describe('모바일 연결', () => {
+  it('실제 로컬 포트의 Serve 명령과 저장한 휴대폰 주소를 복사한다', async () => {
+    serve({ running: false, paired: false })
+    const { user, dialog } = await openConnection()
+
+    expect(dialog.queryByRole('button', { name: '연결 코드 생성' })).toBeNull()
+    await user.click(await dialog.findByRole('button', { name: '서버 시작' }))
+    await user.click(await dialog.findByRole('button', { name: '명령 복사' }))
+    expect(native.copyText).toHaveBeenCalledWith('tailscale serve --https=8443 http://127.0.0.1:37652')
+
+    await user.type(dialog.getByRole('textbox', { name: 'Tailscale HTTPS 주소' }), `${origin}/`)
+    await user.click(dialog.getByRole('button', { name: '주소 저장' }))
+    await user.click(await dialog.findByRole('button', { name: '주소 복사' }))
+    expect(native.copyText).toHaveBeenCalledWith(`${origin}/`)
+
+    await user.click(dialog.getByRole('button', { name: '연결 코드 생성' }))
+    expect(await dialog.findByText('ABCD-1234')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '서버 중지' }))
+    expect(await dialog.findByRole('button', { name: '서버 시작' })).toBeTruthy()
+    expect(dialog.queryByText('ABCD-1234')).toBeNull()
+    expect(dialog.getByText(/Ctrl\+C/)).toBeTruthy()
+  })
+
+  it('휴대폰이 연결되면 코드를 숨기고 기존 기기의 접근을 해제할 수 있다', async () => {
+    vi.useFakeTimers()
+    const replaceStatus = serve({ running: true, localUrl, origin, paired: false, pairing: { code: 'ABCD-1234', expiresAt: Date.now() + 300_000 } })
+    render(<PhoneConnection />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '모바일 연결' })) })
+    const dialog = within(screen.getByRole('dialog', { name: '모바일 연결' }))
+    expect(dialog.getByText('ABCD-1234')).toBeTruthy()
+
+    replaceStatus({ running: true, localUrl, origin, paired: true, pairing: null })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(dialog.queryByText('ABCD-1234')).toBeNull()
+    expect(dialog.getByText('휴대폰 연결됨')).toBeTruthy()
+
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: '기기 연결 해제' })) })
+    expect(dialog.queryByText('휴대폰 연결됨')).toBeNull()
+    expect(dialog.getByRole('button', { name: '연결 코드 생성' })).toBeTruthy()
+  })
+
+  it('만료된 코드가 서버 상태에서 사라져도 더 이상 표시하지 않는다', async () => {
+    vi.useFakeTimers()
+    const replaceStatus = serve({ running: true, localUrl, origin, paired: false, pairing: { code: 'ABCD-1234', expiresAt: Date.now() + 1_000 } })
+    render(<PhoneConnection />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '모바일 연결' })) })
+    const dialog = within(screen.getByRole('dialog', { name: '모바일 연결' }))
+    expect(dialog.getByText('ABCD-1234')).toBeTruthy()
+
+    replaceStatus({ running: true, localUrl, origin, paired: false, pairing: null })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(dialog.queryByText('ABCD-1234')).toBeNull()
+    expect(dialog.getByText('연결 코드가 만료되었습니다.')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: '연결 코드 생성' })).toBeTruthy()
+  })
+})

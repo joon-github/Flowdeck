@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark light">
+    <meta name="theme-color" content="#11171c" media="(prefers-color-scheme: dark)">
+    <meta name="theme-color" content="#f5f7f6" media="(prefers-color-scheme: light)">
+    <title>Flowdeck 모바일</title>
+    <link rel="icon" type="image/png" href="./icon.png">
+    <link rel="apple-touch-icon" href="./icon.png">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="stylesheet" href="./app.css">
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <header class="bar">
+      <div class="bar-inner">
+        <div class="brand">
+          <img src="./icon.png" alt="" width="30" height="30">
+          <span>Flowdeck</span>
+        </div>
+        <p class="connection" id="connection" role="status" data-state="loading">PC 확인 중</p>
+      </div>
+    </header>
+    <main>
+      <noscript><p class="empty">휴대폰을 연결하려면 브라우저에서 JavaScript를 켜세요.</p></noscript>
+      <p id="notice" class="notice" role="alert" hidden></p>
+      <section id="pairing" class="pairing" aria-labelledby="pairing-title" hidden>
+        <h1 id="pairing-title">휴대폰 연결</h1>
+        <p class="intro">PC의 Flowdeck에서 받은 일회용 연결 코드를 입력하세요.</p>
+        <form id="pair-form">
+          <label for="pair-code">연결 코드</label>
+          <input class="pair-code" id="pair-code" type="text" placeholder="ABCD-1234" maxlength="20"
+            autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" required>
+          <button class="primary" type="submit">연결하기</button>
+          <p id="pair-error" class="error" role="alert" hidden></p>
+        </form>
+      </section>
+      <div id="dashboard" hidden>
+        <div class="dashboard-heading">
+          <div>
+            <h1 id="dashboard-title" tabindex="-1">작업 모니터</h1>
+            <p class="intro" id="last-updated"></p>
+          </div>
+          <button id="refresh" class="quiet" type="button">새로고침</button>
+        </div>
+        <section class="inbox" aria-labelledby="inbox-title">
+          <div class="section-heading">
+            <h2 id="inbox-title">응답 대기</h2>
+            <span id="request-count" class="request-count" hidden></span>
+          </div>
+          <p id="requests-empty" class="empty">대기 중인 질문이나 승인 요청이 없습니다.</p>
+          <div id="requests"></div>
+        </section>
+        <section class="task-section" aria-labelledby="active-title">
+          <h2 id="active-title">진행 중인 작업</h2>
+          <p id="active-empty" class="empty">진행 중인 작업이 없습니다.</p>
+          <div id="active-tasks"></div>
+        </section>
+        <section class="task-section" aria-labelledby="recent-title">
+          <h2 id="recent-title">최근 작업</h2>
+          <p id="recent-empty" class="empty">최근 작업이 없습니다.</p>
+          <div id="recent-tasks"></div>
+        </section>
+        <footer>
+          <button id="disconnect" class="quiet" type="button">연결 해제</button>
+        </footer>
+      </div>
+    </main>
+  </body>
+</html>

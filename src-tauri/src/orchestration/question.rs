@@ -21,6 +21,10 @@ impl Question {
     pub fn prompt(&self) -> &str {
         &self.prompt
     }
+
+    pub fn is_secret(&self) -> bool {
+        self.secret
+    }
 }
 
 #[derive(Clone, Serialize)]

@@ -6,7 +6,9 @@ import { clearManagedWorkspace, selectManagedTask, useManagedOverview } from '..
 import { HomeDashboard } from '../features/home/HomeDashboard';
 import { HomeScreen } from '../features/home/HomeScreen';
 import type { HomeTab } from '../features/home/HomeScreen';
+import { ScheduleTab } from '../features/scheduler/ScheduleTab';
 import { waitingTasks } from '../features/home/model';
+import { PhoneConnection } from '../features/mobile-companion/PhoneConnection';
 import { Settings } from '../features/settings/Settings';
 import { removeTerminalWorkspace, selectTerminal } from '../features/terminal/terminal-runtime';
 import { ProjectTabs } from '../features/workspace/ProjectTabs';
@@ -79,7 +81,7 @@ export default function App() {
       <ProjectTabs onAdd={(path) => { void add(path ? [path] : undefined); }} onRemove={(repository) => { void remove(repository); }} onRename={setRename}
         onOpenFolder={(repository) => { api.openFolder(repository.id).catch((error: unknown) => onError(errorMessage(error))); }} onSelect={openProject}
         homeActive={globalScreen} onHome={() => setScreen('home')} waitingCount={waiting.length}
-        globalActions={globalScreen && <Settings />} />
+        globalActions={<><PhoneConnection />{globalScreen && <Settings />}</>} />
       <div className="app-content">
         <div className="app-workspace" inert={globalScreen} aria-hidden={globalScreen || undefined}>
           {project ? <ProjectWorkspace key={project.id} repository={project} onError={onError} onNotice={onNotice}
@@ -107,9 +109,10 @@ export default function App() {
             </>
           )}
         </div>
-        {globalScreen && <HomeScreen tab={homeTab} onTab={setHomeTab} repositories={repositories} onError={onError} onNotice={onNotice} overview={
+        {globalScreen && <HomeScreen tab={homeTab} onTab={setHomeTab} repositories={repositories} onError={onError} onNotice={onNotice}
+          schedule={<ScheduleTab repositories={repositories} onOpen={openAgent} onError={onError} onNotice={onNotice} />} overview={
           <HomeDashboard repositories={repositories} tasks={tasks} activities={overview.activities} waiting={waiting}
-            onOpen={openAgent} onError={onError} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />} />}
+            onOpen={openAgent} onAdd={() => { void add(); }} canAdd={ready && !opening && nativeAvailable} />} />}
       </div>
       {dragging && <div className="drop-overlay"><FolderOpen size={32} />저장소 폴더를 놓아 프로젝트 추가</div>}
       <RenameProject project={rename} onClose={() => setRename(null)} onSave={(name) => {
