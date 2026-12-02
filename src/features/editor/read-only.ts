@@ -16,20 +16,22 @@ const highlight = HighlightStyle.define([
 ])
 
 const editorExtensions: Extension[] = [
-  EditorState.readOnly.of(true),
   EditorState.lineSeparator.of('\n'),
-  EditorView.editable.of(false),
   highlightSpecialChars(),
   lineNumbers(),
   syntaxHighlighting(highlight),
 ]
 
-export function readOnlyExtensions(label: string): Extension[] {
+export function codeExtensions(label: string): Extension[] {
   return [
     ...editorExtensions,
     EditorView.contentAttributes.of({ tabIndex: '0', 'aria-label': label }),
     language.of([]),
   ]
+}
+
+export function readOnlyExtensions(label: string): Extension[] {
+  return [EditorState.readOnly.of(true), EditorView.editable.of(false), ...codeExtensions(label)]
 }
 
 export async function fileLanguage(path: string): Promise<Extension> {

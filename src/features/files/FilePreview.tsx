@@ -1,8 +1,11 @@
-import { File, RefreshCw, X } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { ask } from '@tauri-apps/plugin-dialog';
+import { File, RefreshCw, Save, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { IconButton } from '../../components/ui/IconButton';
 import { api, errorMessage } from '../../services/tauri/client';
 import type { FilePreviewData } from '../../services/tauri/types';
+import { diskText, editorText, setFileDraft, useFileDrafts } from './drafts';
+import type { FileDraft } from './drafts';
 import './files.css';
 
 const FileText = lazy(() => import('./FileText'));
@@ -14,47 +17,128 @@ interface Props {
   onHide: () => void;
 }
 
-export function FilePreview({ repositoryId, path, revision, onHide }: Props) {
+export function FilePreview(props: Props) {
+  return <FilePane key={JSON.stringify([props.repositoryId, props.path])} {...props} />;
+}
+
+function FilePane({ repositoryId, path, revision, onHide }: Props) {
+  const key = JSON.stringify([repositoryId, path]);
+  const draft = useFileDrafts((drafts) => drafts.get(key));
   const [refresh, setRefresh] = useState(0);
-  const [result, setResult] = useState<{ path: string; data?: FilePreviewData; error?: string }>();
+  const [result, setResult] = useState<{ data?: FilePreviewData; error?: string }>();
+  const [saveError, setSaveError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const discardOnRead = useRef<FileDraft>(undefined);
+  const saving = !!draft?.saving;
+
   useEffect(() => {
-    if (path === null) return;
+    if (path === null || saving) return;
     let active = true;
     void api.previewFile(repositoryId, path).then((data) => {
-      if (active) setResult({ path, data });
-    }).catch((error) => {
-      if (active) setResult({ path, error: errorMessage(error) });
+      if (!active) return;
+      setResult({ data });
+      if (discardOnRead.current && useFileDrafts.getState().get(key) === discardOnRead.current) {
+        setFileDraft(key);
+      }
+      discardOnRead.current = undefined;
+    }).catch((error: unknown) => {
+      if (!active) return;
+      discardOnRead.current = undefined;
+      setResult({ error: errorMessage(error) });
     });
     return () => { active = false; };
-  }, [repositoryId, path, revision, refresh]);
+  }, [key, repositoryId, path, revision, refresh, saving]);
 
-  const current = result?.path === path ? result : undefined;
-  const data = current?.data;
+  const data = result?.data;
+  const onDisk = data?.kind === 'text' && !data.truncated ? data.text : undefined;
+  const externalChange = draft && result && !saving && draft.original !== onDisk;
+  const text = draft?.text ?? (data?.kind === 'text' ? editorText(data.text) : undefined);
   const name = path?.slice(path.lastIndexOf('/') + 1) ?? '';
+
+  function changeText(text: string) {
+    const activeDraft = useFileDrafts.getState().get(key);
+    const original = activeDraft?.original ?? onDisk;
+    if (original === undefined) return;
+    setSaved(false);
+    setSaveError('');
+    if (activeDraft?.saving) setFileDraft(key, { ...activeDraft, text });
+    else setFileDraft(key, editorText(original) === text ? undefined : { original, text });
+  }
+
+  async function save() {
+    const activeDraft = useFileDrafts.getState().get(key);
+    if (!path || !activeDraft || activeDraft.saving || externalChange) return;
+    const text = diskText(activeDraft.original, activeDraft.text);
+    setSaveError('');
+    setFileDraft(key, { ...activeDraft, saving: true });
+    try {
+      await api.saveFile(repositoryId, path, activeDraft.original, text);
+      const latest = useFileDrafts.getState().get(key)?.text ?? activeDraft.text;
+      setResult({ data: { kind: 'text', text, truncated: false } });
+      setFileDraft(key, editorText(text) === latest ? undefined : { original: text, text: latest });
+      setSaved(true);
+    } catch (error) {
+      const latest = useFileDrafts.getState().get(key)?.text ?? activeDraft.text;
+      setSaveError(errorMessage(error));
+      setFileDraft(key, editorText(activeDraft.original) === latest ? undefined : { original: activeDraft.original, text: latest });
+    }
+  }
+
+  async function reload() {
+    const activeDraft = useFileDrafts.getState().get(key);
+    if (activeDraft?.saving) return;
+    try {
+      if (activeDraft && !await ask('편집 내용을 버리고 디스크에서 파일을 다시 열까요?', {
+        title: '파일 새로고침', kind: 'warning', okLabel: '다시 열기', cancelLabel: '편집 계속',
+      })) return;
+      discardOnRead.current = activeDraft;
+      setSaved(false);
+      setSaveError('');
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      setSaveError(errorMessage(error));
+    }
+  }
+
   return (
     <section className="file-preview" aria-label="파일 미리보기">
       <header className="file-panel-header" data-workspace-dock-header="editor">
         <File size={15} aria-hidden="true" />
         <h2 className="truncate" title={path ?? undefined}>{path ?? '파일 미리보기'}</h2>
+        {draft && !saving && <span className="file-dirty-dot" title="저장되지 않은 변경사항"
+          aria-label="저장되지 않은 변경사항" role="img" />}
+        {saving && <span className="file-save-status" role="status">저장 중</span>}
+        {saved && !draft && <span className="file-save-status" role="status">저장됨</span>}
         <div className="file-preview-actions">
-          {path && <IconButton label="파일 내용 새로고침" onClick={() => setRefresh((value) => value + 1)}>
+          {(draft || onDisk !== undefined) && <IconButton label="파일 저장" className="file-save-button"
+            title={navigator.platform.includes('Mac') ? '파일 저장 (⌘S)' : '파일 저장 (Ctrl+S)'}
+            disabled={!draft || saving || !!externalChange} onClick={() => void save()}>
+            <Save size={14} aria-hidden="true" />
+          </IconButton>}
+          {path && <IconButton label="파일 내용 새로고침" disabled={saving} onClick={() => void reload()}>
             <RefreshCw size={14} aria-hidden="true" />
           </IconButton>}
           <IconButton label="파일 미리보기 닫기" onClick={onHide}><X size={16} aria-hidden="true" /></IconButton>
         </div>
       </header>
       {!path && <p className="file-preview-message">왼쪽에서 볼 파일을 선택하세요.</p>}
-      {path && !current && <p className="file-preview-message" role="status">파일을 불러오는 중</p>}
-      {current?.error && <p className="file-preview-message" role="alert">{current.error}</p>}
-      {data?.kind === 'binary' && <p className="file-preview-message">이 파일 형식은 미리보기를 지원하지 않습니다.</p>}
-      {data?.kind === 'tooLarge' && <p className="file-preview-message">이미지가 미리보기 크기 제한을 초과했습니다.</p>}
-      {data?.kind === 'image' && <div className="file-preview-image">
+      {path && !result && !draft && <p className="file-preview-message" role="status">파일을 불러오는 중</p>}
+      {!draft && result?.error && <p className="file-preview-message" role="alert">{result.error}</p>}
+      {!draft && data?.kind === 'binary' && <p className="file-preview-message">이 파일 형식은 미리보기를 지원하지 않습니다.</p>}
+      {!draft && data?.kind === 'tooLarge' && <p className="file-preview-message">이미지가 미리보기 크기 제한을 초과했습니다.</p>}
+      {!draft && data?.kind === 'image' && <div className="file-preview-image">
         <img src={`data:${data.mime};base64,${data.base64}`} alt={name} />
       </div>}
-      {data?.kind === 'text' && path && <>
-        {data.truncated && <p className="file-preview-note" role="status">파일 앞부분을 표시하고 있습니다.</p>}
+      {saveError && <p className="file-preview-note" role="alert">{saveError}</p>}
+      {externalChange && !saveError && <p className="file-preview-note" role="alert">
+        파일이 다른 곳에서 바뀌었습니다. 편집 내용을 복사한 뒤 새로고침하면 디스크의 최신 내용을 열 수 있습니다.
+      </p>}
+      {text !== undefined && path && <>
+        {!draft && data?.kind === 'text' && data.truncated &&
+          <p className="file-preview-note" role="status">512 KB를 넘는 파일은 앞부분만 읽기 전용으로 표시합니다.</p>}
         <Suspense fallback={<p className="file-preview-message" role="status">파일을 여는 중</p>}>
-          <FileText path={path} title={name} text={data.text} />
+          <FileText path={path} title={name} text={text} readOnly={!draft && onDisk === undefined}
+            onChange={changeText} onSave={() => void save()} />
         </Suspense>
       </>}
     </section>

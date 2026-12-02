@@ -96,6 +96,7 @@ pub fn run() {
             repository_commands::repository_rename,
             repository_commands::repository_list_directory,
             repository_commands::repository_preview_file,
+            repository_commands::repository_save_file,
             repository_commands::repository_open_file,
             repository_commands::repository_open_folder,
             git_commands::git_status,

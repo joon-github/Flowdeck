@@ -189,6 +189,25 @@ pub async fn repository_preview_file(
 }
 
 #[tauri::command]
+pub async fn repository_save_file(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    repository_id: String,
+    path: String,
+    expected: String,
+    text: String,
+) -> Result<(), String> {
+    super::git::mutate(&app, &state, &repository_id, false, |repo| async move {
+        tokio::task::spawn_blocking(move || {
+            repository::files::save_text_file(&repo.root_path, &path, &expected, &text)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    })
+    .await
+}
+
+#[tauri::command]
 pub fn repository_open_folder(
     app: AppHandle,
     state: State<'_, Workspace>,

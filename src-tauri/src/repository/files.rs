@@ -1,14 +1,15 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(unix)]
 use cap_fs_ext::OpenOptionsSyncExt;
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
-    fs::{Dir, OpenOptions},
+    fs::{Dir, File, OpenOptions},
 };
 use serde::Serialize;
 use std::{
-    io::Read,
+    ffi::OsStr,
+    io::{Read, Write},
     path::{Component, Path},
 };
 
@@ -104,30 +105,10 @@ pub fn preview_file(root: &Path, path: &str) -> Result<FilePreview, String> {
     let path = relative_path(path)?;
     let name = path.file_name().ok_or("미리 볼 파일을 선택하세요.")?;
     let dir = directory(root, path.parent().unwrap_or_else(|| Path::new("")))?;
-    let metadata = dir
-        .symlink_metadata(name)
-        .map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err("일반 파일만 미리 볼 수 있습니다.".into());
-    }
-
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    options.nonblock(true);
-    let mut file = dir
-        .open_with(name, &options)
-        .map_err(|error| error.to_string())?;
-    if !file
-        .metadata()
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err("일반 파일만 미리 볼 수 있습니다.".into());
-    }
+    let mut file = open_regular(&dir, name, false)?;
 
     let mut bytes = Vec::new();
-    file.by_ref()
+    Read::by_ref(&mut file)
         .take(16)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
@@ -167,6 +148,105 @@ pub fn preview_file(root: &Path, path: &str) -> Result<FilePreview, String> {
         Err(_) => return Ok(FilePreview::Binary),
     };
     Ok(FilePreview::Text { text, truncated })
+}
+
+fn open_regular(dir: &Dir, name: &OsStr, write: bool) -> Result<File, String> {
+    let metadata = dir
+        .symlink_metadata(name)
+        .map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("일반 파일만 열 수 있습니다.".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(write).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    options.nonblock(true);
+    let file = dir
+        .open_with(name, &options)
+        .map_err(|error| error.to_string())?;
+    let opened = file.metadata().map_err(|error| error.to_string())?;
+    if !opened.is_file() || (metadata.dev(), metadata.ino()) != (opened.dev(), opened.ino()) {
+        return Err("파일이 바뀌었습니다. 다시 열어 주세요.".into());
+    }
+    Ok(file)
+}
+
+pub fn save_text_file(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
+    if expected.len() > TEXT_LIMIT || text.len() > TEXT_LIMIT {
+        return Err("512 KB 이하의 텍스트 파일만 저장할 수 있습니다.".into());
+    }
+    if expected.contains('\0') || text.contains('\0') || image_type(expected.as_bytes()).is_some() {
+        return Err("UTF-8 텍스트 파일만 저장할 수 있습니다.".into());
+    }
+    let path = relative_path(path)?;
+    let name = path.file_name().ok_or("저장할 파일을 선택하세요.")?;
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let dir = directory(root, parent)?;
+    let file = open_regular(&dir, name, true)?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    check_file_contents(&file, expected)?;
+    if expected == text {
+        return Ok(());
+    }
+
+    let temporary = format!(".flowdeck-save-{}", uuid::Uuid::new_v4());
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = dir
+        .open_with(&temporary, &options)
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        output
+            .write_all(text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        output
+            .set_permissions(metadata.permissions())
+            .map_err(|error| error.to_string())?;
+        output.sync_all().map_err(|error| error.to_string())?;
+        drop(output);
+
+        let target_dir = directory(root, parent)?;
+        let old_dir = dir.dir_metadata().map_err(|error| error.to_string())?;
+        let new_dir = target_dir
+            .dir_metadata()
+            .map_err(|error| error.to_string())?;
+        if (old_dir.dev(), old_dir.ino()) != (new_dir.dev(), new_dir.ino()) {
+            return Err("파일 위치가 바뀌었습니다. 다시 열어 주세요.".into());
+        }
+        let current = open_regular(&target_dir, name, true)?;
+        let latest = current.metadata().map_err(|error| error.to_string())?;
+        if (metadata.dev(), metadata.ino()) != (latest.dev(), latest.ino()) {
+            return Err("파일이 다른 곳에서 바뀌었습니다. 새로고침해 확인하세요.".into());
+        }
+        check_file_contents(&current, expected)?;
+        drop(current);
+        drop(file);
+        dir.rename(&temporary, &target_dir, name)
+            .map_err(|error| error.to_string())
+    })();
+    if result.is_err() {
+        let _ = dir.remove_file(&temporary);
+    }
+    result
+}
+
+fn check_file_contents(file: &File, expected: &str) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    file.take((TEXT_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes != expected.as_bytes() {
+        return Err("파일이 다른 곳에서 바뀌었습니다. 새로고침해 확인하세요.".into());
+    }
+    Ok(())
 }
 
 fn image_type(prefix: &[u8]) -> Option<&'static str> {
@@ -250,6 +330,7 @@ mod tests {
         ] {
             assert!(preview_file(&repo, path).is_err());
             assert!(list_directory(&repo, path).is_err());
+            assert!(save_text_file(&repo, path, "another project", "edit").is_err());
         }
         #[cfg(unix)]
         {
@@ -261,6 +342,48 @@ mod tests {
             assert!(preview_file(&repo, "linked-dir/outside").is_err());
             assert!(preview_file(&repo, "linked-file").is_err());
             assert!(preview_file(&repo, "git-alias/config").is_err());
+            assert!(save_text_file(&repo, "linked-file", "another project", "edit").is_err());
+            assert!(
+                save_text_file(&repo, "linked-dir/outside", "another project", "edit").is_err()
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("outside")).unwrap(),
+                "another project"
+            );
         }
+    }
+
+    #[test]
+    fn saves_matching_text_and_preserves_external_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("script.sh");
+        fs::write(&path, "#!/bin/sh\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+        }
+
+        save_text_file(
+            &root,
+            "script.sh",
+            "#!/bin/sh\r\n",
+            "#!/bin/sh\r\necho hi\r\n",
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"#!/bin/sh\r\necho hi\r\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o751
+            );
+        }
+        assert!(save_text_file(&root, "script.sh", "#!/bin/sh\r\n", "stale draft").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"#!/bin/sh\r\necho hi\r\n");
+        assert!(save_text_file(&root, "missing.txt", "", "text").is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
 }

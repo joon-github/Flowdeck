@@ -1,9 +1,12 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { projectLayout, useWorkspace } from '../../stores/workspace';
 import type { Repository } from '../../services/tauri/types';
+import { FilePreview } from './FilePreview';
+import { useFileDrafts } from './drafts';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
@@ -27,18 +30,21 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   invoke.mockReset();
+  useFileDrafts.setState(new Map(), true);
   useWorkspace.setState(useWorkspace.getInitialState());
 });
 
 it('browses folders lazily and opens file contents in the workspace', async () => {
+  let disk = 'const name = "Flowdeck";\r\n';
   invoke.mockImplementation(async (command, args) => {
     if (command === 'repository_list_directory') return args.path === '' ? [
       { name: 'src', kind: 'directory' }, { name: 'logo.png', kind: 'file' },
     ] : [{ name: 'main.ts', kind: 'file' }];
     if (command === 'repository_preview_file') {
       return args.path === 'logo.png' ? { kind: 'image', mime: 'image/png', base64: 'AAAA' }
-        : { kind: 'text', text: 'const name = "Flowdeck";', truncated: false };
+        : { kind: 'text', text: disk, truncated: false };
     }
+    if (command === 'repository_save_file') disk = args.text;
     return [];
   });
   useWorkspace.getState().initialize([repository], {
@@ -61,13 +67,74 @@ it('browses folders lazily and opens file contents in the workspace', async () =
   const preview = within(await screen.findByRole('region', { name: '파일 미리보기' }));
   const content = await preview.findByLabelText('main.ts 내용');
   expect(content.textContent).toBe('const name = "Flowdeck";');
-  expect(content.getAttribute('contenteditable')).toBe('false');
+  expect(content.getAttribute('contenteditable')).toBe('true');
+  const save = preview.getByRole('button', { name: '파일 저장' }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  edit(content, ' ');
+  expect(save.disabled).toBe(false);
 
   await user.click(explorer.getByRole('button', { name: 'logo.png' }));
-  expect((await preview.findByRole('img', { name: 'logo.png' })).getAttribute('src')).toBe('data:image/png;base64,AAAA');
+  expect((await screen.findByRole('img', { name: 'logo.png' })).getAttribute('src')).toBe('data:image/png;base64,AAAA');
+  await user.click(explorer.getByRole('button', { name: 'main.ts' }));
+  await user.click(await screen.findByRole('button', { name: '파일 저장' }));
+  expect(invoke).toHaveBeenCalledWith('repository_save_file', {
+    repositoryId: repository.id, path: 'src/main.ts', expected: 'const name = "Flowdeck";\r\n',
+    text: ' const name = "Flowdeck";\r\n',
+  });
+  await user.click(explorer.getByRole('button', { name: 'logo.png' }));
   await user.click(screen.getByRole('button', { name: '소스 제어 열기' }));
   expect(screen.queryByRole('region', { name: '파일 미리보기' })).toBeNull();
 
   await user.click(screen.getByRole('button', { name: '파일 탐색기 열기' }));
   expect(await screen.findByRole('img', { name: 'logo.png' })).toBeTruthy();
 });
+
+it('keeps the local draft when the disk changes before a keyboard save', async () => {
+  let disk = 'base\n';
+  invoke.mockImplementation(async (command) => {
+    if (command === 'repository_preview_file') return { kind: 'text', text: disk, truncated: false };
+    if (command === 'repository_save_file') throw new Error('파일이 다른 곳에서 바뀌었습니다.');
+    return undefined;
+  });
+  render(<FilePreview repositoryId={repository.id} path="edit.txt" onHide={() => {}} />);
+  const content = await screen.findByLabelText('edit.txt 내용');
+  edit(content, 'local ');
+  disk = 'external\n';
+  const metaKey = navigator.platform.includes('Mac');
+  fireEvent.keyDown(content, { key: 's', metaKey, ctrlKey: !metaKey });
+  expect(await screen.findByText('파일이 다른 곳에서 바뀌었습니다.')).toBeTruthy();
+  expect(content.textContent).toBe('local base');
+  await waitFor(() => expect((screen.getByRole('button', { name: '파일 저장' }) as HTMLButtonElement).disabled).toBe(true));
+});
+
+it('saves later edits against the new disk contents after an in-flight save', async () => {
+  let disk = 'base';
+  let finishFirstSave = () => {};
+  const firstSave = new Promise<void>((resolve) => { finishFirstSave = resolve; });
+  invoke.mockImplementation(async (command, args) => {
+    if (command === 'repository_preview_file') return { kind: 'text', text: disk, truncated: false };
+    if (command !== 'repository_save_file') return undefined;
+    if (args.expected === 'base') await firstSave;
+    disk = args.text;
+  });
+  const user = userEvent.setup();
+  render(<FilePreview repositoryId={repository.id} path="edit.txt" onHide={() => {}} />);
+  const content = await screen.findByLabelText('edit.txt 내용');
+  const save = screen.getByRole('button', { name: '파일 저장' }) as HTMLButtonElement;
+  edit(content, 'first ');
+  await user.click(save);
+  edit(content, 'next ');
+  finishFirstSave();
+  await waitFor(() => expect(save.disabled).toBe(false));
+  await user.click(save);
+  expect(invoke).toHaveBeenCalledWith('repository_save_file', {
+    repositoryId: repository.id, path: 'edit.txt', expected: 'first base', text: 'next first base',
+  });
+});
+
+function edit(content: HTMLElement, insert: string) {
+  const editor = content.closest<HTMLElement>('.cm-editor');
+  const view = editor && EditorView.findFromDOM(editor);
+  if (!view) throw new Error('CodeMirror is missing');
+  act(() => view.dispatch({ changes: { from: 0, insert } }));
+}
