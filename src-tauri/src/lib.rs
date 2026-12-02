@@ -5,7 +5,6 @@ mod git;
 mod lsp;
 mod orchestration;
 mod repository;
-#[allow(dead_code)]
 mod scheduler;
 mod session;
 mod settings;
@@ -15,7 +14,7 @@ mod watcher;
 
 use commands::{
     ai as ai_commands, context as context_commands, failover as failover_commands,
-    git as git_commands, pull_requests as pr_commands, repository as repository_commands, search as search_commands, session as session_commands,
+    git as git_commands, pull_requests as pr_commands, repository as repository_commands, schedule as schedule_commands, search as search_commands, session as session_commands,
     terminal as terminal_commands,
 };
 use state::Workspace;
@@ -75,10 +74,19 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| error.to_string())
-                .and_then(|path| orchestration::Manager::open(path.join("auto-agent")))
+                .and_then(|path| {
+                    let directory = path.join("auto-agent");
+                    orchestration::Manager::open(directory.clone()).map(|manager| (manager, directory))
+                })
             {
-                Ok(manager) => {
+                Ok((manager, directory)) => {
                     app.manage(manager);
+                    match scheduler::Scheduler::open(directory) {
+                        Ok(scheduler) => {
+                            app.manage(scheduler);
+                        }
+                        Err(error) => tracing::error!(%error, "scheduler store"),
+                    }
                 }
                 Err(error) => tracing::error!(%error, "auto agent journal"),
             }
@@ -87,6 +95,9 @@ pub fn run() {
             }
             if app.try_state::<orchestration::Manager>().is_some() {
                 orchestration::Manager::monitor_usage(app.handle().clone());
+            }
+            if app.try_state::<scheduler::Scheduler>().is_some() {
+                scheduler::Scheduler::spawn(app.handle().clone());
             }
             Ok(())
         })
@@ -162,6 +173,15 @@ pub fn run() {
             failover_commands::failover_read_context,
             failover_commands::failover_read_output,
             failover_commands::failover_delete_task,
+            schedule_commands::schedule_list,
+            schedule_commands::schedule_create,
+            schedule_commands::schedule_update,
+            schedule_commands::schedule_set_enabled,
+            schedule_commands::schedule_delete,
+            schedule_commands::schedule_run_now,
+            schedule_commands::schedule_resolve_missed,
+            schedule_commands::schedule_executions,
+            schedule_commands::schedule_preview,
             terminal_commands::terminal_create,
             terminal_commands::terminal_write,
             terminal_commands::terminal_resize,

@@ -5,7 +5,7 @@ use super::model::{
 use super::timing;
 use crate::context::AgentProvider as Provider;
 use crate::orchestration::TaskStatus;
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 use uuid::Uuid;
 
 const MAX_SCHEDULES: usize = 64;
@@ -47,7 +47,6 @@ pub enum GateOutcome {
 pub struct ManagedView {
     pub status: TaskStatus,
     pub providers: Vec<Provider>,
-    pub alive: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +95,7 @@ fn record(task: &ScheduledTask, at: u64, trigger: Trigger) -> Execution {
         waiting_since: None,
         task_removed: false,
         error: None,
+        outcome_recorded: false,
     }
 }
 
@@ -169,6 +169,9 @@ impl Book {
 
     pub fn set_enabled(&mut self, id: &str, enabled: bool, now: u64) -> Result<(), String> {
         let task = self.schedule_mut(id)?;
+        if task.enabled == enabled {
+            return Ok(());
+        }
         task.enabled = enabled;
         task.updated_at = now;
         if enabled {
@@ -539,9 +542,19 @@ impl Book {
         Some(finished)
     }
 
+    pub fn open_managed(&self) -> Vec<(String, String)> {
+        self.executions
+            .iter()
+            .filter(|e| e.status.is_open())
+            .filter_map(|e| Some((e.repository_id.clone(), e.managed_task_id.clone()?)))
+            .collect()
+    }
+
+    // Views are taken without the Book lock, so executions missing from `views`
+    // opened after the snapshot and are left for the next pass.
     pub fn reconcile(
         &mut self,
-        lookup: impl Fn(&str, &str) -> Option<ManagedView>,
+        mut views: HashMap<String, Option<ManagedView>>,
         now: u64,
     ) -> Vec<Finished> {
         let mut finished = Vec::new();
@@ -550,10 +563,14 @@ impl Book {
             if !execution.status.is_open() {
                 continue;
             }
-            let Some(managed) = execution.managed_task_id.as_deref() else {
+            let Some(view) = execution
+                .managed_task_id
+                .as_deref()
+                .and_then(|managed| views.remove(managed))
+            else {
                 continue;
             };
-            let outcome = match lookup(&execution.repository_id, managed) {
+            let outcome = match view {
                 None => {
                     self.executions[index].task_removed = true;
                     let error = Some(TASK_REMOVED.into());
@@ -569,7 +586,7 @@ impl Book {
         finished
     }
 
-    pub fn overdue(&mut self, now: u64, alive: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    pub fn overdue(&mut self, now: u64, alive: impl Fn(&str) -> bool) -> Vec<(String, Finished)> {
         let mut paused = Vec::new();
         for index in 0..self.executions.len() {
             let execution = &self.executions[index];
@@ -587,14 +604,10 @@ impl Book {
             {
                 continue;
             }
-            paused.push((execution.repository_id.clone(), managed));
-            self.settle(
-                index,
-                ExecutionStatus::Failed,
-                None,
-                Some(OVERDUE.into()),
-                now,
-            );
+            let error = Some(OVERDUE.into());
+            if let Some(finished) = self.settle(index, ExecutionStatus::Failed, None, error, now) {
+                paused.push((managed, finished));
+            }
         }
         paused
     }
@@ -603,10 +616,11 @@ impl Book {
         if let Some(record) = self
             .executions
             .iter_mut()
-            .find(|e| e.id == execution && e.status.is_final())
+            .find(|e| e.id == execution && e.status.is_final() && !e.outcome_recorded)
         {
             changed_files.truncate(MAX_CHANGED_FILES);
             record.changed_files = changed_files;
+            record.outcome_recorded = true;
         }
     }
 
@@ -644,10 +658,13 @@ impl Book {
             .filter_map(|task| task.next_run_at);
         let executions = self.executions.iter().filter_map(|e| match e.status {
             ExecutionStatus::Pending => e.waiting_since.map(|_| now + RECHECK_MS),
+            // overdue settles only strictly past the limit; a deadline already passed
+            // means the job was not alive, so waiting on it again would spin.
             ExecutionStatus::Running => e
                 .started_at
                 .zip(self.limit_ms(&e.scheduled_task_id))
-                .map(|(started, limit)| started + limit),
+                .map(|(started, limit)| started + limit + 1)
+                .filter(|deadline| *deadline > now),
             _ => None,
         });
         schedules.chain(executions).min()

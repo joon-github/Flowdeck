@@ -403,16 +403,6 @@ impl Manager {
         let _ = app.emit("task:output", event);
     }
 
-    pub fn create(
-        &self,
-        app: &AppHandle,
-        repository: String,
-        path: PathBuf,
-        prompt: Option<&str>,
-    ) -> Result<Task, String> {
-        self.create_with_provider(app, repository, path, prompt, None)
-    }
-
     pub(crate) fn create_with_provider(
         &self,
         app: &AppHandle,

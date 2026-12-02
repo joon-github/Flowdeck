@@ -55,6 +55,7 @@ pub async fn failover_create_task(
     manager: State<'_, Manager>,
     repository_id: String,
     prompt: Option<String>,
+    provider: Option<AgentProvider>,
 ) -> Result<Task, String> {
     let _registration = state.registration.lock().await;
     let repo = state.repository(&repository_id)?.snapshot();
@@ -64,7 +65,8 @@ pub async fn failover_create_task(
     if prompt.is_some() && manager.reserves(&repo.root_path) {
         return Err("이 Worktree에서 실행 중인 Auto Agent 작업을 먼저 일시 중지하세요.".into());
     }
-    let task = manager.create(&app, repo.id, repo.root_path, prompt.as_deref())?;
+    let task =
+        manager.create_with_provider(&app, repo.id, repo.root_path, prompt.as_deref(), provider)?;
     if prompt.is_some() {
         manager.start(
             &app,

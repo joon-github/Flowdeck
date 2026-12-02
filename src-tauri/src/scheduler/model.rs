@@ -141,6 +141,8 @@ pub struct Execution {
     pub waiting_since: Option<u64>,
     pub task_removed: bool,
     pub error: Option<String>,
+    #[serde(skip)]
+    pub outcome_recorded: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -10,6 +10,7 @@ use crate::context::AgentProvider;
 use crate::orchestration::TaskStatus;
 use chrono::{NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
+use std::collections::HashMap;
 
 fn ms(tz: &str, local: &str) -> u64 {
     let tz: Tz = tz.parse().unwrap();
@@ -378,6 +379,7 @@ fn store_round_trips_and_missing_file_is_empty() {
             waiting_since: None,
             task_removed: false,
             error: None,
+            outcome_recorded: false,
         }],
     };
     store::save(&path, &book).unwrap();
@@ -418,7 +420,6 @@ fn view(status: TaskStatus) -> ManagedView {
     ManagedView {
         status,
         providers: Vec::new(),
-        alive: true,
     }
 }
 
@@ -778,7 +779,6 @@ fn observe_maps_status_and_freezes_final() {
             AgentProvider::Codex,
             AgentProvider::Claude,
         ],
-        alive: false,
     };
     let finished = book.observe("m1", done, at + 5).unwrap();
     assert_eq!(
@@ -803,6 +803,8 @@ fn observe_maps_status_and_freezes_final() {
     );
     assert_eq!(book.schedules[0].last_run_at, Some(at + 5));
     book.record_outcome(&execution, (0..250).map(|i| format!("f{i}")).collect());
+    assert_eq!(find(&book, &execution).changed_files.len(), 200);
+    book.record_outcome(&execution, vec!["later".into()]);
     assert_eq!(find(&book, &execution).changed_files.len(), 200);
     assert!(
         book.observe("m1", view(TaskStatus::Running), at + 10)
@@ -837,22 +839,16 @@ fn reconcile_marks_deleted_task_cancelled_but_keeps_final() {
     let done = run_once(&mut book, &id, "m-done", at);
     let live = book.enqueue_manual(&id, at + 10).unwrap();
     book.started(&live, "m-live".into(), None, at + 10);
-    let seen = std::cell::RefCell::new(Vec::new());
-    let finished = book.reconcile(
-        |repository, managed| {
-            seen.borrow_mut()
-                .push((repository.to_string(), managed.to_string()));
-            Some(view(TaskStatus::Paused))
-        },
-        at + 20,
-    );
-    assert!(finished.is_empty());
     assert_eq!(
-        seen.into_inner(),
+        book.open_managed(),
         vec![(REPO.to_string(), "m-live".to_string())]
     );
+    let views = HashMap::from([("m-live".to_string(), Some(view(TaskStatus::Paused)))]);
+    assert!(book.reconcile(views, at + 20).is_empty());
     assert_eq!(find(&book, &live).status, ExecutionStatus::AwaitingUser);
-    let finished = book.reconcile(|_, _| None, at + 30);
+    assert!(book.reconcile(HashMap::new(), at + 25).is_empty());
+    assert_eq!(find(&book, &live).status, ExecutionStatus::AwaitingUser);
+    let finished = book.reconcile(HashMap::from([("m-live".to_string(), None)]), at + 30);
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].execution_id, live);
     let cancelled = find(&book, &live);
@@ -875,13 +871,22 @@ fn overdue_running_is_failed_only_while_alive() {
     let execution = book.enqueue_manual(&id, at).unwrap();
     book.started(&execution, "m1".into(), None, at);
     let limit = at + 60 * 60_000;
-    assert_eq!(book.wake_at(at), Some(limit));
+    assert_eq!(book.wake_at(at), Some(limit + 1));
     assert!(book.overdue(limit + 1, |_| false).is_empty());
+    assert!(book.wake_at(limit + 1).is_some_and(|at| at > limit + 1));
     assert!(book.overdue(limit, |_| true).is_empty());
     assert_eq!(find(&book, &execution).status, ExecutionStatus::Running);
     assert_eq!(
         book.overdue(limit + 1, |managed| managed == "m1"),
-        vec![(REPO.to_string(), "m1".to_string())]
+        vec![(
+            "m1".to_string(),
+            Finished {
+                execution_id: execution.clone(),
+                schedule_id: id.clone(),
+                repository_id: REPO.into(),
+                base_head: None,
+            }
+        )]
     );
     let failed = find(&book, &execution);
     assert_eq!(failed.status, ExecutionStatus::Failed);
@@ -1036,4 +1041,44 @@ fn create_rejects_sixty_fifth_schedule() {
     let mut empty = Book::default();
     assert!(empty.create(input("  "), "/tmp/repo".into(), now).is_err());
     assert!(empty.schedules.is_empty());
+}
+
+#[test]
+fn enabling_enabled_schedule_keeps_due_occurrence() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let due = seoul("2026-12-02 07:00");
+    book.set_enabled(&id, true, due + 30_000).unwrap();
+    assert_eq!(book.schedules[0].next_run_at, Some(due));
+    assert_eq!(book.schedules[0].updated_at, seoul("2026-12-02 06:00"));
+    book.collect_due(due + 30_000);
+    assert_eq!(
+        history(&book, &id),
+        vec![(ExecutionStatus::Pending, Trigger::Schedule)]
+    );
+}
+
+#[test]
+fn record_outcome_applies_once_after_final() {
+    let (mut book, id) = created(daily("2026-12-02", "07:00"), seoul("2026-12-02 06:00"));
+    let at = seoul("2026-12-02 08:00");
+    let execution = book.enqueue_manual(&id, at).unwrap();
+    book.started(&execution, "m1".into(), None, at);
+    book.record_outcome(&execution, vec!["early".into()]);
+    assert!(find(&book, &execution).changed_files.is_empty());
+    book.observe("m1", view(TaskStatus::Completed), at + 1)
+        .unwrap();
+    book.record_outcome(&execution, Vec::new());
+    book.record_outcome(&execution, vec!["late".into()]);
+    assert!(find(&book, &execution).changed_files.is_empty());
+}
+
+#[test]
+fn scheduler_open_creates_schedule_file_lazily() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auto-agent");
+    let scheduler = super::Scheduler::open(path.clone()).unwrap();
+    assert!(scheduler.list().schedules.is_empty());
+    assert!(scheduler.list().latest.is_empty());
+    assert!(path.is_dir());
+    assert!(!path.join("schedules.json").exists());
 }

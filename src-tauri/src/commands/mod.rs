@@ -5,6 +5,7 @@ pub mod git;
 pub mod failover;
 pub mod pull_requests;
 pub mod repository;
+pub mod schedule;
 pub mod search;
 pub mod terminal;
 pub mod agent_review;
