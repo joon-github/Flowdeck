@@ -112,11 +112,26 @@
   background: var(--sidebar);
 }
 
+.search-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 9px 9px 4px 3px;
+}
+
+.search-replace-toggle { margin-top: 3px; }
+
+.search-fields {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 5px;
+}
+
 .search-field {
   display: flex;
   align-items: center;
   gap: 2px;
-  margin: 9px 9px 4px;
   padding: 3px 4px 3px 8px;
   border: 1px solid var(--line);
   border-radius: 5px;
@@ -314,3 +329,41 @@
   color: inherit;
   font-weight: 650;
 }
+
+.search-option:disabled { opacity: 0.4; }
+
+.search-file-row {
+  display: flex;
+  align-items: center;
+  padding-inline-end: 6px;
+}
+
+.search-file-row .search-file-header { flex: 1; min-width: 0; }
+.search-file-replace { opacity: 0; }
+.search-file-row:hover .search-file-replace,
+.search-file-replace:focus-visible { opacity: 1; }
+.search-file-row:hover .search-file-replace:disabled { opacity: 0.4; }
+
+.search-match del {
+  background: color-mix(in srgb, var(--negative) 24%, transparent);
+  color: inherit;
+  text-decoration: line-through;
+}
+
+.search-match ins {
+  background: color-mix(in srgb, var(--positive) 24%, transparent);
+  color: inherit;
+  text-decoration: none;
+}
+
+.search-outcome {
+  margin: 0 9px 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--positive) 12%, transparent);
+  color: var(--text);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+.search-outcome[data-error] { background: color-mix(in srgb, var(--warning) 14%, transparent); }

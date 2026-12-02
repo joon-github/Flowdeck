@@ -7,6 +7,7 @@ import { searchFiles } from '../search/fuzzy';
 import { Highlight } from '../search/Highlight';
 import { useRepositoryFiles } from '../search/useRepositoryFiles';
 import './files.css';
+import '../search/search.css';
 
 interface TreeProps {
   repositoryId: string;
