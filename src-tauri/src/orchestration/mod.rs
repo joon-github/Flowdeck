@@ -23,6 +23,7 @@ pub use images::ImageInput;
 use model::*;
 pub use model::{Launch, Settings, Stop, Task, TaskStatus, Usage, UsageState};
 pub use store::StoredOutput;
+pub(crate) use monitor::notify;
 pub(crate) use store::{atomic_write, private_dir};
 use std::{
     collections::HashMap,
@@ -886,6 +887,20 @@ impl Manager {
         Ok(find(&self.inner.lock().unwrap().journal.tasks, repository, id)?.clone())
     }
 
+    pub fn task(&self, repository: &str, id: &str) -> Option<Task> {
+        self.get(repository, id).ok()
+    }
+
+    pub fn job_alive(&self, id: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.jobs.contains_key(id)
+            || inner
+                .journal
+                .tasks
+                .iter()
+                .any(|task| task.id == id && task.process_group.is_some_and(process::group_alive))
+    }
+
     fn change(
         &self,
         app: &AppHandle,
@@ -1101,6 +1116,9 @@ fn completion_title(status: TaskStatus) -> Option<&'static str> {
 
 fn emit_task(app: &AppHandle, task: &Task) {
     let _ = app.emit("task:updated", task);
+    if let Some(scheduler) = app.try_state::<crate::scheduler::Scheduler>() {
+        scheduler.observe(app, task);
+    }
 }
 
 fn in_progress(status: TaskStatus) -> bool {

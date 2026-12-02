@@ -63,7 +63,7 @@ pub(super) fn start(app: AppHandle) {
 }
 
 /// Shows an OS notification unless a Flowdeck window already has focus.
-pub(super) fn notify(app: &AppHandle, title: &str, body: &str) {
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     if app
         .webview_windows()
         .values()

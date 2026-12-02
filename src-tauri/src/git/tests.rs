@@ -578,3 +578,32 @@ async fn merge_and_rebase_accept_branches_and_report_conflicts() {
     assert_eq!(repo.status().await.branch.as_deref(), Some("rebased"));
     assert!(repo.fails(GitOperation::Merge { reference: "missing".into(), no_ff: true }).await.contains("branch"));
 }
+
+#[tokio::test]
+async fn changed_files_unions_worktree_and_new_commits() {
+    let repo = Fixture::new().await;
+    repo.write("b.txt", "one\n");
+    repo.stage("b.txt").await;
+    repo.commit("base").await;
+    let base = String::from_utf8(repo.git(["rev-parse", "HEAD"]).await)
+        .unwrap()
+        .trim()
+        .to_owned();
+    repo.write("a.txt", "a\n");
+    repo.stage("a.txt").await;
+    repo.commit("add a").await;
+    repo.write("b.txt", "two\n");
+    repo.write("c.txt", "c\n");
+    let both = changed_files(&repo.root, &repo.path_env, Some(&base))
+        .await
+        .unwrap();
+    assert_eq!(both, ["a.txt", "b.txt", "c.txt"]);
+    let worktree = changed_files(&repo.root, &repo.path_env, None)
+        .await
+        .unwrap();
+    assert_eq!(worktree, ["b.txt", "c.txt"]);
+    let invalid = changed_files(&repo.root, &repo.path_env, Some("--output=x"))
+        .await
+        .unwrap();
+    assert_eq!(invalid, ["b.txt", "c.txt"]);
+}

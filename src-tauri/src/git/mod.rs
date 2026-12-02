@@ -85,6 +85,39 @@ pub async fn status(
     Ok(status)
 }
 
+pub async fn changed_files(
+    root: &Path,
+    path_env: &OsStr,
+    base: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let status = status(root, path_env, "", 0).await?;
+    let mut paths: Vec<String> = [
+        &status.staged,
+        &status.unstaged,
+        &status.conflicts,
+        &status.untracked,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|file| file.path.clone())
+    .collect();
+    let base = base.filter(|base| {
+        (4..=64).contains(&base.len()) && base.bytes().all(|byte| byte.is_ascii_hexdigit())
+    });
+    if let Some(base) = base.filter(|base| status.head.as_deref() != Some(*base)) {
+        let bytes = git(root, path_env, ["diff", "--name-only", "-z", base, "HEAD"]).await?;
+        paths.extend(
+            bytes
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned()),
+        );
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Branch {
