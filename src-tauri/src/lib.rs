@@ -113,6 +113,7 @@ pub fn run() {
             mobile_companion::mobile_companion_pair,
             mobile_companion::mobile_companion_revoke,
             mobile_companion::mobile_companion_set_terminal,
+            mobile_companion::mobile_companion_set_preview,
             mobile_companion::mobile_companion_stop,
             commands::agent_review::agent_review_load,
             commands::agent_review::agent_review_save,

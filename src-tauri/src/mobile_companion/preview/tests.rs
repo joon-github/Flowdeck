@@ -1,0 +1,207 @@
+use super::*;
+
+#[test]
+fn lists_loopback_listeners_once_and_skips_flowdeck_and_system_ports() {
+    let output = "p100\ncnode\nf21\nn[::1]:5173\nf22\nn127.0.0.1:5173\n\
+                  p200\ncpython3.12\nf3\nn*:8000\n\
+                  p300\ncpostgres\nf5\nn192.168.0.4:5432\n\
+                  p400\ncsshd\nf6\nn*:22\n\
+                  p500\ncflowdeck\nf7\nn127.0.0.1:37645\n\
+                  p600\ncnext-server\nf8\nn[::1]:3000\n";
+    let found = parse_listeners(output, &[37645]);
+    assert_eq!(
+        found,
+        [
+            Listening { port: 5173, address: IpAddr::V4(Ipv4Addr::LOCALHOST), pid: 100, command: "node".into() },
+            Listening { port: 8000, address: IpAddr::V4(Ipv4Addr::LOCALHOST), pid: 200, command: "python3.12".into() },
+            Listening { port: 3000, address: IpAddr::V6(Ipv6Addr::LOCALHOST), pid: 600, command: "next-server".into() },
+        ]
+    );
+}
+
+#[test]
+fn forwards_as_localhost_without_flowdecks_cookie_or_tailscale_identity() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, "mac.example.ts.net:15173".parse().unwrap());
+    headers.insert(header::COOKIE, format!("theme=dark; {COOKIE}=secret; sid=1").parse().unwrap());
+    headers.insert("tailscale-user-login", "owner@example.com".parse().unwrap());
+    headers.insert("tailscale-user-name", "Owner".parse().unwrap());
+    headers.insert("x-forwarded-proto", "https".parse().unwrap());
+    forward_headers(&mut headers, 5173);
+    assert_eq!(headers[header::HOST], "localhost:5173");
+    assert_eq!(headers[header::COOKIE], "theme=dark; sid=1");
+    assert!(headers.get("tailscale-user-login").is_none() && headers.get("tailscale-user-name").is_none());
+    assert_eq!(headers["x-forwarded-proto"], "https");
+
+    let mut only_ours = HeaderMap::new();
+    only_ours.insert(header::COOKIE, format!("{COOKIE}=secret").parse().unwrap());
+    forward_headers(&mut only_ours, 5173);
+    assert!(only_ours.get(header::COOKIE).is_none());
+}
+
+#[test]
+fn keeps_redirects_to_the_local_address_on_the_preview() {
+    for (location, expected) in [
+        ("http://localhost:5173/login?next=/", "/login?next=/"),
+        ("http://127.0.0.1:5173", "/"),
+        ("https://accounts.example.com/auth", "https://accounts.example.com/auth"),
+        ("http://localhost:3000/other-app", "http://localhost:3000/other-app"),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::LOCATION, location.parse().unwrap());
+        rewrite_location(&mut headers, 5173);
+        assert_eq!(headers[header::LOCATION], expected, "{location}");
+    }
+}
+
+fn paired_previews() -> (Arc<Previews>, Arc<Mutex<Access>>) {
+    let mut access = Access::new(37645);
+    access.set_origin(Some("https://mac.example.ts.net:8443".into()));
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, "127.0.0.1:37645".parse().unwrap());
+    headers.insert("x-forwarded-host", "mac.example.ts.net:8443".parse().unwrap());
+    headers.insert("x-forwarded-proto", "https".parse().unwrap());
+    headers.insert("tailscale-user-login", "owner@example.com".parse().unwrap());
+    let phone = access.browser(&headers).unwrap();
+    let code = access.rotate().code.clone();
+    access.pair(&phone, &code).unwrap();
+    access.set_preview(true).unwrap();
+    let access = Arc::new(Mutex::new(access));
+    (Arc::new(Previews::new(OsString::new(), access.clone(), 37645)), access)
+}
+
+#[test]
+fn entry_codes_work_once_for_their_own_preview() {
+    let (previews, _) = paired_previews();
+    let entry = previews.entry(5173, "https://mac.example.ts.net:15173");
+    let code = entry.rsplit_once("code=").unwrap().1.to_owned();
+    assert!(entry.starts_with(&format!("https://mac.example.ts.net:15173{ENTER_PATH}?code=")));
+    assert!(!previews.redeem(3000, &code), "not for another preview");
+    let entry = previews.entry(5173, "https://mac.example.ts.net:15173");
+    assert!(!previews.redeem(5173, &code), "a newer code replaces it");
+    let code = entry.rsplit_once("code=").unwrap().1.to_owned();
+    assert!(previews.redeem(5173, &code));
+    assert!(!previews.redeem(5173, &code), "single use");
+}
+
+async fn request(port: u16, raw: String) -> String {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    stream.write_all(raw.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        match timeout(Duration::from_secs(3), stream.read(&mut buffer)).await {
+            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(read)) => {
+                response.extend_from_slice(&buffer[..read]);
+                if raw.contains("Upgrade") && response.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Ok(Err(_)) => break,
+        }
+    }
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[tokio::test]
+async fn proxies_the_paired_phone_to_the_dev_server_including_websockets() {
+    // A tiny upstream that echoes the request head, redirects /old, and accepts upgrades.
+    let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = upstream.accept().await else { return };
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") && socket.read_exact(&mut byte).await.is_ok() {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                if head.to_ascii_lowercase().contains("upgrade: websocket") {
+                    socket.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
+                    let mut data = [0; 4];
+                    socket.read_exact(&mut data).await.unwrap();
+                    socket.write_all(&data).await.unwrap();
+                    return;
+                }
+                let body = if head.starts_with("GET /old") { String::new() } else { head.clone() };
+                let location = if head.starts_with("GET /old") { "Location: http://localhost:".to_owned() + &port.to_string() + "/new\r\n" } else { String::new() };
+                let status = if location.is_empty() { "200 OK" } else { "302 Found" };
+                let reply = format!("HTTP/1.1 {status}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            });
+        }
+    });
+
+    let (previews, _) = paired_previews();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy_port = listener.local_addr().unwrap().port();
+    let serve = tokio::process::Command::new("/bin/sleep").arg("30").kill_on_drop(true).spawn().unwrap();
+    let task = tokio::spawn(proxy(listener, Arc::downgrade(&previews), port, IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    previews.open.lock().unwrap().insert(port, Open {
+        url: "https://mac.example.ts.net:15173".into(),
+        address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        command: "node".into(),
+        name: "web".into(),
+        _serve: serve,
+        proxy: task,
+    });
+    let identity = "Host: mac.example.ts.net:15173\r\nTailscale-User-Login: owner@example.com\r\n";
+
+    let blocked = request(proxy_port, format!("GET / HTTP/1.1\r\n{identity}Connection: close\r\n\r\n")).await;
+    assert!(blocked.starts_with("HTTP/1.1 403"), "{blocked}");
+
+    let entry = previews.entry(port, "https://mac.example.ts.net:15173");
+    let path = &entry["https://mac.example.ts.net:15173".len()..];
+    let stranger = request(proxy_port, format!("GET {path} HTTP/1.1\r\nHost: x\r\nTailscale-User-Login: other@example.com\r\nConnection: close\r\n\r\n")).await;
+    assert!(stranger.starts_with("HTTP/1.1 403"), "another Tailscale user cannot redeem the code: {stranger}");
+    let entry = previews.entry(port, "https://mac.example.ts.net:15173");
+    let path = &entry["https://mac.example.ts.net:15173".len()..];
+    let entered = request(proxy_port, format!("GET {path} HTTP/1.1\r\n{identity}Connection: close\r\n\r\n")).await;
+    assert!(entered.starts_with("HTTP/1.1 303"), "{entered}");
+    let cookie = entered
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .and_then(|value| value.split(';').next())
+        .unwrap()
+        .to_owned();
+    assert!(cookie.starts_with(&format!("{COOKIE}=")));
+    assert!(entered.contains("HttpOnly; Secure"));
+
+    let page = request(proxy_port, format!("GET /app HTTP/1.1\r\n{identity}Cookie: theme=dark; {cookie}\r\nConnection: close\r\n\r\n")).await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains(&format!("host: localhost:{port}")), "{page}");
+    assert!(page.contains("cookie: theme=dark") && !page.contains(COOKIE), "{page}");
+    assert!(!page.to_ascii_lowercase().contains("tailscale-user-login"), "{page}");
+
+    let redirect = request(proxy_port, format!("GET /old HTTP/1.1\r\n{identity}Cookie: {cookie}\r\nConnection: close\r\n\r\n")).await;
+    assert!(redirect.contains("location: /new"), "{redirect}");
+
+    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy_port)).await.unwrap();
+    socket
+        .write_all(format!("GET /hmr HTTP/1.1\r\n{identity}Cookie: {cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        socket.read_exact(&mut byte).await.unwrap();
+        head.push(byte[0]);
+    }
+    assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 101"));
+    socket.write_all(b"ping").await.unwrap();
+    let mut echoed = [0; 4];
+    timeout(Duration::from_secs(3), socket.read_exact(&mut echoed)).await.unwrap().unwrap();
+    assert_eq!(&echoed, b"ping");
+
+    previews.close(port);
+    timeout(Duration::from_secs(3), async {
+        while TcpStream::connect((Ipv4Addr::LOCALHOST, proxy_port)).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("closing a preview stops its proxy");
+}

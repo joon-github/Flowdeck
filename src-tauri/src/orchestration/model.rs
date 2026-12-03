@@ -37,7 +37,11 @@ pub struct Settings {
     pub webhook: Option<String>,
     pub webhook_accept: Option<String>,
     pub webhook_content_type: Option<String>,
+    /// Folders whose Git repositories the phone may start tasks in.
+    pub repository_roots: Vec<String>,
 }
+
+pub const MAX_REPOSITORY_ROOTS: usize = 8;
 
 /// Which events raise an OS notification while Flowdeck is in the background.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -83,6 +87,7 @@ impl Default for Settings {
             webhook: None,
             webhook_accept: None,
             webhook_content_type: None,
+            repository_roots: Vec::new(),
         }
     }
 }
@@ -125,6 +130,20 @@ impl Settings {
         }
         if let Some(target) = super::webhook::Target::from_settings(self) {
             target?;
+        }
+        let roots = &self.repository_roots;
+        if roots.len() > MAX_REPOSITORY_ROOTS
+            || roots.iter().enumerate().any(|(index, root)| {
+                root.len() > 1000
+                    || root.contains('\0')
+                    || !std::path::Path::new(root).is_absolute()
+                    || std::path::Path::new(root).parent().is_none()
+                    || roots[..index].contains(root)
+            })
+        {
+            return Err(format!(
+                "저장소 폴더는 루트가 아닌 절대 경로로 {MAX_REPOSITORY_ROOTS}개까지 등록할 수 있습니다."
+            ));
         }
         Ok(())
     }

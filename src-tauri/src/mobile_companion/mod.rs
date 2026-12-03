@@ -1,11 +1,14 @@
 mod access;
+mod projects;
 mod push;
 mod http;
+mod preview;
 mod tailscale;
 mod tasks;
 mod terminal;
 
 use access::{Access, PairingView, https_origin};
+use preview::Previews;
 use push::{Delivery, Message, Sender, Subscription};
 use serde::Serialize;
 use std::{
@@ -33,10 +36,12 @@ struct Running {
     network: Arc<Mutex<Network>>,
     serve: Option<JoinHandle<()>>,
     push: Option<Arc<Sender>>,
+    previews: Arc<Previews>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.previews.close_all();
         self.access.lock().unwrap().shutdown();
         self.task.abort();
         if let Some(serve) = &self.serve {
@@ -53,6 +58,7 @@ pub struct MobileStatus {
     origin: Option<String>,
     paired: bool,
     terminal: bool,
+    preview: bool,
     push: bool,
     pairing: Option<PairingView>,
     network: Option<Network>,
@@ -69,6 +75,12 @@ impl MobileCompanion {
                 serve.abort();
                 let _ = tokio::time::timeout(Duration::from_secs(2), serve).await;
             }
+        }
+    }
+
+    fn close_previews(&self) {
+        if let Some(current) = self.0.lock().unwrap().as_ref() {
+            current.previews.close_all();
         }
     }
 
@@ -97,6 +109,7 @@ fn status(current: Option<&Running>) -> MobileStatus {
                 origin: access.origin().map(str::to_owned),
                 paired: access.paired(),
                 terminal: access.terminal(),
+                preview: access.preview(),
                 push: access.push().is_some(),
                 pairing: access.pairing().cloned(),
                 network: Some(current.network.lock().unwrap().clone()),
@@ -109,6 +122,7 @@ fn status(current: Option<&Running>) -> MobileStatus {
             origin: None,
             paired: false,
             terminal: false,
+            preview: false,
             push: false,
             pairing: None,
             network: None,
@@ -232,10 +246,13 @@ fn start_listener(app: &AppHandle) -> Result<Running, String> {
             .map(Arc::new)
     });
     let access = Arc::new(Mutex::new(access));
+    let path = app.state::<crate::state::Workspace>().path_env().to_owned();
+    let previews = Arc::new(Previews::new(path, access.clone(), port));
     let task = tokio::spawn(http::serve(
         listener,
         access.clone(),
         push.clone(),
+        Some(previews.clone()),
         app.clone(),
     ));
     Ok(Running {
@@ -245,6 +262,7 @@ fn start_listener(app: &AppHandle) -> Result<Running, String> {
         network: Arc::new(Mutex::new(Network::Connecting)),
         serve: None,
         push,
+        previews,
     })
 }
 
@@ -326,7 +344,21 @@ pub fn mobile_companion_revoke(
 ) -> Result<MobileStatus, String> {
     let status = companion.update(Access::revoke);
     terminals.close_all();
+    companion.close_previews();
     status
+}
+
+#[tauri::command]
+pub fn mobile_companion_set_preview(
+    companion: State<'_, MobileCompanion>,
+    allowed: bool,
+) -> Result<MobileStatus, String> {
+    let mut outcome = Ok(());
+    let status = companion.update(|access| outcome = access.set_preview(allowed))?;
+    if !allowed {
+        companion.close_previews();
+    }
+    outcome.map(|()| status).map_err(str::to_owned)
 }
 
 #[tauri::command]

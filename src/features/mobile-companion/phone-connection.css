@@ -35,6 +35,12 @@
 .phone-connection-status[data-running="true"] { color: var(--positive); }
 .phone-connection-status[data-running="true"] > span { background: currentColor; }
 
+.phone-connection-folders { display: grid; gap: 8px; margin-block-start: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.phone-connection-folders h3 { font-size: 13px; font-weight: 650; }
+.phone-connection-folders ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.phone-connection-folders code { min-width: 0; overflow-wrap: anywhere; }
+.phone-connection-folders > button { justify-self: start; }
+
 .phone-connection-setup,
 .phone-connection-device {
   min-width: 0;

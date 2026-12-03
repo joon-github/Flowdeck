@@ -44,6 +44,10 @@ export function useWorkspaceLifecycle(onError: (message: string) => void) {
     let alive = true;
     const subscriptions = [
       api.onStatus((status) => useWorkspace.getState().putStatus(status)),
+      api.onRepositoryChanged(() => {
+        if (!useWorkspace.getState().ready) return;
+        void api.projects().then((projects) => useWorkspace.getState().include(projects)).catch(() => undefined);
+      }),
       getCurrentWebview().onDragDropEvent(({ payload }) => {
         setDragging(payload.type === 'enter' || payload.type === 'over');
         if (payload.type === 'drop') void addRef.current(payload.paths);

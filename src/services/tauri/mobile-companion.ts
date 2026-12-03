@@ -6,6 +6,7 @@ export interface MobileCompanionStatus {
   origin?: string | null
   paired: boolean
   terminal?: boolean
+  preview?: boolean
   push?: boolean
   pairing?: { code: string; expiresAt: number } | null
   network?: {
@@ -24,5 +25,6 @@ export const mobileCompanionApi = {
   pair: () => invoke<MobileCompanionStatus>('mobile_companion_pair'),
   revoke: () => invoke<MobileCompanionStatus>('mobile_companion_revoke'),
   setTerminal: (allowed: boolean) => invoke<MobileCompanionStatus>('mobile_companion_set_terminal', { allowed }),
+  setPreview: (allowed: boolean) => invoke<MobileCompanionStatus>('mobile_companion_set_preview', { allowed }),
   stop: () => invoke<MobileCompanionStatus>('mobile_companion_stop'),
 }

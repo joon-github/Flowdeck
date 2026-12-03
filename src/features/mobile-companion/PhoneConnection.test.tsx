@@ -23,6 +23,7 @@ function serve(initial: MobileCompanionStatus, started: MobileCompanionStatus = 
       case 'mobile_companion_pair': return status = { ...status, pairing: { code: 'ABCD-1234', expiresAt: Date.now() + 300_000 } }
       case 'mobile_companion_revoke': return status = { ...status, paired: false, terminal: false, pairing: null }
       case 'mobile_companion_set_terminal': return status = { ...status, terminal: args?.allowed }
+      case 'mobile_companion_set_preview': return status = { ...status, preview: args?.allowed }
       case 'mobile_companion_stop': return status = { running: false, paired: false }
       case 'mobile_companion_open_approval':
       case 'mobile_companion_open_tailscale': return undefined
@@ -128,6 +129,22 @@ describe('모바일 연결', () => {
     await user.click(toggle)
     expect(native.invoke).toHaveBeenCalledWith('mobile_companion_set_terminal', { allowed: false })
     expect(await dialog.findByText('휴대폰 터미널을 끄고 열린 셸을 종료했습니다.')).toBeTruthy()
+  })
+
+  it('개발 서버 미리보기는 기본으로 꺼져 있고 PC에서 켜고 끌 수 있다', async () => {
+    serve({ running: true, localUrl, origin, paired: true, terminal: false, preview: false, pairing: null })
+    const { user, dialog } = await openConnection()
+    const toggle = await dialog.findByRole('checkbox', { name: /휴대폰에서 개발 서버 미리보기/ }) as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+
+    await user.click(toggle)
+    expect(native.invoke).toHaveBeenCalledWith('mobile_companion_set_preview', { allowed: true })
+    expect(await dialog.findByText('휴대폰의 미리보기 탭에서 개발 서버를 열 수 있습니다.')).toBeTruthy()
+    expect(toggle.checked).toBe(true)
+
+    await user.click(toggle)
+    expect(native.invoke).toHaveBeenCalledWith('mobile_companion_set_preview', { allowed: false })
+    expect(await dialog.findByText('휴대폰 미리보기를 끄고 열린 미리보기를 닫았습니다.')).toBeTruthy()
   })
 
   it('만료된 코드가 서버 상태에서 사라져도 더 이상 표시하지 않는다', async () => {

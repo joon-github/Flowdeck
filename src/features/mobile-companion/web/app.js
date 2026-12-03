@@ -39,6 +39,8 @@
   const deleteError = byId('delete-error')
   const terminal = window.FlowdeckTerminal?.create({ api, onUnauthorized: () => sessionExpired() })
   const push = window.FlowdeckPush?.create({ api, onUnauthorized: () => sessionExpired() })
+  const preview = window.FlowdeckPreview?.create({ api, onUnauthorized: () => sessionExpired() })
+  const previewView = byId('preview-view')
   const promptDrafts = new Map()
   const connectionError = 'PC에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.'
   const taskRows = new Map()
@@ -121,6 +123,7 @@
 
   function setConnection(state, label) {
     connection.dataset.state = state
+    lastUpdated.parentElement.dataset.state = state
     if (connection.textContent !== label) connection.textContent = label
   }
 
@@ -161,6 +164,7 @@
     stopChatFeed()
     terminal?.reset()
     push?.reset()
+    preview?.reset()
     closeSheet()
     sheetTasks.replaceChildren()
     sheetTaskSignature = ''
@@ -204,7 +208,18 @@
     if (promptOptionsKey !== key) {
       const selectedProject = promptProject.value
       const selectedAgent = promptAgent.value
-      promptProject.replaceChildren(...projects.map(({ id, name }) => new Option(name, id)))
+      const options = (list) => list.map(({ id, name }) => new Option(name, id))
+      const opened = projects.filter((project) => !project.folder)
+      const found = projects.filter((project) => project.folder)
+      const group = (label, list) => {
+        const node = document.createElement('optgroup')
+        node.label = label
+        node.append(...options(list))
+        return node
+      }
+      promptProject.replaceChildren(...found.length
+        ? [...(opened.length ? [group('PC에서 연 프로젝트', opened)] : []), group('폴더의 저장소 · 시작하면 PC에 추가', found)]
+        : options(projects))
       if (projects.length > 1) promptProject.prepend(new Option('프로젝트 선택', ''))
       promptProject.value = projects.some(({ id }) => id === selectedProject) ? selectedProject
         : projects.length === 1 ? projects[0].id : ''
@@ -213,21 +228,24 @@
       promptOptionsKey = key
     }
     const task = selectedTask()
-    const available = promptTarget ? task?.canFollowup : projects.length > 0
+    const available = promptTarget ? task?.canFollowup || task?.canResume : projects.length > 0
     byId('prompt-new').hidden = !promptTarget
     byId('prompt-new').disabled = sendingPrompt
     byId('prompt-settings').hidden = Boolean(promptTarget)
     setMessage(byId('prompt-unavailable'), available ? '' : promptTarget
-      ? activeStatuses.has(task?.status) || task?.status === 'idle'
-        ? 'Agent 작업이 끝나면 이 대화를 이어갈 수 있습니다.'
-        : '이 대화는 지금 모바일에서 이어갈 수 없습니다.'
+      ? task?.notice
+        ? 'PC의 Flowdeck에서 위 안내를 확인한 뒤 이어갈 수 있습니다.'
+        : activeStatuses.has(task?.status) || task?.status === 'idle'
+          ? 'Agent 작업이 끝나면 이 대화를 이어갈 수 있습니다.'
+          : '이 대화는 지금 모바일에서 이어갈 수 없습니다.'
       : 'PC에서 프로젝트를 추가하고 설정에서 Auto Agent 사용을 허용하세요.')
     promptProject.required = !promptTarget
     promptProject.disabled = Boolean(promptTarget) || !available || sendingPrompt
     promptAgent.disabled = Boolean(promptTarget) || !available || sendingPrompt
     promptText.disabled = !promptTarget && !available && !promptText.value
     promptText.readOnly = sendingPrompt
-    promptText.placeholder = promptTarget && available ? '이 대화에 메시지 보내기' : 'Agent에게 메시지 보내기'
+    promptText.placeholder = !promptTarget || !available ? 'Agent에게 메시지 보내기'
+      : !task?.canFollowup && task?.canResume ? '메시지를 덧붙여 재개하기' : '이 대화에 메시지 보내기'
     promptText.style.height = 'auto'
     promptText.style.height = Math.max(44, Math.min(144, promptText.scrollHeight)) + 'px'
     promptSend.disabled = !available || sendingPrompt || (!promptTarget && !promptProject.value) || !promptText.value.trim()
@@ -246,9 +264,10 @@
     home.hidden = screen !== 'home'
     agent.hidden = screen !== 'agent'
     terminalView.hidden = screen !== 'terminal'
-    document.body.classList.toggle('show-agent', screen !== 'home' && !dashboard.hidden)
+    previewView.hidden = screen !== 'preview'
+    document.body.classList.toggle('show-agent', (screen === 'agent' || screen === 'terminal') && !dashboard.hidden)
     document.body.classList.toggle('show-terminal', screen === 'terminal' && !dashboard.hidden)
-    for (const name of ['home', 'agent', 'terminal']) {
+    for (const name of ['home', 'agent', 'preview', 'terminal']) {
       const tab = byId(`nav-${name}`)
       if (name === screen) tab.setAttribute('aria-current', 'page')
       else tab.removeAttribute('aria-current')
@@ -279,12 +298,18 @@
     renderChatHeader()
     if (next === 'terminal') terminal?.show()
     else terminal?.hide()
+    if (next === 'preview') preview?.show()
+    else preview?.hide()
     if (next === 'agent') {
       byId('agent-title').focus({ preventScroll: true })
       startChatFeed()
     } else if (next === 'terminal') {
       stopChatFeed()
       byId('terminal-title').focus({ preventScroll: true })
+    } else if (next === 'preview') {
+      stopChatFeed()
+      byId('preview-title').focus({ preventScroll: true })
+      if (moved) document.scrollingElement?.scrollTo?.(0, 0)
     } else {
       stopChatFeed()
       byId('dashboard-title').focus({ preventScroll: true })
@@ -332,6 +357,16 @@
       ? 'Agent 응답을 기다리는 중…'
       : ''))
     chatLive.dataset.error = String(Boolean(chatError))
+    setMessage(byId('chat-notice'), task?.notice ?? '')
+    const change = task?.worktreeChange
+    byId('chat-worktree').hidden = !change
+    setMessage(byId('worktree-before'), change?.before ?? '')
+    setMessage(byId('worktree-after'), change?.after ?? '')
+    const resume = byId('chat-resume')
+    resume.hidden = !task?.canResume
+    resume.disabled = sendingPrompt
+    resume.textContent = change ? '변경 확인 후 재개' : '작업 이어서 진행'
+    byId('chat-attention').hidden = !task?.notice && !task?.canResume
   }
 
   function renderPreview(text) {
@@ -416,11 +451,28 @@
     }
   }
 
+  const animated = () => window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches === true
+  let sheetClosing
+
+  // The panel slides out before the dialog closes; without motion it closes at once.
   function closeSheet() {
-    if (!sheet.open) return
-    if (typeof sheet.close === 'function') sheet.close()
-    else sheet.open = false
-    resetDeleteConfirmation()
+    if (!sheet.open || sheetClosing) return
+    const finish = () => {
+      clearTimeout(sheetClosing)
+      sheetClosing = undefined
+      sheet.classList.remove('closing')
+      sheet.style.removeProperty('--drag')
+      if (typeof sheet.close === 'function') sheet.close()
+      else sheet.open = false
+      resetDeleteConfirmation()
+    }
+    if (!animated()) {
+      finish()
+      return
+    }
+    sheet.classList.add('closing')
+    sheetClosing = setTimeout(finish, 240)
+    sheet.addEventListener('animationend', finish, { once: true })
   }
 
   function saveChatLocation() {
@@ -474,6 +526,11 @@
   }
 
   function openSheet() {
+    if (sheetClosing) {
+      clearTimeout(sheetClosing)
+      sheetClosing = undefined
+      sheet.classList.remove('closing')
+    }
     resetDeleteConfirmation()
     setMessage(sheetStatus, '')
     renderSheetTasks()
@@ -708,8 +765,8 @@
       setMessage(row.context, task?.title || '')
     }
     const count = requestRows.size
-    byId('requests-empty').hidden = count > 0
-    setMessage(byId('request-count'), count ? String(count) : '')
+    byId('inbox').hidden = !requestList.childElementCount
+    setMessage(byId('request-count'), requestList.childElementCount ? String(requestList.childElementCount) : '')
     setMessage(byId('nav-pending'), count ? String(count) : '')
     byId('chat-requests-panel').hidden = !chatRequests.childElementCount
   }
@@ -723,15 +780,27 @@
     const updated = element('time')
     const title = element('span', 'task-title')
     const status = element('span', 'task-state')
-    meta.append(project, updated)
-    info.append(title, meta)
-    heading.append(info, status)
+    const notice = element('span', 'task-notice')
+    const line = element('span', 'task-line')
+    line.append(title, updated)
+    meta.append(status, project)
+    info.append(line, meta, notice)
+    heading.append(info)
     heading.addEventListener('click', () => {
       const current = currentOverview.tasks.find((item) => promptKey(item) === promptKey(task))
       if (current) openTask(current)
     })
     row.append(heading)
-    return { row, heading, project, updated, title, status, timestamp: null }
+    return { row, heading, project, updated, title, status, notice, timestamp: null }
+  }
+
+  const shortDate = new Intl.DateTimeFormat('ko-KR', { month: 'short', day: 'numeric' })
+  function sinceText(time) {
+    const minutes = Math.floor((Date.now() - time) / 60_000)
+    if (minutes < 1) return '방금'
+    if (minutes < 60) return `${minutes}분 전`
+    if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}시간 전`
+    return shortDate.format(new Date(time))
   }
 
   function renderTaskList(tasks, listId, emptyId) {
@@ -750,17 +819,19 @@
       item.heading.setAttribute('aria-label', `대화 열기 ${task.title}`)
       setMessage(item.title, task.title)
       setMessage(item.project, contextText(task.repositoryName, task.provider))
-      if (task.updatedAt !== item.timestamp) {
-        item.timestamp = task.updatedAt
-        const date = new Date(task.updatedAt)
-        if (task.updatedAt && Number.isFinite(date.valueOf())) {
+      setMessage(item.notice, task.notice ?? '')
+      const date = new Date(task.updatedAt)
+      if (task.updatedAt && Number.isFinite(date.valueOf())) {
+        if (task.updatedAt !== item.timestamp) {
           item.updated.dateTime = date.toISOString()
-          setMessage(item.updated, dateFormat.format(date))
-        } else {
-          item.updated.removeAttribute('datetime')
-          setMessage(item.updated, '')
+          item.updated.title = dateFormat.format(date)
         }
+        setMessage(item.updated, sinceText(task.updatedAt))
+      } else {
+        item.updated.removeAttribute('datetime')
+        setMessage(item.updated, '')
       }
+      item.timestamp = task.updatedAt
       if (item.row !== previous) {
         const focused = item.row.contains(document.activeElement) ? document.activeElement : null
         list.insertBefore(item.row, previous)
@@ -787,7 +858,9 @@
     row.dataset.level = due ? 'stale' : window.exhausted ? 'exhausted' : (used ?? 0) >= 80 ? 'near' : 'normal'
     const title = element('div', 'usage-window-title')
     const label = window.modelId ? `${window.modelId} · ${window.label}` : window.label
-    title.append(element('span', '', label),
+    const name = element('span', '', label)
+    if (Number.isFinite(window.resetAt)) name.append(' ', element('small', 'usage-reset', untilReset(window.resetAt, now)))
+    title.append(name,
       element('strong', '', used === null ? '수치 미제공' : `${usagePercent.format(Math.floor(used * 10) / 10)}%`))
     row.append(title)
     if (used !== null) {
@@ -802,7 +875,6 @@
       meter.append(fill)
       row.append(meter)
     }
-    if (Number.isFinite(window.resetAt)) row.append(element('p', 'usage-reset', untilReset(window.resetAt, now)))
     return row
   }
 
@@ -838,8 +910,8 @@
         taskRows.delete(key)
       }
     }
-    renderTaskList(active, 'active-tasks', 'active-empty')
-    renderTaskList(recent, 'recent-tasks', 'recent-empty')
+    renderTaskList([...active, ...recent], 'task-list', 'tasks-empty')
+    setMessage(byId('active-count'), active.length ? `진행 중 ${active.length}` : '')
   }
 
   async function updateOverview(before) {
@@ -899,10 +971,33 @@
   byId('nav-home').addEventListener('click', () => showScreen('home'))
   byId('nav-agent').addEventListener('click', () => showScreen('agent'))
   byId('nav-terminal').addEventListener('click', () => showScreen('terminal'))
+  byId('nav-preview').addEventListener('click', () => showScreen('preview'))
   byId('task-picker').addEventListener('click', openSheet)
   byId('sheet-close').addEventListener('click', () => { if (!deletingTask) closeSheet() })
   byId('sheet-new').addEventListener('click', () => openTask(null))
   sheet.addEventListener('click', (event) => { if (event.target === sheet && !deletingTask) closeSheet() })
+  // Dragging the panel to the left closes it, as in chat apps.
+  let dragStart
+  sheet.addEventListener('touchstart', (event) => {
+    const touch = event.touches[0]
+    dragStart = event.touches.length === 1 && !deletingTask ? { x: touch.clientX, y: touch.clientY, dx: 0, horizontal: undefined } : undefined
+  }, { passive: true })
+  sheet.addEventListener('touchmove', (event) => {
+    if (!dragStart) return
+    const touch = event.touches[0]
+    const dx = touch.clientX - dragStart.x
+    const dy = touch.clientY - dragStart.y
+    dragStart.horizontal ??= Math.abs(dx) > 8 || Math.abs(dy) > 8 ? Math.abs(dx) > Math.abs(dy) : undefined
+    if (!dragStart.horizontal) return
+    dragStart.dx = Math.min(0, dx)
+    sheet.style.setProperty('--drag', `${dragStart.dx}px`)
+  }, { passive: true })
+  sheet.addEventListener('touchend', () => {
+    const dx = dragStart?.dx ?? 0
+    dragStart = undefined
+    if (dx < -70) closeSheet()
+    else sheet.style.removeProperty('--drag')
+  })
   sheet.addEventListener('cancel', (event) => {
     if (!deleteTarget) return
     event.preventDefault()
@@ -942,18 +1037,36 @@
   })
   chatLatest.addEventListener('click', scrollLatest)
   chatScroll.addEventListener('scroll', () => { if (nearLatest()) chatLatest.hidden = true })
-  promptForm.addEventListener('submit', async (event) => {
+  byId('chat-resume').addEventListener('click', () => { void sendPrompt(promptText.value.trim(), true) })
+
+  promptForm.addEventListener('submit', (event) => {
     event.preventDefault()
     if (promptSend.disabled || disconnectButton.disabled) return
-    const prompt = promptText.value.trim()
+    void sendPrompt(promptText.value.trim())
+  })
+
+  // A stopped task is resumed, with the typed message if there is one; a finished one gets a follow-up.
+  function promptRequest(prompt, resume) {
+    const target = promptTarget
+    if (!target) return { kind: 'new', repositoryId: promptProject.value, provider: promptAgent.value || null, prompt }
+    const task = selectedTask()
+    if (resume || (!task?.canFollowup && task?.canResume)) {
+      return {
+        kind: 'resume', repositoryId: target.repositoryId, taskId: target.id,
+        confirmWorktree: Boolean(task?.worktreeChange), ...(prompt && { prompt }),
+      }
+    }
+    return { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt }
+  }
+
+  async function sendPrompt(prompt, resume = false) {
+    if (sendingPrompt || disconnectButton.disabled) return
     if (new TextEncoder().encode(prompt).length > 12000) {
       setMessage(promptError, '작업 요청을 12KB 이내로 입력하세요.')
       return
     }
     const target = promptTarget
-    const request = target
-      ? { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt }
-      : { kind: 'new', repositoryId: promptProject.value, provider: promptAgent.value || null, prompt }
+    const request = promptRequest(prompt, resume)
     const before = session
     sendingPrompt = true
     setMessage(promptError, '')
@@ -961,19 +1074,24 @@
     try {
       const data = await api('/api/prompt', request)
       if (before !== session) return
-      promptDrafts.delete(promptKey(target))
-      promptText.value = ''
+      if (prompt) {
+        promptDrafts.delete(promptKey(target))
+        promptText.value = ''
+      }
       const project = currentOverview.projects?.find(({ id }) => id === request.repositoryId)
       const next = {
         ...target,
         id: data.taskId,
-        repositoryId: request.repositoryId,
+        repositoryId: typeof data.repositoryId === 'string' ? data.repositoryId : request.repositoryId,
         repositoryName: target?.repositoryName ?? project?.name,
         title: target?.title ?? prompt.split('\n')[0].slice(0, 80),
         provider: target?.provider ?? request.provider,
         status: 'switching_agent',
         updatedAt: Date.now(),
         canFollowup: false,
+        canResume: false,
+        notice: undefined,
+        worktreeChange: undefined,
       }
       promptText.blur()
       stopChatFeed()
@@ -981,10 +1099,10 @@
       chatTask = next
       awaitingChatUpdate = true
       if (!target) renderChatEntries([{ kind: 'user', text: prompt }])
-      else {
+      else if (prompt) {
         scrollLatest()
         renderChatEntries([...chatEntries, { kind: 'user', text: prompt }])
-      }
+      } else renderChatHeader()
       void refresh()
     } catch (reason) {
       if (before !== session) return
@@ -994,9 +1112,10 @@
       if (before === session) {
         sendingPrompt = false
         renderComposer()
+        renderChatHeader()
       }
     }
-  })
+  }
 
   pairForm.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -1050,14 +1169,26 @@
     if (document.visibilityState === 'visible' && !dashboard.hidden) return refresh()
   }
 
+  // The tallest viewport seen at the current width, i.e. the height without a keyboard.
+  // Android shrinks the layout viewport with the keyboard, so clientHeight cannot tell.
+  let fullViewport = { width: 0, height: 0 }
+  const typing = () => document.activeElement?.matches?.('textarea, input:not([type="checkbox"]):not([type="radio"])') === true
+
   function updateViewport() {
     const viewport = window.visualViewport
-    if (!viewport || screen === 'home') {
+    if (!viewport || screen === 'home' || screen === 'preview') {
       document.body.classList.remove('keyboard-open')
       return
     }
-    document.documentElement.style.setProperty('--mobile-viewport', `${viewport.height}px`)
-    document.body.classList.toggle('keyboard-open', document.documentElement.clientHeight - viewport.height > 130)
+    if (viewport.width !== fullViewport.width) fullViewport = { width: viewport.width, height: 0 }
+    fullViewport.height = Math.max(fullViewport.height, viewport.height)
+    const root = document.documentElement.style
+    root.setProperty('--mobile-viewport', `${viewport.height}px`)
+    // iOS also pans the page to the focused field; following that offset keeps the
+    // composer right above the keyboard instead of lifting it twice.
+    root.setProperty('--viewport-top', `${Math.max(0, viewport.offsetTop)}px`)
+    document.body.classList.toggle('keyboard-open',
+      fullViewport.height - viewport.height > 130 || (typing() && fullViewport.height - viewport.height > 60))
     if (screen === 'terminal') {
       requestAnimationFrame(() => terminal?.resize())
       return
@@ -1067,15 +1198,19 @@
   }
 
   window.visualViewport?.addEventListener('resize', updateViewport)
+  window.visualViewport?.addEventListener('scroll', updateViewport)
+  document.addEventListener('focusout', () => requestAnimationFrame(updateViewport))
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       stopChatFeed()
       terminal?.hide()
+      preview?.hide()
     } else {
       void refreshWhileVisible()
       startChatFeed()
       if (screen === 'terminal' && !dashboard.hidden) terminal?.show()
+      if (screen === 'preview' && !dashboard.hidden) preview?.show()
       // The notification permission may have changed in the phone's settings meanwhile.
       if (!dashboard.hidden) void push?.sync()
     }

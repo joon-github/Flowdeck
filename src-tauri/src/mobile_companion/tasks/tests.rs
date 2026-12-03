@@ -61,6 +61,7 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     assert_eq!(tasks[0]["canFollowup"], true);
     assert_eq!(tasks[0]["canDelete"], true);
     assert!(tasks[0].get("message").is_none());
+    assert!(tasks[0].get("notice").is_none(), "an idle task has nothing to report");
     assert!(tasks[0].get("worktreePath").is_none());
     assert_eq!(
         overview["projects"],
@@ -260,6 +261,9 @@ fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary 
         updated_at,
         can_followup: false,
         can_delete: true,
+        notice: None,
+        can_resume: false,
+        worktree_change: None,
     }
 }
 
@@ -290,4 +294,139 @@ fn usage_summary_sends_only_quota_figures() {
             ]
         }])
     );
+}
+
+#[test]
+fn overview_lists_repositories_in_shared_folders_that_are_not_added_yet() {
+    let directory = tempfile::tempdir().unwrap();
+    let shared = directory.path().join("shared");
+    let added = shared.join("added");
+    for path in [added.join(".git"), shared.join("team/new-app/.git")] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let workspace = Workspace::new();
+    let repository = Repository {
+        id: "added".into(),
+        name: "Added".into(),
+        path: added.clone(),
+        root_path: added.clone(),
+        git_dir: added.join(".git"),
+        common_git_dir: added.join(".git"),
+        created_at: 0,
+        last_opened_at: 0,
+    };
+    workspace.repositories.write().unwrap().insert(
+        repository.id.clone(),
+        Arc::new(crate::repository::RegisteredRepository::new(repository)),
+    );
+    let state = |enabled: bool| {
+        fs::write(
+            directory.path().join("tasks.json"),
+            serde_json::to_vec(&json!({
+                "settings":{"enabled":enabled, "enabledProviders":["claude"], "repositoryRoots":[shared]},
+                "tasks":[]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let manager = Manager::open(directory.path().to_owned()).unwrap();
+        to_value(workspace_overview(&manager, &workspace)).unwrap()["projects"].clone()
+    };
+
+    let projects = state(true);
+    let found = &projects.as_array().unwrap()[1];
+    assert_eq!(projects[0], json!({"id":"added","name":"Added"}));
+    assert_eq!(found["name"], "team/new-app");
+    assert_eq!(found["folder"], true);
+    assert!(is_folder_project(found["id"].as_str().unwrap()));
+    assert_eq!(projects.as_array().unwrap().len(), 2, "an added repository is not listed twice");
+    assert_eq!(state(false), json!([]), "nothing is listed while Auto Agent is off");
+}
+
+#[test]
+fn a_stopped_task_tells_the_phone_why_with_local_paths_masked() {
+    let root = std::path::PathBuf::from("/home/name/project");
+    let repository = Repository {
+        id: "repo".into(),
+        name: "Project".into(),
+        path: root.clone(),
+        root_path: root.clone(),
+        git_dir: root.join(".git"),
+        common_git_dir: root.join(".git"),
+        created_at: 0,
+        last_opened_at: 0,
+    };
+    let task = |status: &str, message: &str| -> Task {
+        serde_json::from_value(json!({
+            "id":"task", "repositoryId":"repo", "worktreePath":root, "title":"Build",
+            "status":status, "attempts":[], "failoverCount":0, "autoFailoverEnabled":false,
+            "message":message, "createdAt":0, "updatedAt":1, "revision":1
+        }))
+        .unwrap()
+    };
+    let changed = "브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.";
+    let summary = to_value(summarize_task(&task("awaiting_user", changed), &repository, true, true)).unwrap();
+    assert_eq!(summary["notice"], changed);
+
+    let failed = to_value(summarize_task(
+        &task("failed", "실행 실패: /home/name/project/src/main.rs token=abc123"),
+        &repository,
+        true,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(failed["notice"], "실행 실패: [작업 경로]/src/main.rs [redacted]");
+
+    let running = to_value(summarize_task(&task("running", "진행 중"), &repository, true, true)).unwrap();
+    assert!(running.get("notice").is_none());
+}
+
+#[test]
+fn a_task_waiting_on_a_changed_head_can_be_resumed_from_the_phone_after_review() {
+    let root = std::path::PathBuf::from("/home/name/project");
+    let repository = Repository {
+        id: "repo".into(),
+        name: "Project".into(),
+        path: root.clone(),
+        root_path: root.clone(),
+        git_dir: root.join(".git"),
+        common_git_dir: root.join(".git"),
+        created_at: 0,
+        last_opened_at: 0,
+    };
+    let task = |fields: serde_json::Value| -> Task {
+        let mut value = json!({
+            "id":"task", "repositoryId":"repo", "worktreePath":root, "title":"Build",
+            "status":"awaiting_user", "attempts":[], "failoverCount":0, "autoFailoverEnabled":false,
+            "createdAt":0, "updatedAt":1, "revision":1, "hasPrompt":true,
+            "anchor":{"gitDir":root.join(".git"),"branch":"main","head":"1111111111aaaa"},
+            "worktreeReview":{"gitDir":root.join(".git"),"branch":null,"head":"2222222222bbbb"}
+        });
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    };
+    let summary = to_value(summarize_task(&task(json!({})), &repository, true, true)).unwrap();
+    assert_eq!(summary["canResume"], true);
+    assert_eq!(
+        summary["worktreeChange"],
+        json!({"before":"main · 11111111","after":"분리된 HEAD · 22222222"})
+    );
+    assert!(!permits_resume(&task(json!({"contextRequiresReview":true})), &repository));
+    assert!(!permits_resume(&task(json!({"status":"running"})), &repository));
+    assert!(!permits_resume(&task(json!({"worktreePath":"/elsewhere"})), &repository));
+    assert!(check_resume(&task(json!({})), &repository, true, false).is_ok());
+    assert!(
+        check_resume(&task(json!({})), &repository, false, false).is_err(),
+        "the change must be confirmed"
+    );
+    assert!(check_resume(&task(json!({})), &repository, true, true).is_err());
+    assert!(check_resume(&task(json!({"worktreeReview":null})), &repository, false, false).is_ok());
+    let busy = to_value(summarize_task(&task(json!({})), &repository, false, true)).unwrap();
+    assert_eq!(busy["canResume"], false, "not while the checkout is in use");
+
+    let request: PromptRequest = serde_json::from_value(
+        json!({"kind":"resume","repositoryId":"repo","taskId":"task","confirmWorktree":true}),
+    )
+    .unwrap();
+    assert!(matches!(request, PromptRequest::Resume { confirm_worktree: true, prompt: None, .. }));
 }

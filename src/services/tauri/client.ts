@@ -41,6 +41,7 @@ export const api = {
   remotes: (repositoryId: string) => invoke<string[]>('git_remotes', { repositoryId }),
   operate: (repositoryId: string, operation: GitOperation) => invoke<OperationResult>('git_operate', { repositoryId, operation }),
   onStatus: (callback: (status: GitStatus) => void) => listen<GitStatus>('git:status-changed', ({ payload }) => callback(payload)),
+  onRepositoryChanged: (callback: () => void) => listen<string>('repository:changed', () => callback()),
   load: () => invoke<Partial<Preferences> | null>('settings_load'),
   save: (value: Preferences) => invoke<void>('settings_save', { value }),
 };

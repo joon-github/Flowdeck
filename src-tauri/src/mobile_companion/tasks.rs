@@ -88,6 +88,9 @@ fn usage_summary(usage: Vec<Usage>) -> Vec<UsageSummary> {
 struct ProjectSummary {
     id: String,
     name: String,
+    /// Found in a shared folder but not yet added to Flowdeck; starting a task adds it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    folder: bool,
 }
 
 #[derive(Serialize)]
@@ -103,6 +106,20 @@ struct TaskSummary {
     updated_at: u64,
     can_followup: bool,
     can_delete: bool,
+    /// Why the task stopped and what to do next, masked like the chat output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
+    /// The task stopped for the user and can be continued from the phone.
+    can_resume: bool,
+    /// The branch and HEAD the task started on and the ones it found, to confirm before resuming.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree_change: Option<WorktreeChange>,
+}
+
+#[derive(Serialize)]
+struct WorktreeChange {
+    before: String,
+    after: String,
 }
 
 #[derive(Serialize)]
@@ -162,6 +179,15 @@ pub enum PromptRequest {
         task_id: String,
         prompt: String,
     },
+    /// Continues a task that stopped for the user, as the desktop's resume button does.
+    Resume {
+        repository_id: String,
+        task_id: String,
+        #[serde(default)]
+        confirm_worktree: bool,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -210,6 +236,22 @@ pub fn overview(app: &AppHandle) -> Result<Overview, String> {
         .ok_or("Agent 작업을 열 수 없습니다.")?;
     let workspace = app.state::<Workspace>();
     Ok(workspace_overview(&manager, &workspace))
+}
+
+/// The registered project containing `folder`, or the folder's own name.
+pub fn project_name(app: &AppHandle, folder: &Path) -> Option<String> {
+    let workspace = app.state::<Workspace>();
+    let repositories = workspace.repositories.read().unwrap();
+    let repository = repositories
+        .values()
+        .map(|registered| registered.snapshot())
+        .filter(|repository| folder.starts_with(&repository.root_path))
+        .max_by_key(|repository| repository.root_path.as_os_str().len());
+    let name = match repository {
+        Some(repository) => visible_text(&repository.name, &private_paths(&repository, &repository.root_path)),
+        None => redact(&folder.file_name()?.to_string_lossy()),
+    };
+    Some(name.chars().take(80).collect())
 }
 
 pub fn terminal_places(app: &AppHandle) -> Vec<super::terminal::Place> {
@@ -267,6 +309,7 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
             settings.enabled_for(&repository.id) && !settings.enabled_providers.is_empty();
         if enabled {
             projects.push(ProjectSummary {
+                folder: false,
                 id: repository.id.clone(),
                 name: visible_text(
                     &repository.name,
@@ -315,6 +358,27 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
     requests.sort_by_key(|request| positions[request.approval.task_id.as_str()]);
     requests.truncate(MAX_REQUESTS);
     projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    if settings.enabled && !settings.enabled_providers.is_empty() {
+        let added: HashSet<_> = repositories
+            .iter()
+            .map(|repository| {
+                repository
+                    .root_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| repository.root_path.clone())
+            })
+            .collect();
+        projects.extend(
+            super::projects::cached(&repository_roots(&settings))
+                .into_iter()
+                .filter(|found| !added.contains(&found.path))
+                .map(|found| ProjectSummary {
+                    id: found.id,
+                    name: redact(&found.name).chars().take(100).collect(),
+                    folder: true,
+                }),
+        );
+    }
     Overview {
         tasks,
         requests,
@@ -331,6 +395,35 @@ fn permits_followup(task: &Task, repository: &Repository) -> bool {
     ) && task.worktree_path == repository.root_path
         && !task.context_requires_review
         && task.worktree_review.is_none()
+}
+
+// Resuming re-runs the saved request in the task's checkout. Handoffs that need the
+// sensitive-information review stay on the desktop, where the masked record is shown.
+fn permits_resume(task: &Task, repository: &Repository) -> bool {
+    matches!(task.status, TaskStatus::AwaitingUser | TaskStatus::Paused)
+        && task.worktree_path == repository.root_path
+        && !task.context_requires_review
+}
+
+fn check_resume(
+    task: &Task,
+    repository: &Repository,
+    confirm_worktree: bool,
+    terminal_agent: bool,
+) -> Result<(), String> {
+    if !permits_resume(task, repository) || terminal_agent {
+        return Err("지금은 휴대폰에서 재개할 수 없습니다. PC에서 확인하세요.".into());
+    }
+    if task.worktree_review.is_some() && !confirm_worktree {
+        return Err("바뀐 브랜치와 HEAD를 확인한 뒤 재개하세요.".into());
+    }
+    Ok(())
+}
+
+fn worktree_label(branch: Option<&str>, head: Option<&str>) -> String {
+    let branch = branch.unwrap_or(if head.is_some() { "분리된 HEAD" } else { "브랜치 없음" });
+    let head = head.map_or("커밋 없음".to_owned(), |head| head.chars().take(8).collect());
+    format!("{branch} · {head}")
 }
 
 fn summarize_task(
@@ -356,6 +449,32 @@ fn summarize_task(
         updated_at: task.updated_at,
         can_followup: can_use_worktree && permits_followup(task, repository),
         can_delete,
+        notice: task
+            .message
+            .as_deref()
+            .filter(|_| {
+                matches!(
+                    task.status,
+                    TaskStatus::AwaitingUser
+                        | TaskStatus::Paused
+                        | TaskStatus::Failed
+                        | TaskStatus::WaitingForQuota
+                )
+            })
+            .map(|message| visible_text(message, &paths).chars().take(300).collect())
+            .filter(|message: &String| !message.trim().is_empty()),
+        can_resume: can_use_worktree && permits_resume(task, repository),
+        worktree_change: task.worktree_review.as_ref().map(|after| {
+            let mask = |label: &str| visible_text(label, &paths).chars().take(160).collect();
+            let before = task.anchor.as_ref().map_or_else(
+                || "알 수 없음".to_owned(),
+                |before| worktree_label(before.branch.as_deref(), before.head.as_deref()),
+            );
+            WorktreeChange {
+                before: mask(&before),
+                after: mask(&worktree_label(after.branch.as_deref(), after.head.as_deref())),
+            }
+        }),
     }
 }
 
@@ -375,6 +494,35 @@ pub fn delete_task(app: &AppHandle, request: DeleteTaskRequest) -> Result<(), St
         &request.task_id,
         request.confirmed,
     )
+}
+
+fn repository_roots(settings: &crate::orchestration::Settings) -> Vec<std::path::PathBuf> {
+    settings.repository_roots.iter().map(std::path::PathBuf::from).collect()
+}
+
+pub fn is_folder_project(id: &str) -> bool {
+    id.starts_with(super::projects::ID_PREFIX)
+}
+
+/// Adds a repository found in a shared folder, as opening it on the desktop would.
+pub async fn register_folder_project(app: &AppHandle, id: &str) -> Result<String, String> {
+    let settings = app
+        .try_state::<Manager>()
+        .ok_or("Agent 작업을 열 수 없습니다.")?
+        .settings();
+    if !settings.enabled || settings.enabled_providers.is_empty() {
+        return Err("PC에서 Auto Agent 사용을 허용하세요.".into());
+    }
+    let roots = repository_roots(&settings);
+    let found = super::projects::cached(&roots)
+        .into_iter()
+        .find(|found| found.id == id)
+        .ok_or("저장소를 찾을 수 없습니다. 목록을 새로고침한 뒤 다시 선택하세요.")?;
+    let repository = crate::commands::repository::register(app, &found.path).await?;
+    if !settings.enabled_for(&repository.id) {
+        return Err("이 프로젝트는 PC 설정에서 Auto Agent 사용이 꺼져 있습니다.".into());
+    }
+    Ok(repository.id)
 }
 
 pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, String> {
@@ -425,6 +573,35 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                     ..Launch::default()
                 },
                 Some(prompt),
+                Vec::new(),
+            )?
+        }
+        PromptRequest::Resume {
+            repository_id,
+            task_id,
+            confirm_worktree,
+            prompt,
+        } => {
+            let repository = workspace.repository(&repository_id)?.snapshot();
+            let task = find_task(&manager, &repository_id, &task_id)?;
+            check_resume(
+                &task,
+                &repository,
+                confirm_worktree,
+                workspace.terminals.has_agent_in(&repository.root_path),
+            )?;
+            let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
+            manager.start(
+                app,
+                &repository_id,
+                &task_id,
+                Launch {
+                    manual: true,
+                    confirm_worktree,
+                    mobile_prompt: prompt.is_some(),
+                    ..Launch::default()
+                },
+                prompt,
                 Vec::new(),
             )?
         }

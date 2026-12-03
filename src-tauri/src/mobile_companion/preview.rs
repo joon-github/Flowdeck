@@ -1,0 +1,512 @@
+//! Lets the paired phone open web servers running on the Mac, such as a frontend dev
+//! server. Each preview is a local proxy served privately over Tailscale on its own
+//! HTTPS port, so the app keeps its absolute paths and its HMR websocket.
+
+use super::{access::Access, tailscale};
+use http_body_util::{BodyExt, Full, combinators::BoxBody};
+use hyper::{
+    HeaderMap, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    header::{self, HeaderValue},
+    server::conn::http1,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    ffi::OsString,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    process::Child,
+    task::{JoinHandle, JoinSet},
+    time::timeout,
+};
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
+
+pub const COOKIE: &str = "flowdeck_preview";
+pub const ENTER_PATH: &str = "/__flowdeck/enter";
+const MAX_OPEN: usize = 4;
+const MAX_SERVERS: usize = 24;
+const CODE_TTL: Duration = Duration::from_secs(120);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONNECTIONS: usize = 64;
+
+/// A web server listening on the Mac's loopback interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listening {
+    pub port: u16,
+    pub address: IpAddr,
+    pub pid: u32,
+    pub command: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerView {
+    pub port: u16,
+    /// The project or folder the server runs in, never its full path.
+    pub name: String,
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Signs the phone in to the preview; single use and short-lived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+}
+
+struct Open {
+    url: String,
+    address: IpAddr,
+    command: String,
+    name: String,
+    _serve: Child,
+    proxy: JoinHandle<()>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.proxy.abort();
+    }
+}
+
+pub struct Previews {
+    path: OsString,
+    access: Arc<Mutex<Access>>,
+    /// Ports of Flowdeck's own servers, which are never offered as previews.
+    own: Mutex<Vec<u16>>,
+    open: Mutex<HashMap<u16, Open>>,
+    codes: Mutex<HashMap<String, (u16, Instant)>>,
+    opening: tokio::sync::Mutex<()>,
+}
+
+impl Previews {
+    pub fn new(path: OsString, access: Arc<Mutex<Access>>, companion_port: u16) -> Self {
+        Self {
+            path,
+            access,
+            own: Mutex::new(vec![companion_port]),
+            open: Mutex::default(),
+            codes: Mutex::default(),
+            opening: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn allowed(&self) -> bool {
+        self.access.lock().unwrap().preview()
+    }
+
+    pub fn close_all(&self) {
+        self.open.lock().unwrap().clear();
+        self.codes.lock().unwrap().clear();
+    }
+
+    pub fn close(&self, port: u16) {
+        self.open.lock().unwrap().remove(&port);
+        self.codes.lock().unwrap().retain(|_, (code_port, _)| *code_port != port);
+    }
+
+    /// The servers the phone may open, with the ones already open first.
+    pub async fn list(self: &Arc<Self>, name_of: impl Fn(Option<&PathBuf>) -> Option<String>) -> Vec<ServerView> {
+        let own = self.own.lock().unwrap().clone();
+        let found = tokio::task::spawn_blocking(move || {
+            let listening = listening(&own);
+            let folders = folders(&listening.iter().map(|server| server.pid).collect::<Vec<_>>());
+            (listening, folders)
+        })
+        .await
+        .unwrap_or_default();
+        let (listening, folders) = found;
+        let mut probes = JoinSet::new();
+        for server in listening {
+            probes.spawn(async move { responds(server.address, server.port).await.then_some(server) });
+        }
+        let mut servers = Vec::new();
+        while let Some(result) = probes.join_next().await {
+            if let Ok(Some(server)) = result {
+                servers.push(server);
+            }
+        }
+        servers.sort_by_key(|server| server.port);
+        let open = self.open.lock().unwrap();
+        let mut views: Vec<ServerView> = open
+            .iter()
+            .map(|(port, preview)| ServerView {
+                port: *port,
+                name: preview.name.clone(),
+                command: preview.command.clone(),
+                url: Some(preview.url.clone()),
+                entry: Some(self.entry(*port, &preview.url)),
+            })
+            .collect();
+        views.sort_by_key(|view| view.port);
+        views.extend(
+            servers
+                .into_iter()
+                .filter(|server| !open.contains_key(&server.port))
+                .take(MAX_SERVERS)
+                .map(|server| ServerView {
+                    port: server.port,
+                    name: name_of(folders.get(&server.pid))
+                        .unwrap_or_else(|| format!("localhost:{}", server.port)),
+                    command: server.command,
+                    url: None,
+                    entry: None,
+                }),
+        );
+        views
+    }
+
+    fn entry(&self, port: u16, url: &str) -> String {
+        let code = Uuid::new_v4().simple().to_string();
+        let mut codes = self.codes.lock().unwrap();
+        let now = Instant::now();
+        codes.retain(|_, (code_port, issued)| *code_port != port && now.duration_since(*issued) < CODE_TTL);
+        codes.insert(code.clone(), (port, now));
+        format!("{url}{ENTER_PATH}?code={code}")
+    }
+
+    fn redeem(&self, port: u16, code: &str) -> bool {
+        let mut codes = self.codes.lock().unwrap();
+        codes
+            .remove(code)
+            .is_some_and(|(code_port, issued)| code_port == port && issued.elapsed() < CODE_TTL)
+    }
+
+    /// Starts the proxy and its private route, or returns the one already running.
+    pub async fn open(self: &Arc<Self>, port: u16, name: String) -> Result<ServerView, String> {
+        let _opening = self.opening.lock().await;
+        if !self.allowed() {
+            return Err("Mac에서 휴대폰 미리보기를 허용하세요.".into());
+        }
+        if let Some(preview) = self.open.lock().unwrap().get(&port) {
+            return Ok(ServerView {
+                port,
+                name: preview.name.clone(),
+                command: preview.command.clone(),
+                url: Some(preview.url.clone()),
+                entry: Some(self.entry(port, &preview.url)),
+            });
+        }
+        if self.open.lock().unwrap().len() >= MAX_OPEN {
+            return Err(format!("미리보기는 {MAX_OPEN}개까지 열 수 있습니다. 쓰지 않는 미리보기를 닫으세요."));
+        }
+        let own = self.own.lock().unwrap().clone();
+        let server = tokio::task::spawn_blocking(move || listening(&own))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|server| server.port == port)
+            .ok_or("이 포트에서 실행 중인 서버를 찾을 수 없습니다. 목록을 새로고침하세요.")?;
+        if !responds(server.address, port).await {
+            return Err("이 포트의 서버가 웹 요청에 응답하지 않습니다.".into());
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|error| format!("미리보기를 시작할 수 없습니다. {error}"))?;
+        let proxy_port = listener.local_addr().map_err(|error| error.to_string())?.port();
+        let tailnet = tailscale::tailnet(self.path.clone()).await?;
+        let candidates = port
+            .checked_add(10_000)
+            .into_iter()
+            .chain(18_000..18_100)
+            .filter(|candidate| !self.own.lock().unwrap().contains(candidate));
+        let (public, serve) =
+            tailscale::expose(&tailnet, candidates, &format!("http://127.0.0.1:{proxy_port}")).await?;
+        let url = format!("https://{}:{public}", tailnet.host);
+        self.own.lock().unwrap().extend([proxy_port, public]);
+        let proxy = tokio::spawn(proxy(listener, Arc::downgrade(self), port, server.address));
+        let preview = Open {
+            url: url.clone(),
+            address: server.address,
+            command: server.command.clone(),
+            name: name.clone(),
+            _serve: serve,
+            proxy,
+        };
+        let entry = self.entry(port, &url);
+        self.open.lock().unwrap().insert(port, preview);
+        Ok(ServerView { port, name, command: server.command, url: Some(url), entry: Some(entry) })
+    }
+
+    fn target(&self, port: u16) -> Option<IpAddr> {
+        self.open.lock().unwrap().get(&port).map(|preview| preview.address)
+    }
+}
+
+/// Parses `lsof -F pcn` output for TCP listeners reachable through loopback.
+fn parse_listeners(output: &str, own: &[u16]) -> Vec<Listening> {
+    let mut found: Vec<Listening> = Vec::new();
+    let (mut pid, mut command) = (0, String::new());
+    for line in output.lines() {
+        let (kind, value) = line.split_at(line.len().min(1));
+        match kind {
+            "p" => pid = value.parse().unwrap_or(0),
+            "c" => command = value.chars().take(40).collect(),
+            "n" => {
+                let Some((host, port)) = value.rsplit_once(':') else { continue };
+                let Ok(port) = port.parse::<u16>() else { continue };
+                let address = match host.trim_start_matches('[').trim_end_matches(']') {
+                    "*" | "127.0.0.1" | "localhost" | "0.0.0.0" => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    "::1" | "::" => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                    _ => continue,
+                };
+                if port < 1024 || pid == 0 || own.contains(&port) {
+                    continue;
+                }
+                match found.iter_mut().find(|server| server.port == port) {
+                    // IPv4 loopback is the most widely reachable address for the proxy.
+                    Some(server) if address.is_ipv4() => server.address = address,
+                    Some(_) => {}
+                    None => found.push(Listening { port, address, pid, command: command.clone() }),
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn lsof(args: &[&str]) -> String {
+    std::process::Command::new("/usr/sbin/lsof")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// Only the current user's servers are listed.
+fn listening(own: &[u16]) -> Vec<Listening> {
+    let user = unsafe { libc::getuid() }.to_string();
+    parse_listeners(&lsof(&["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-u", &user, "-F", "pcn"]), own)
+}
+
+fn folders(pids: &[u32]) -> HashMap<u32, PathBuf> {
+    if pids.is_empty() {
+        return HashMap::new();
+    }
+    let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let mut folders = HashMap::new();
+    let mut pid = 0;
+    for line in lsof(&["-a", "-p", &list, "-d", "cwd", "-F", "pn"]).lines() {
+        if let Some(value) = line.strip_prefix('p') {
+            pid = value.parse().unwrap_or(0);
+        } else if let Some(path) = line.strip_prefix('n') {
+            folders.insert(pid, PathBuf::from(path));
+        }
+    }
+    folders
+}
+
+/// Database and other non-HTTP listeners are left out of the list.
+async fn responds(address: IpAddr, port: u16) -> bool {
+    let probe = async {
+        let mut stream = TcpStream::connect(SocketAddr::new(address, port)).await.ok()?;
+        stream
+            .write_all(format!("HEAD / HTTP/1.0\r\nHost: localhost:{port}\r\n\r\n").as_bytes())
+            .await
+            .ok()?;
+        let mut start = [0; 5];
+        stream.read_exact(&mut start).await.ok()?;
+        (&start == b"HTTP/").then_some(())
+    };
+    timeout(PROBE_TIMEOUT, probe).await.ok().flatten().is_some()
+}
+
+type ProxyBody = BoxBody<Bytes, hyper::Error>;
+
+fn page(status: StatusCode, message: &str) -> Response<ProxyBody> {
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Flowdeck 미리보기</title>\
+         <body style=\"font:16px -apple-system,sans-serif;padding:32px;max-width:520px;margin:auto;line-height:1.6\">\
+         <h1 style=\"font-size:20px\">Flowdeck 미리보기</h1><p>{message}</p>"
+    );
+    let mut response = Response::new(Full::new(Bytes::from(html)).map_err(|never| match never {}).boxed());
+    *response.status_mut() = status;
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(key, value)| (key == COOKIE).then_some(value))
+}
+
+fn login(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all("tailscale-user-login").iter();
+    let value = values.next()?;
+    values.next().is_none().then(|| value.to_str().ok()).flatten()
+}
+
+/// Drops what belongs to Flowdeck and Tailscale before the request reaches the app,
+/// and addresses it as `localhost` so dev servers that check the host accept it.
+fn forward_headers(headers: &mut HeaderMap, port: u16) {
+    let kept: Vec<String> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty() && pair.split_once('=').is_none_or(|(key, _)| key != COOKIE))
+        .map(str::to_owned)
+        .collect();
+    headers.remove(header::COOKIE);
+    if !kept.is_empty()
+        && let Ok(value) = HeaderValue::from_str(&kept.join("; "))
+    {
+        headers.insert(header::COOKIE, value);
+    }
+    let names: Vec<_> = headers
+        .keys()
+        .filter(|name| name.as_str().starts_with("tailscale-"))
+        .cloned()
+        .collect();
+    for name in names {
+        headers.remove(name);
+    }
+    headers.insert(
+        header::HOST,
+        HeaderValue::from_str(&format!("localhost:{port}")).expect("valid host"),
+    );
+}
+
+/// Redirects the app makes to its own local address are kept on the preview.
+fn rewrite_location(headers: &mut HeaderMap, port: u16) {
+    let Some(location) = headers.get(header::LOCATION).and_then(|value| value.to_str().ok()) else {
+        return;
+    };
+    for local in [format!("http://localhost:{port}"), format!("http://127.0.0.1:{port}")] {
+        if let Some(rest) = location.strip_prefix(&local) {
+            let path = if rest.is_empty() { "/" } else { rest };
+            if let Ok(value) = HeaderValue::from_str(path) {
+                headers.insert(header::LOCATION, value);
+            }
+            return;
+        }
+    }
+}
+
+async fn proxy(listener: TcpListener, previews: std::sync::Weak<Previews>, port: u16, address: IpAddr) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            incoming = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                let Ok((socket, peer)) = incoming else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                let previews = previews.clone();
+                connections.spawn(async move {
+                    let service = hyper::service::service_fn(move |request| {
+                        let previews = previews.clone();
+                        async move { Ok::<_, Infallible>(handle(request, previews, port, address).await) }
+                    });
+                    let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(10))
+                        .serve_connection(TokioIo::new(socket), service)
+                        .with_upgrades()
+                        .await;
+                });
+            }
+        }
+    }
+}
+
+async fn handle(
+    mut request: Request<Incoming>,
+    previews: std::sync::Weak<Previews>,
+    port: u16,
+    address: IpAddr,
+) -> Response<ProxyBody> {
+    let Some(previews) = previews.upgrade() else {
+        return page(StatusCode::GONE, "이 미리보기는 닫혔습니다.");
+    };
+    if previews.target(port).is_none() {
+        return page(StatusCode::GONE, "이 미리보기는 닫혔습니다. 휴대폰의 Flowdeck에서 다시 여세요.");
+    }
+    let headers = request.headers();
+    if request.uri().path() == ENTER_PATH {
+        let code = request
+            .uri()
+            .query()
+            .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("code=")))
+            .unwrap_or_default();
+        let issued = {
+            let mut access = previews.access.lock().unwrap();
+            if access.preview_allows(login(headers), cookie(headers)) {
+                Some(None)
+            } else if access.preview_login(login(headers)) && previews.redeem(port, code) {
+                access.issue_preview_cookie().map(Some)
+            } else {
+                None
+            }
+        };
+        let Some(issued) = issued else {
+            return page(StatusCode::FORBIDDEN, "연결이 만료되었습니다. 휴대폰의 Flowdeck 미리보기 탭에서 다시 여세요.");
+        };
+        let mut response = Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed());
+        *response.status_mut() = StatusCode::SEE_OTHER;
+        response.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/"));
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Some(token) = issued {
+            let value = format!("{COOKIE}={token}; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=Lax");
+            if let Ok(value) = HeaderValue::from_str(&value) {
+                response.headers_mut().insert(header::SET_COOKIE, value);
+            }
+        }
+        return response;
+    }
+    if !previews.access.lock().unwrap().preview_allows(login(headers), cookie(headers)) {
+        return page(StatusCode::FORBIDDEN, "휴대폰의 Flowdeck 미리보기 탭에서 여세요.");
+    }
+    drop(previews);
+    forward_headers(request.headers_mut(), port);
+    let upgrade = request.headers().contains_key(header::UPGRADE);
+    let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
+    let Ok(Ok(stream)) = timeout(UPSTREAM_TIMEOUT, TcpStream::connect(SocketAddr::new(address, port))).await else {
+        return page(StatusCode::BAD_GATEWAY, "개발 서버에 연결할 수 없습니다. Mac에서 서버가 실행 중인지 확인하세요.");
+    };
+    let Ok((mut sender, connection)) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await else {
+        return page(StatusCode::BAD_GATEWAY, "개발 서버와 연결하지 못했습니다.");
+    };
+    tokio::spawn(connection.with_upgrades());
+    let mut response = match sender.send_request(request).await {
+        Ok(response) => response,
+        Err(_) => return page(StatusCode::BAD_GATEWAY, "개발 서버가 응답하지 않습니다."),
+    };
+    if let Some(client_upgrade) = client_upgrade
+        && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        let server_upgrade = hyper::upgrade::on(&mut response);
+        tokio::spawn(async move {
+            if let (Ok(client), Ok(server)) = (client_upgrade.await, server_upgrade.await) {
+                let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(server)).await;
+            }
+        });
+    }
+    rewrite_location(response.headers_mut(), port);
+    response.map(BodyExt::boxed)
+}

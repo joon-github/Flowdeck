@@ -279,3 +279,33 @@ fn a_saved_subscription_outside_the_push_services_is_ignored() {
     assert!(access.paired());
     assert_eq!(access.push(), None);
 }
+
+#[test]
+fn previews_need_permission_the_paired_login_and_their_own_cookie() {
+    let mut access = Access::new(37645);
+    access.set_origin(Some("https://flowdeck.example.ts.net:8443".into()));
+    assert_eq!(access.set_preview(true), Err("휴대폰을 먼저 연결하세요."));
+    let phone = access.browser(&remote_headers(Some("owner@example.com"))).unwrap();
+    let code = access.rotate().code.clone();
+    let session = access.pair(&phone, &code).unwrap();
+    assert!(access.issue_preview_cookie().is_none(), "off until the desktop allows it");
+
+    access.set_preview(true).unwrap();
+    assert!(access.preview_login(Some("owner@example.com")));
+    assert!(!access.preview_login(Some("other@example.com")));
+    assert!(!access.preview_allows(Some("owner@example.com"), Some(&session)), "the session cookie is not a preview cookie");
+    let first = access.issue_preview_cookie().unwrap();
+    assert!(access.preview_allows(Some("owner@example.com"), Some(&first)));
+    assert!(!access.preview_allows(Some("other@example.com"), Some(&first)));
+    assert!(!access.preview_allows(None, Some(&first)));
+    let second = access.issue_preview_cookie().unwrap();
+    assert!(!access.preview_allows(Some("owner@example.com"), Some(&first)), "a new cookie replaces the old one");
+    assert!(access.preview_allows(Some("owner@example.com"), Some(&second)));
+
+    access.set_preview(false).unwrap();
+    assert!(!access.preview_allows(Some("owner@example.com"), Some(&second)));
+    access.set_preview(true).unwrap();
+    assert!(!access.preview_allows(Some("owner@example.com"), Some(&second)), "allowing again starts over");
+    access.revoke();
+    assert!(!access.preview());
+}

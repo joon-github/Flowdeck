@@ -24,6 +24,7 @@ export interface FailoverSettings {
   webhook?: string | null
   webhookAccept?: string | null
   webhookContentType?: string | null
+  repositoryRoots?: string[]
 }
 
 export interface AgentNotifications {

@@ -1,6 +1,7 @@
 use super::{
     access::{Access, Browser, PairError, SESSION_COOKIE, SESSION_TTL},
     deliver,
+    preview::Previews,
     push::{Message, Sender, Subscription},
     tasks::{self, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest},
     terminal::{
@@ -38,6 +39,7 @@ const JS: &str = include_str!("../../../src/features/mobile-companion/web/app.js
 const CHAT: &str = include_str!("../../../src/features/mobile-companion/web/chat.js");
 const TERMINAL: &str = include_str!("../../../src/features/mobile-companion/web/terminal.js");
 const PUSH: &str = include_str!("../../../src/features/mobile-companion/web/push.js");
+const PREVIEW: &str = include_str!("../../../src/features/mobile-companion/web/preview.js");
 const WORKER: &str = include_str!("../../../src/features/mobile-companion/web/sw.js");
 const XTERM_JS: &str = include_str!("../../../node_modules/@xterm/xterm/lib/xterm.js");
 const XTERM_FIT: &str = include_str!("../../../node_modules/@xterm/addon-fit/lib/addon-fit.js");
@@ -95,6 +97,14 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn respond(&self, request: ResponseRequest) -> Result<(), String>;
     fn submit_prompt(&self, request: PromptRequest) -> Result<String, String>;
+    /// Adds a repository listed from a shared folder and returns its project id.
+    fn register_project<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async { Err("저장소를 추가할 수 없습니다.".to_owned()) })
+    }
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String>;
     fn terminals(&self) -> Option<&MobileTerminals> {
         None
@@ -104,6 +114,10 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn terminal_place(&self, _id: &str) -> Result<Place, String> {
         Err(PLACE_MISSING.into())
+    }
+    /// The project a server's working folder belongs to, as the phone may show it.
+    fn project_name(&self, _folder: &std::path::Path) -> Option<String> {
+        None
     }
 }
 
@@ -130,6 +144,14 @@ impl Backend for AppHandle {
         tasks::respond(self, request)
     }
 
+    fn register_project<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(tasks::register_folder_project(self, id))
+    }
+
     fn submit_prompt(&self, request: PromptRequest) -> Result<String, String> {
         tasks::submit_prompt(self, request)
     }
@@ -154,6 +176,10 @@ impl Backend for AppHandle {
             .collect()
     }
 
+    fn project_name(&self, folder: &std::path::Path) -> Option<String> {
+        tasks::project_name(self, folder)
+    }
+
     fn terminal_place(&self, id: &str) -> Result<Place, String> {
         tasks::terminal_places(self)
             .into_iter()
@@ -170,6 +196,7 @@ pub async fn serve(
     listener: TcpListener,
     access: Arc<Mutex<Access>>,
     push: Option<Arc<Sender>>,
+    previews: Option<Arc<Previews>>,
     backend: impl Backend,
 ) {
     let backend = Arc::new(backend);
@@ -185,14 +212,16 @@ pub async fn serve(
                 if !peer.ip().is_loopback() { continue; }
                 let access = access.clone();
                 let push = push.clone();
+                let previews = previews.clone();
                 let backend = backend.clone();
                 connections.spawn(async move {
                     let service = hyper::service::service_fn(move |request| {
                         let access = access.clone();
                         let push = push.clone();
+                        let previews = previews.clone();
                         let backend = backend.clone();
                         async move {
-                            let response = route(request, access, push.as_deref(), &*backend).await.unwrap_or_else(WebError::response);
+                            let response = route(request, access, push.as_deref(), previews.as_ref(), &*backend).await.unwrap_or_else(WebError::response);
                             Ok::<_, Infallible>(response)
                         }
                     });
@@ -209,6 +238,7 @@ async fn route(
     request: Request<Incoming>,
     access: Arc<Mutex<Access>>,
     push: Option<&Sender>,
+    previews: Option<&Arc<Previews>>,
     backend: &impl Backend,
 ) -> WebResult<WebResponse> {
     let (parts, body) = request.into_parts();
@@ -276,6 +306,9 @@ async fn route(
     if path == "/api/push" || path.starts_with("/api/push/") {
         return push_route(&parts, body, &access, &browser, token, push).await;
     }
+    if path == "/api/previews" || path.starts_with("/api/previews/") {
+        return preview_route(&parts, body, &access, &browser, token, previews, backend).await;
+    }
     match (&parts.method, path) {
         (&Method::GET, "/api/overview") => Ok(json_response(
             StatusCode::OK,
@@ -330,13 +363,29 @@ async fn route(
             Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
         (&Method::POST, "/api/prompt") => {
-            let input = read_json(&parts.headers, body).await?;
+            let mut input = read_json(&parts.headers, body).await?;
+            if let PromptRequest::New { repository_id, .. } = &mut input
+                && tasks::is_folder_project(repository_id)
+            {
+                if !access.lock().unwrap().authenticated(&browser, token) {
+                    return Err(WebError::unauthorized());
+                }
+                *repository_id = backend.register_project(repository_id).await.map_err(agent_error)?;
+            }
+            let repository_id = match &input {
+                PromptRequest::New { repository_id, .. }
+                | PromptRequest::Followup { repository_id, .. }
+                | PromptRequest::Resume { repository_id, .. } => repository_id.clone(),
+            };
             let state = access.lock().unwrap();
             if !state.authenticated(&browser, token) {
                 return Err(WebError::unauthorized());
             }
             let task_id = backend.submit_prompt(input).map_err(agent_error)?;
-            Ok(json_response(StatusCode::OK, json!({"taskId": task_id})))
+            Ok(json_response(
+                StatusCode::OK,
+                json!({"taskId": task_id, "repositoryId": repository_id}),
+            ))
         }
         (&Method::POST, "/api/task/delete") => {
             let input: DeleteTaskRequest = read_json(&parts.headers, body).await?;
@@ -393,6 +442,62 @@ fn authenticated<'a>(
         return Err(WebError::unauthorized());
     }
     Ok(state)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewRequest {
+    port: u16,
+}
+
+async fn preview_route(
+    parts: &hyper::http::request::Parts,
+    body: Incoming,
+    access: &Mutex<Access>,
+    browser: &Browser,
+    token: &str,
+    previews: Option<&Arc<Previews>>,
+    backend: &impl Backend,
+) -> WebResult<WebResponse> {
+    // Previews are private Tailscale routes, so they need the phone on the HTTPS address.
+    let previews = previews.filter(|_| browser.secure());
+    let blocked = || WebError::new(StatusCode::FORBIDDEN, "Mac의 Flowdeck 모바일 연결 창에서 휴대폰 미리보기를 허용하세요.");
+    let unavailable = || WebError::new(StatusCode::CONFLICT, "이 연결에서는 미리보기를 사용할 수 없습니다.");
+    match (&parts.method, parts.uri.path()) {
+        (&Method::GET, "/api/previews") => {
+            let allowed = authenticated(access, browser, token)?.preview();
+            let servers = match previews.filter(|_| allowed) {
+                Some(previews) => previews.list(|folder| backend.project_name(folder?)).await,
+                None => Vec::new(),
+            };
+            Ok(json_response(
+                StatusCode::OK,
+                json!({"available": previews.is_some(), "allowed": allowed, "servers": servers}),
+            ))
+        }
+        (&Method::POST, "/api/previews/open") => {
+            let input: PreviewRequest = read_json(&parts.headers, body).await?;
+            let previews = previews.ok_or_else(unavailable)?;
+            if !authenticated(access, browser, token)?.preview() {
+                return Err(blocked());
+            }
+            let name = previews
+                .list(|folder| backend.project_name(folder?))
+                .await
+                .into_iter()
+                .find(|server| server.port == input.port)
+                .map_or_else(|| format!("localhost:{}", input.port), |server| server.name);
+            let opened = previews.open(input.port, name).await.map_err(agent_error)?;
+            Ok(json_response(StatusCode::OK, serializable(opened).map_err(agent_error)?))
+        }
+        (&Method::POST, "/api/previews/close") => {
+            let input: PreviewRequest = read_json(&parts.headers, body).await?;
+            drop(authenticated(access, browser, token)?);
+            previews.ok_or_else(unavailable)?.close(input.port);
+            Ok(json_response(StatusCode::OK, json!({"ok": true})))
+        }
+        _ => Err(method_not_allowed()),
+    }
 }
 
 async fn push_route(
@@ -704,6 +809,10 @@ fn asset(path: &str) -> WebResult<WebResponse> {
         "/push.js" => (
             "text/javascript; charset=utf-8",
             Bytes::from_static(PUSH.as_bytes()),
+        ),
+        "/preview.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(PREVIEW.as_bytes()),
         ),
         "/sw.js" => (
             "text/javascript; charset=utf-8",

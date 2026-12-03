@@ -27,7 +27,8 @@
 
 .gw-terminal-bar {
   flex: 0 0 auto;
-  min-height: 34px;
+  /* Same height as the sidebar and diff panel headers, so the panels line up. */
+  min-height: 42px;
   min-width: 0;
   border-bottom: 1px solid var(--gw-terminal-border);
   background: var(--gw-terminal-chrome);
@@ -37,7 +38,7 @@
 }
 
 .gw-terminal-bar:has(.gw-terminal-usage-summary) { flex-wrap: wrap; row-gap: 0; }
-.gw-terminal-bar:has(.gw-terminal-usage-summary) > .gw-terminal-actions { min-height: 33px; }
+.gw-terminal-bar:has(.gw-terminal-usage-summary) > .gw-terminal-actions { min-height: 42px; }
 .gw-terminal-usage-summary {
   --terminal-quota-fill: var(--gw-terminal-cursor);
   display: inline-flex;

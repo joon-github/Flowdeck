@@ -48,6 +48,19 @@ impl Backend for Fixture {
         Ok(())
     }
 
+    fn register_project<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            match id {
+                "folder-0123" => Ok("repo".to_owned()),
+                _ => Err("저장소를 찾을 수 없습니다.".to_owned()),
+            }
+        })
+    }
+
     fn submit_prompt(&self, request: PromptRequest) -> Result<String, String> {
         match request {
             PromptRequest::New {
@@ -68,6 +81,17 @@ impl Backend for Fixture {
                 assert_eq!(repository_id, "repo");
                 assert_eq!(task_id, "task");
                 assert_eq!(prompt, "결과 설명");
+                Ok(task_id)
+            }
+            PromptRequest::Resume {
+                repository_id,
+                task_id,
+                confirm_worktree,
+                prompt,
+            } => {
+                assert_eq!(repository_id, "repo");
+                assert!(confirm_worktree);
+                assert_eq!(prompt, None);
                 Ok(task_id)
             }
         }
@@ -127,6 +151,7 @@ impl TestService {
             listener,
             access.clone(),
             Some(push.clone()),
+            Some(Arc::new(Previews::new(std::ffi::OsString::new(), access.clone(), port))),
             backend.clone(),
         ));
         Self {
@@ -329,13 +354,49 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
     let created = service
         .request("POST", "/api/prompt", &headers, new_prompt)
         .await;
-    assert!(created.contains(r#"{"taskId":"new-task"}"#), "{created}");
+    assert!(created.contains(r#""taskId":"new-task""#), "{created}");
+    let in_folder =
+        r#"{"kind":"new","repositoryId":"folder-0123","provider":"codex","prompt":"테스트 실행"}"#;
+    assert!(
+        service
+            .request("POST", "/api/prompt", &phone, in_folder)
+            .await
+            .starts_with("HTTP/1.1 401"),
+        "an unpaired phone cannot add repositories"
+    );
+    let added = service
+        .request("POST", "/api/prompt", &headers, in_folder)
+        .await;
+    assert!(
+        added.contains(r#""taskId":"new-task""#) && added.contains(r#""repositoryId":"repo""#),
+        "the phone learns the project id the repository was added under: {added}"
+    );
+    let unknown = service
+        .request(
+            "POST",
+            "/api/prompt",
+            &headers,
+            &in_folder.replace("folder-0123", "folder-9999"),
+        )
+        .await;
+    assert!(unknown.contains("저장소를 찾을 수 없습니다."), "{unknown}");
     let followup =
         r#"{"kind":"followup","repositoryId":"repo","taskId":"task","prompt":"결과 설명"}"#;
     let continued = service
         .request("POST", "/api/prompt", &headers, followup)
         .await;
-    assert!(continued.contains(r#"{"taskId":"task"}"#), "{continued}");
+    assert!(continued.contains(r#""taskId":"task""#), "{continued}");
+    let resume = r#"{"kind":"resume","repositoryId":"repo","taskId":"task","confirmWorktree":true}"#;
+    assert!(
+        service
+            .request("POST", "/api/prompt", &phone, resume)
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
+    let resumed = service
+        .request("POST", "/api/prompt", &headers, resume)
+        .await;
+    assert!(resumed.contains(r#""taskId":"task""#), "{resumed}");
 
     let delete = "/api/task/delete";
     let confirmed = r#"{"repositoryId":"repo","taskId":"task","confirmed":true}"#;
@@ -606,4 +667,58 @@ async fn the_local_preview_does_not_offer_push() {
         .request("POST", "/api/push/subscribe", &headers, &subscribe.to_string())
         .await;
     assert!(refused.starts_with("HTTP/1.1 409"), "{refused}");
+}
+
+#[tokio::test]
+async fn previews_need_the_paired_phone_on_https_and_desktop_permission() {
+    let service = TestService::start().await;
+    let host = "desktop.example.ts.net:8443";
+    service.access.lock().unwrap().set_origin(Some(format!("https://{host}")));
+    let code = service.access.lock().unwrap().rotate().code.clone();
+    let phone = format!(
+        "X-Forwarded-Proto: https\r\nX-Forwarded-Host: {host}\r\nOrigin: https://{host}\r\nTailscale-User-Login: user@example.com\r\nSec-Fetch-Site: same-origin\r\n"
+    );
+    assert!(service.request("GET", "/preview.js", &phone, "").await.contains("FlowdeckPreview"));
+    assert!(service.request("GET", "/api/previews", &phone, "").await.starts_with("HTTP/1.1 401"));
+    let pair = service
+        .request("POST", "/api/pair", &phone, &json!({"code": code}).to_string())
+        .await;
+    let headers = format!("{phone}Cookie: {}\r\n", cookie(&pair));
+
+    let listed = service.request("GET", "/api/previews", &headers, "").await;
+    assert!(listed.contains(r#""allowed":false"#) && listed.contains(r#""available":true"#), "{listed}");
+    assert!(listed.contains(r#""servers":[]"#), "nothing is listed before the desktop allows it: {listed}");
+    let refused = service
+        .request("POST", "/api/previews/open", &headers, r#"{"port":5173}"#)
+        .await;
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    let invalid = service
+        .request("POST", "/api/previews/open", &headers, r#"{"port":5173,"host":"10.0.0.1"}"#)
+        .await;
+    assert!(invalid.starts_with("HTTP/1.1 400"), "{invalid}");
+
+    service.access.lock().unwrap().set_preview(true).unwrap();
+    let listed = service.request("GET", "/api/previews", &headers, "").await;
+    assert!(listed.contains(r#""allowed":true"#), "{listed}");
+    let closed = service
+        .request("POST", "/api/previews/close", &headers, r#"{"port":5173}"#)
+        .await;
+    assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
+}
+
+#[tokio::test]
+async fn the_local_address_does_not_offer_previews() {
+    let service = TestService::start().await;
+    let code = service.access.lock().unwrap().rotate().code.clone();
+    let origin = format!("Origin: http://127.0.0.1:{}\r\n", service.port);
+    let pairing = service
+        .request("POST", "/api/pair", &origin, &json!({"code": code}).to_string())
+        .await;
+    let headers = format!("{origin}Cookie: {}\r\n", cookie(&pairing));
+    let listed = service.request("GET", "/api/previews", &headers, "").await;
+    assert!(listed.contains(r#""available":false"#), "{listed}");
+    let open = service
+        .request("POST", "/api/previews/open", &headers, r#"{"port":5173}"#)
+        .await;
+    assert!(open.starts_with("HTTP/1.1 409"), "{open}");
 }

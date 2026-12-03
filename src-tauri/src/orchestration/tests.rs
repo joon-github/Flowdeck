@@ -1706,3 +1706,18 @@ fn notifications_default_on_for_saved_settings_and_only_end_states_alert() {
     assert_eq!(completion_title(TaskStatus::Paused), None);
     assert_eq!(completion_title(TaskStatus::Cancelled), None);
 }
+
+#[test]
+fn repository_roots_must_be_a_few_distinct_absolute_folders() {
+    let with = |roots: &[&str]| Settings {
+        repository_roots: roots.iter().map(|root| (*root).to_owned()).collect(),
+        ..Settings::default()
+    }
+    .validate();
+    assert!(with(&["/Users/name/projects", "/Volumes/work"]).is_ok());
+    for roots in [&["relative/path"][..], &["/"], &["/a", "/a"], &["/a\0b"]] {
+        assert!(with(roots).is_err(), "{roots:?}");
+    }
+    let many: Vec<_> = (0..=8).map(|index| format!("/root{index}")).collect();
+    assert!(with(&many.iter().map(String::as_str).collect::<Vec<_>>()).is_err());
+}

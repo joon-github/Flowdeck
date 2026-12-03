@@ -66,13 +66,15 @@ pub fn repository_list(state: State<'_, Workspace>) -> Vec<Repository> {
 }
 
 #[tauri::command]
-pub async fn repository_add(
-    app: AppHandle,
-    state: State<'_, Workspace>,
-    path: String,
-) -> Result<Repository, String> {
+pub async fn repository_add(app: AppHandle, path: String) -> Result<Repository, String> {
+    register(&app, Path::new(&path)).await
+}
+
+/// Adds the repository at `path` to the workspace, or refreshes it when already added.
+pub async fn register(app: &AppHandle, path: &Path) -> Result<Repository, String> {
+    let state = app.state::<Workspace>();
     let _registration = state.registration.lock().await;
-    let mut metadata = repository::discover(Path::new(&path), state.path_env()).await?;
+    let mut metadata = repository::discover(path, state.path_env()).await?;
     let mut projects = repository_list(state.clone());
     let existing = projects
         .iter()
@@ -92,9 +94,9 @@ pub async fn repository_add(
         projects.retain(|entry| entry.id != metadata.id);
     }
     let entry = Arc::new(RegisteredRepository::new(metadata.clone()));
-    watcher::attach(&app, &entry)?;
+    watcher::attach(app, &entry)?;
     projects.push(metadata.clone());
-    persist(&app, projects)?;
+    persist(app, projects)?;
     state
         .repositories
         .write()

@@ -107,7 +107,11 @@ impl Config {
     }
 
     fn free_port(&self, host: &str) -> Option<u16> {
-        PORTS.into_iter().find(|port| {
+        self.first_free(host, PORTS)
+    }
+
+    fn first_free(&self, host: &str, ports: impl IntoIterator<Item = u16>) -> Option<u16> {
+        ports.into_iter().find(|port| {
             let key = format!("{host}:{port}");
             self.scopes().all(|scope| {
                 !scope.tcp.contains_key(port)
@@ -275,6 +279,53 @@ async fn connect(
             access.lock().unwrap().set_origin(None);
             return Err(LOST_ROUTE);
         }
+    }
+}
+
+/// The Mac's Tailscale client and its tailnet name, for serving more private routes.
+pub(super) struct Tailnet {
+    program: PathBuf,
+    pub host: String,
+}
+
+pub(super) async fn tailnet(path: OsString) -> Result<Tailnet, &'static str> {
+    let program = program(path).ok_or("Tailscale을 설치하고 Mac에서 로그인한 뒤 다시 시도하세요.")?;
+    let status: NodeStatus = query(&program, &["status", "--json", "--peers=false"]).await?;
+    if status.backend_state != "Running" {
+        return Err("Mac에서 Tailscale을 연결한 뒤 다시 시도하세요.");
+    }
+    let host = status
+        .node
+        .ok_or("Tailscale 기기 정보를 찾을 수 없습니다.")?
+        .dns_name
+        .trim_end_matches('.')
+        .to_owned();
+    https_origin(&format!("https://{host}")).map_err(|_| "Tailscale 기기의 DNS 주소를 확인하세요.")?;
+    Ok(Tailnet { program, host })
+}
+
+/// Serves `target` privately on the first free HTTPS port among `ports`. The route
+/// lasts as long as the returned process, like the companion's own route.
+pub(super) async fn expose(
+    tailnet: &Tailnet,
+    ports: impl IntoIterator<Item = u16>,
+    target: &str,
+) -> Result<(u16, Child), &'static str> {
+    let port = config(&tailnet.program)
+        .await?
+        .first_free(&tailnet.host, ports)
+        .ok_or("미리보기에 사용할 Tailscale HTTPS 포트가 없습니다.")?;
+    let mut child = command(&tailnet.program)
+        .args(["serve", &format!("--https={port}"), target])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Tailscale Serve 명령을 실행할 수 없습니다.")?;
+    let network = Mutex::new(Network::Connecting);
+    if wait_for_route(&mut child, &tailnet.program, &tailnet.host, port, target, &network).await? {
+        Ok((port, child))
+    } else {
+        Err("Tailscale에서 HTTPS 사용을 승인한 뒤 다시 시도하세요.")
     }
 }
 

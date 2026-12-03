@@ -280,6 +280,37 @@ it('starts a new agent task from a registered worktree with no existing tasks', 
   expect(prompt.value).toBe('')
 })
 
+it('lists repositories from shared folders and follows the project the Mac added', async () => {
+  const submit = vi.fn()
+  const outputs = []
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({
+      tasks: [], requests: [], enabledProviders: ['codex'],
+      projects: [{ id: 'workspace', name: 'Flowdeck' }, { id: 'folder-0123', name: 'team/api', folder: true }],
+    })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: 'new-task', repositoryId: 'added-repo' })
+    }
+    if (url.startsWith('/api/output?')) {
+      outputs.push(url)
+      return new Promise(() => {})
+    }
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '새 작업' }))
+  const select = screen.getByRole('combobox', { name: '프로젝트' })
+  const groups = [...select.querySelectorAll('optgroup')].map((group) => [group.label, [...group.children].map((option) => option.textContent)])
+  expect(groups).toEqual([['PC에서 연 프로젝트', ['Flowdeck']], ['폴더의 저장소 · 시작하면 PC에 추가', ['team/api']]])
+  fireEvent.change(select, { target: { value: 'folder-0123' } })
+  fireEvent.input(screen.getByRole('textbox', { name: '프롬프트' }), { target: { value: 'API 점검' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({ kind: 'new', repositoryId: 'folder-0123', provider: null, prompt: 'API 점검' }))
+  await waitFor(() => expect(outputs.length).toBeGreaterThan(0))
+  expect(outputs[0]).toContain('repositoryId=added-repo')
+})
+
 it('preserves a question draft when opening the same task in Agent', async () => {
   open(async (url) => url === '/api/overview'
     ? json({ tasks: [task], requests: [request] })
@@ -517,4 +548,137 @@ it('shows how the shell ended and lets the phone close it', async () => {
 
   await waitFor(() => expect(server.posts.at(-1)).toEqual(['/api/terminal/close', { id: 'shell-1' }]))
   expect(await screen.findByRole('heading', { name: '어디에서 셸을 열까요?' })).toBeTruthy()
+})
+
+it('explains why a stopped task needs the desktop, on the home list and in the chat', async () => {
+  const notice = '브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.'
+  const stopped = { ...task, title: 'HEAD 변경 작업', status: 'awaiting_user', canFollowup: false, notice }
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [stopped], requests: [] })
+    if (url.startsWith('/api/output?')) {
+      if (url.includes('since=')) return new Promise(() => {})
+      return json({ revision: 'a111111111111111', history: 'e111111111111111', task: stopped, entries: [] })
+    }
+    throw new Error(url)
+  })
+
+  const row = await screen.findByRole('button', { name: '대화 열기 HEAD 변경 작업' })
+  expect(within(row).getByText(notice)).toBeTruthy()
+  fireEvent.click(row)
+  await waitFor(() => expect(document.getElementById('chat-notice').textContent).toBe(notice))
+  expect(document.getElementById('chat-notice').hidden).toBe(false)
+  expect(screen.getByText('PC의 Flowdeck에서 위 안내를 확인한 뒤 이어갈 수 있습니다.')).toBeTruthy()
+})
+
+it('closes the conversation panel when it is dragged to the left', async () => {
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [task], requests: [] })
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 작업 검토' }))
+  fireEvent.click(screen.getByRole('button', { name: '대화 목록' }))
+  const sheet = document.getElementById('task-sheet')
+  expect(sheet.open).toBe(true)
+  const touch = (type, x, y = 100) => sheet.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: x, clientY: y }] }))
+
+  touch('touchstart', 300)
+  touch('touchmove', 260, 160)
+  touch('touchend', 260)
+  expect(sheet.open, 'a vertical scroll does not close the panel').toBe(true)
+
+  touch('touchstart', 300)
+  touch('touchmove', 280)
+  touch('touchmove', 180)
+  expect(sheet.style.getPropertyValue('--drag')).toBe('-120px')
+  touch('touchend', 180)
+  expect(sheet.open).toBe(false)
+})
+
+it('keeps the composer above the keyboard on phones that shrink the page or pan it', async () => {
+  const viewport = Object.assign(new EventTarget(), { width: 390, height: 800, offsetTop: 0 })
+  vi.stubGlobal('visualViewport', viewport)
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [task], requests: [] })
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 작업 검토' }))
+  const root = document.documentElement.style
+  expect(document.body.classList.contains('keyboard-open')).toBe(false)
+
+  // Android: the layout viewport shrinks together with the visual one.
+  Object.assign(viewport, { height: 460 })
+  viewport.dispatchEvent(new Event('resize'))
+  expect(document.body.classList.contains('keyboard-open')).toBe(true)
+  expect(root.getPropertyValue('--mobile-viewport')).toBe('460px')
+
+  // iOS: the page is panned up to the focused field.
+  Object.assign(viewport, { offsetTop: 280 })
+  viewport.dispatchEvent(new Event('scroll'))
+  expect(root.getPropertyValue('--viewport-top')).toBe('280px')
+
+  Object.assign(viewport, { height: 800, offsetTop: 0 })
+  viewport.dispatchEvent(new Event('resize'))
+  expect(document.body.classList.contains('keyboard-open')).toBe(false)
+  expect(root.getPropertyValue('--viewport-top')).toBe('0px')
+})
+
+it('resumes a task stopped on a changed HEAD from the phone after showing the change', async () => {
+  const notice = '브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.'
+  const stopped = {
+    ...task, title: 'HEAD 변경 작업', status: 'awaiting_user', canFollowup: false, canResume: true, notice,
+    worktreeChange: { before: 'main · 11111111', after: 'feature · 22222222' },
+  }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [stopped], requests: [] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: stopped.id, repositoryId: stopped.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) {
+      if (url.includes('since=')) return new Promise(() => {})
+      return json({ revision: 'a111111111111111', history: 'e111111111111111', task: stopped, entries: [] })
+    }
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 HEAD 변경 작업' }))
+  const panel = within(await screen.findByRole('region', { name: '확인 필요' }))
+  expect(panel.getByText(notice)).toBeTruthy()
+  expect(panel.getByText('main · 11111111')).toBeTruthy()
+  expect(panel.getByText('feature · 22222222')).toBeTruthy()
+  expect(screen.queryByText(/위 안내를 확인한 뒤/)).toBeNull()
+
+  fireEvent.click(panel.getByRole('button', { name: '변경 확인 후 재개' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'resume', repositoryId: stopped.repositoryId, taskId: stopped.id, confirmWorktree: true,
+  }))
+})
+
+it('sends a typed message along when resuming a stopped task', async () => {
+  const stopped = { ...task, title: '일시 중지 작업', status: 'awaiting_user', canFollowup: false, canResume: true }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [stopped], requests: [] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: stopped.id, repositoryId: stopped.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 일시 중지 작업' }))
+  const prompt = screen.getByRole('textbox', { name: '프롬프트' })
+  expect(prompt.placeholder).toBe('메시지를 덧붙여 재개하기')
+  expect(screen.getByRole('button', { name: '작업 이어서 진행' })).toBeTruthy()
+  fireEvent.input(prompt, { target: { value: '테스트부터 다시 실행해줘' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'resume', repositoryId: stopped.repositoryId, taskId: stopped.id, confirmWorktree: false,
+    prompt: '테스트부터 다시 실행해줘',
+  }))
+  expect(await screen.findByText('테스트부터 다시 실행해줘')).toBeTruthy()
 })

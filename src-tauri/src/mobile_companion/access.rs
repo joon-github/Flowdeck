@@ -86,6 +86,8 @@ pub struct Access {
     session: Option<Session>,
     active: bool,
     terminal: bool,
+    /// Hash of the cookie that lets the paired phone open dev server previews, while allowed.
+    preview: Option<String>,
     epoch: u64,
     store: Option<PathBuf>,
 }
@@ -99,6 +101,7 @@ impl Access {
             session: None,
             active: true,
             terminal: false,
+            preview: None,
             epoch: 0,
             store: None,
         }
@@ -277,6 +280,7 @@ impl Access {
         }
         let token = Uuid::new_v4().simple().to_string();
         self.terminal = false;
+        self.preview = None;
         self.epoch += 1;
         self.session = Some(Session {
             browser: browser.clone(),
@@ -333,6 +337,7 @@ impl Access {
         self.session = None;
         self.pairing = None;
         self.terminal = false;
+        self.preview = None;
         self.epoch += 1;
     }
 
@@ -355,6 +360,50 @@ impl Access {
     // shells opened under an earlier pairing or permission can be closed.
     pub fn terminal_epoch(&self) -> Option<u64> {
         self.terminal().then_some(self.epoch)
+    }
+
+    pub fn preview(&self) -> bool {
+        self.preview.is_some() && self.paired()
+    }
+
+    pub fn set_preview(&mut self, allowed: bool) -> Result<(), &'static str> {
+        if allowed && !self.paired() {
+            return Err("휴대폰을 먼저 연결하세요.");
+        }
+        if allowed != self.preview.is_some() {
+            self.preview = allowed.then(|| digest(&Uuid::new_v4().simple().to_string()));
+        }
+        Ok(())
+    }
+
+    /// A fresh cookie for the preview pages; earlier ones stop working.
+    pub fn issue_preview_cookie(&mut self) -> Option<String> {
+        if !self.preview() {
+            return None;
+        }
+        let token = Uuid::new_v4().simple().to_string();
+        self.preview = Some(digest(&token));
+        Some(token)
+    }
+
+    /// Preview pages are served on other ports of the same Tailscale name, so they check
+    /// the Tailscale login of the paired phone and their own cookie instead of the session.
+    pub fn preview_allows(&self, login: Option<&str>, cookie: Option<&str>) -> bool {
+        self.active
+            && self.preview()
+            && self.preview_login(login)
+            && cookie.zip(self.preview.as_deref()).is_some_and(|(cookie, hash)| matches_secret(hash, &digest(cookie)))
+    }
+
+    pub fn preview_login(&self, login: Option<&str>) -> bool {
+        self.active
+            && self.preview()
+            && login.is_some_and(|login| {
+                self.session
+                    .as_ref()
+                    .and_then(|session| session.browser.login.as_deref())
+                    == Some(login.trim())
+            })
     }
 
     // Stopping the server keeps the saved session so the bookmarked page

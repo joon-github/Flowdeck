@@ -79,6 +79,8 @@ interface State {
   initialize: (repositories: Repository[], saved: Partial<Preferences> | null) => void;
   select: (id: string) => void;
   add: (repo: Repository) => void;
+  /** Shows repositories added elsewhere, such as from the phone, without switching to them. */
+  include: (repositories: Repository[]) => void;
   rename: (repo: Repository) => void;
   remove: (id: string) => void;
   putStatus: (status: GitStatus) => void;
@@ -112,6 +114,16 @@ export const useWorkspace = create<State>()((set, get) => ({
     const repo = state.repositories.find(({ id }) => id === activeId);
     if (!repo) return state;
     return { preferences: { ...state.preferences, activeId, recent: recentProjects(state.preferences.recent, repo) } };
+  }),
+  include: (incoming) => set((state) => {
+    const added = incoming.filter((repo) => !state.repositories.some(({ id }) => id === repo.id));
+    if (!added.length) return state;
+    const projects = { ...state.preferences.projects };
+    for (const repo of added) projects[repo.id] = projectState(projects[repo.id]);
+    return {
+      repositories: [...state.repositories, ...added],
+      preferences: { ...state.preferences, activeId: state.preferences.activeId ?? added[0].id, projects },
+    };
   }),
   add: (repo) => set((state) => {
     const repositories = state.repositories.some(({ id }) => id === repo.id)

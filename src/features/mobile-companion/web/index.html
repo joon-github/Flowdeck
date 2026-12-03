@@ -17,6 +17,7 @@
     <script src="./xterm-fit.js" defer></script>
     <script src="./terminal.js" defer></script>
     <script src="./push.js" defer></script>
+    <script src="./preview.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
@@ -37,51 +38,63 @@
       </section>
       <div id="dashboard" hidden>
         <section id="home-view" class="home-view" aria-labelledby="dashboard-title">
-          <div class="dashboard-heading">
-            <div>
-              <h1 id="dashboard-title" tabindex="-1">홈</h1>
-              <p class="intro" id="last-updated"></p>
+          <header class="home-header">
+            <img class="home-logo" src="./icon.png" width="36" height="36" alt="">
+            <div class="home-heading">
+              <h1 id="dashboard-title" tabindex="-1">Flowdeck</h1>
+              <p class="home-status"><span class="status-dot" aria-hidden="true"></span><span id="last-updated"></span></p>
             </div>
             <button id="home-new" class="primary" type="button"><span aria-hidden="true">+</span> 새 작업</button>
-          </div>
-          <section class="inbox" aria-labelledby="inbox-title">
+          </header>
+          <section id="inbox" class="home-section inbox" aria-labelledby="inbox-title" hidden>
             <div class="section-heading">
               <h2 id="inbox-title">응답 대기</h2>
               <span id="request-count" class="request-count" hidden></span>
             </div>
-            <p id="requests-empty" class="empty">대기 중인 질문이나 승인 요청이 없습니다.</p>
-            <div id="requests"></div>
+            <p id="requests-empty" class="empty" hidden>대기 중인 질문이나 승인 요청이 없습니다.</p>
+            <div id="requests" class="card"></div>
           </section>
-          <section class="task-section" aria-labelledby="active-title">
-            <h2 id="active-title">진행 중인 작업</h2>
-            <p id="active-empty" class="empty">진행 중인 작업이 없습니다.</p>
-            <div id="active-tasks"></div>
-          </section>
-          <section class="task-section" aria-labelledby="usage-title">
-            <h2 id="usage-title">Agent 사용량</h2>
-            <p id="usage-empty" class="empty">사용량 정보를 아직 받지 못했습니다.</p>
-            <div id="usage-list" class="usage-list"></div>
-          </section>
-          <section class="task-section" aria-labelledby="recent-title">
-            <h2 id="recent-title">최근 작업</h2>
-            <p id="recent-empty" class="empty">최근 작업이 없습니다.</p>
-            <div id="recent-tasks"></div>
-          </section>
-          <section id="push-card" class="push-card" aria-labelledby="push-title" hidden>
-            <div class="push-summary">
-              <h2 id="push-title">휴대폰 알림</h2>
-              <p id="push-text" class="intro"></p>
+          <section class="home-section" aria-labelledby="tasks-title">
+            <div class="section-heading">
+              <h2 id="tasks-title">작업</h2>
+              <span id="active-count" class="section-note" hidden></span>
             </div>
-            <div class="push-actions">
-              <button id="push-test" class="quiet" type="button" hidden>테스트</button>
-              <button id="push-toggle" class="primary" type="button" hidden>알림 켜기</button>
+            <div class="card">
+              <p id="tasks-empty" class="empty card-empty">아직 작업이 없습니다. <strong>새 작업</strong>으로 Agent에게 일을 맡겨 보세요.</p>
+              <div id="task-list" class="task-list"></div>
             </div>
-            <p id="push-status" class="push-status" role="status" hidden></p>
           </section>
-          <footer>
-            <button id="refresh" class="quiet" type="button">새로고침</button>
-            <button id="disconnect" class="quiet" type="button">연결 해제</button>
-          </footer>
+          <section class="home-section" aria-labelledby="usage-title">
+            <div class="section-heading">
+              <h2 id="usage-title">Agent 사용량</h2>
+            </div>
+            <div class="card">
+              <p id="usage-empty" class="empty card-empty">사용량 정보를 아직 받지 못했습니다.</p>
+              <div id="usage-list" class="usage-list"></div>
+            </div>
+          </section>
+          <section class="home-section" aria-labelledby="device-title">
+            <div class="section-heading">
+              <h2 id="device-title">이 기기</h2>
+            </div>
+            <div class="card device-card">
+              <section id="push-card" class="push-card" aria-labelledby="push-title" hidden>
+                <div class="push-summary">
+                  <h3 id="push-title">휴대폰 알림</h3>
+                  <p id="push-text" class="meta"></p>
+                </div>
+                <div class="push-actions">
+                  <button id="push-test" class="quiet" type="button" hidden>테스트</button>
+                  <button id="push-toggle" class="primary" type="button" hidden>알림 켜기</button>
+                </div>
+                <p id="push-status" class="push-status" role="status" hidden></p>
+              </section>
+              <div class="device-actions">
+                <button id="refresh" class="quiet" type="button">새로고침</button>
+                <button id="disconnect" class="quiet danger-text" type="button">연결 해제</button>
+              </div>
+            </div>
+          </section>
         </section>
         <section id="agent-view" class="agent-view" aria-labelledby="agent-title" hidden>
           <header class="agent-header">
@@ -102,6 +115,14 @@
             </div>
             <div id="chat-messages" class="chat-messages"></div>
             <div id="chat-preview" class="chat-preview" hidden></div>
+            <section id="chat-attention" class="chat-notice" aria-label="확인 필요" hidden>
+              <p id="chat-notice" role="status" hidden></p>
+              <dl id="chat-worktree" class="worktree-change" hidden>
+                <dt>이전</dt><dd id="worktree-before"></dd>
+                <dt>현재</dt><dd id="worktree-after"></dd>
+              </dl>
+              <button id="chat-resume" class="primary" type="button" hidden>작업 이어서 진행</button>
+            </section>
             <section id="chat-requests-panel" class="chat-requests" aria-label="이 대화의 응답 요청" hidden>
               <div id="chat-requests"></div>
             </section>
@@ -123,6 +144,33 @@
               <p id="prompt-error" class="error" role="alert" hidden></p>
             </form>
           </section>
+        </section>
+        <section id="preview-view" class="home-view preview-view" aria-labelledby="preview-title" hidden>
+          <header class="home-header preview-header">
+            <div class="home-heading">
+              <h1 id="preview-title" tabindex="-1">미리보기</h1>
+              <p class="home-status">Mac에서 실행 중인 개발 서버를 이 휴대폰에서 엽니다</p>
+            </div>
+            <button id="preview-refresh" class="quiet" type="button">새로고침</button>
+          </header>
+          <p id="preview-error" class="notice" role="alert" hidden></p>
+          <section id="preview-unavailable" class="terminal-panel" hidden>
+            <h2>Tailscale 주소에서 사용할 수 있습니다</h2>
+            <p class="intro">미리보기는 Mac의 Tailscale로 비공개 HTTPS 주소를 만들어 엽니다. Flowdeck이 표시한 Tailscale 주소로 접속하세요.</p>
+          </section>
+          <section id="preview-blocked" class="terminal-panel" hidden>
+            <h2>미리보기가 꺼져 있습니다</h2>
+            <p class="intro">Mac의 Flowdeck에서 <strong>모바일 연결</strong> 창을 열고 <strong>휴대폰에서 개발 서버 미리보기</strong>를 켜세요. 켜면 이 휴대폰이 Mac에서 실행 중인 웹 서버를 열 수 있습니다.</p>
+            <button id="preview-recheck" class="primary" type="button">다시 확인</button>
+          </section>
+          <div id="preview-content" hidden>
+            <div class="section-heading"><h2>실행 중인 서버</h2></div>
+            <div class="card">
+              <p id="preview-empty" class="empty card-empty">실행 중인 웹 서버가 없습니다. Mac에서 <code>npm run dev</code> 같은 개발 서버를 실행하면 여기에 나타납니다.</p>
+              <div id="preview-list"></div>
+            </div>
+            <p class="meta preview-tip">미리보기는 Tailscale로 이 휴대폰에만 비공개로 열립니다. 코드를 고치면 개발 서버의 자동 새로고침도 그대로 동작합니다.</p>
+          </div>
         </section>
         <section id="terminal-view" class="terminal-view" aria-labelledby="terminal-title" hidden>
           <header class="terminal-header">
@@ -171,6 +219,9 @@
           </button>
           <button id="nav-agent" class="nav-tab" type="button">
             <span class="nav-icon nav-icon-agent" aria-hidden="true"></span>Agent
+          </button>
+          <button id="nav-preview" class="nav-tab" type="button">
+            <span class="nav-icon nav-icon-preview" aria-hidden="true"></span>미리보기
           </button>
           <button id="nav-terminal" class="nav-tab" type="button">
             <span class="nav-icon nav-icon-terminal" aria-hidden="true"></span>터미널
