@@ -45,6 +45,7 @@ pub struct Manager {
     usage_probe: AsyncMutex<()>,
     usage_refresh_due: Notify,
     chat_updates: watch::Sender<u64>,
+    live_previews: Mutex<HashMap<String, (String, String)>>,
 }
 
 struct Inner {
@@ -85,6 +86,7 @@ impl Manager {
             usage_probe: AsyncMutex::new(()),
             usage_refresh_due: Notify::new(),
             chat_updates: watch::channel(0).0,
+            live_previews: Mutex::default(),
             inner: Mutex::new(Inner {
                 journal,
                 jobs: HashMap::new(),
@@ -402,6 +404,30 @@ impl Manager {
         self.chat_updates.subscribe()
     }
 
+    pub(crate) fn chat_output(&self, task: &Task) -> Result<(Vec<StoredOutput>, Option<String>), String> {
+        let live = self.live_previews.lock().unwrap();
+        let preview = task.attempts.last().and_then(|attempt| {
+            let (id, text) = live.get(&task.id)?;
+            (task.status == TaskStatus::Running && *id == attempt.id).then(|| text.clone())
+        });
+        Ok((store::output(&self.directory, &task.id)?, preview))
+    }
+
+    fn update_live_preview(&self, task_id: &str, attempt_id: &str, text: &str) {
+        let mut live = self.live_previews.lock().unwrap();
+        let changed = if text.is_empty() {
+            live.remove(task_id).is_some()
+        } else if live.get(task_id).is_some_and(|(id, previous)| id == attempt_id && previous == text) {
+            false
+        } else {
+            live.insert(task_id.to_owned(), (attempt_id.to_owned(), text.to_owned()));
+            true
+        };
+        if changed {
+            self.chat_updates.send_modify(|version| *version = version.wrapping_add(1));
+        }
+    }
+
     pub(crate) fn chat_phase(&self, task: &Task) -> Option<ActivityPhase> {
         if task.status != TaskStatus::Running {
             return None;
@@ -422,9 +448,21 @@ impl Manager {
     }
 
     fn emit_output(&self, app: &AppHandle, event: OutputEvent) {
-        if let Err(error) =
-            store::append_output(&self.directory, &event.task_id, &event.attempt_id, &event.block, event.mobile_prompt)
+        let mut live = self.live_previews.lock().unwrap();
+        if event.block.kind == OutputKind::Assistant
+            && live.get(&event.task_id).is_some_and(|(id, _)| *id == event.attempt_id)
         {
+            live.remove(&event.task_id);
+        }
+        let saved = store::append_output(
+            &self.directory,
+            &event.task_id,
+            &event.attempt_id,
+            &event.block,
+            event.mobile_prompt,
+        );
+        drop(live);
+        if let Err(error) = saved {
             tracing::warn!(%error, "auto agent output");
         } else {
             self.chat_updates.send_modify(|version| *version = version.wrapping_add(1));
@@ -756,6 +794,7 @@ impl Manager {
         }
         inner.jobs.remove(&task.id);
         inner.chat_activity.remove(&task.id);
+        self.live_previews.lock().unwrap().remove(&task.id);
         let current = find(&inner.journal.tasks, &task.repository_id, &task.id).cloned();
         let notify = inner.journal.settings.notifications.completion && !inner.shutting_down;
         drop(inner);

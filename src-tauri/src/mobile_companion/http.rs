@@ -215,18 +215,23 @@ async fn route(
             backend.overview().map_err(agent_error)?,
         )),
         (&Method::GET, "/api/output") => {
-            let (query, since) = output_query(parts.uri.query())?;
-            let mut updates = since.as_ref().and_then(|_| backend.chat_updates());
+            let (query, cursor) = output_query(parts.uri.query())?;
+            let mut updates = cursor.since.as_ref().and_then(|_| backend.chat_updates());
             let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
             loop {
                 if !access.lock().unwrap().authenticated(&browser, token) {
                     return Err(WebError::unauthorized());
                 }
                 let mut data = backend.output(&query).map_err(agent_error)?;
-                let mut hash = DefaultHasher::new();
-                data.to_string().hash(&mut hash);
-                let revision = format!("{:016x}", hash.finish());
-                if since.as_deref() != Some(revision.as_str()) {
+                let revision = output_revision(&data);
+                if cursor.since.as_deref() != Some(revision.as_str()) {
+                    let history = output_revision(&data["entries"]);
+                    if cursor.history.as_deref() == Some(history.as_str())
+                        && let Some(fields) = data.as_object_mut()
+                    {
+                        fields.remove("entries");
+                    }
+                    data["history"] = json!(history);
                     data["revision"] = json!(revision);
                     return Ok(json_response(StatusCode::OK, data));
                 }
@@ -324,7 +329,19 @@ async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Incoming) -> 
         .map_err(|_| WebError::new(StatusCode::BAD_REQUEST, "요청 내용을 확인하세요."))
 }
 
-fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, Option<String>)> {
+#[derive(Default)]
+struct OutputCursor {
+    since: Option<String>,
+    history: Option<String>,
+}
+
+fn output_revision(value: &Value) -> String {
+    let mut hash = DefaultHasher::new();
+    value.to_string().hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, OutputCursor)> {
     let bad_query = || {
         WebError::new(
             StatusCode::BAD_REQUEST,
@@ -333,20 +350,21 @@ fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, Option<String>)> {
     };
     let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
     url.set_query(raw);
-    let (mut repo, mut task, mut since) = (None, None, None);
+    let (mut repo, mut task) = (None, None);
+    let mut cursor = OutputCursor::default();
     for (key, value) in url.query_pairs() {
         if value.is_empty() || value.len() > 128 {
             return Err(bad_query());
         }
+        let revision = value.len() == 16 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
         match key.as_ref() {
             "repositoryId" if repo.is_none() => repo = Some(value.into_owned()),
             "taskId" if task.is_none() => task = Some(value.into_owned()),
-            "since"
-                if since.is_none()
-                    && value.len() == 16
-                    && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-            {
-                since = Some(value.into_owned())
+            "since" if cursor.since.is_none() && revision => {
+                cursor.since = Some(value.into_owned())
+            }
+            "history" if cursor.history.is_none() && revision => {
+                cursor.history = Some(value.into_owned())
             }
             _ => return Err(bad_query()),
         }
@@ -356,7 +374,7 @@ fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, Option<String>)> {
             repository_id: repo.ok_or_else(bad_query)?,
             task_id: task.ok_or_else(bad_query)?,
         },
-        since,
+        cursor,
     ))
 }
 

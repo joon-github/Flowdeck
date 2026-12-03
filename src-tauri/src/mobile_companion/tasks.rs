@@ -122,6 +122,8 @@ pub struct Output {
     task: Option<TaskSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     phase: Option<ActivityPhase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -441,10 +443,11 @@ pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {
         .map_err(|_| "프로젝트 목록을 갱신 중입니다. 잠시 후 다시 시도하세요.")?;
     let repository = workspace.repository(&query.repository_id)?.snapshot();
     let task = find_task(&manager, &query.repository_id, &query.task_id)?;
-    let entries = manager
-        .output(&query.repository_id, &query.task_id)
+    let (entries, preview) = manager
+        .chat_output(&task)
         .map_err(|_| "Agent 작업의 출력을 읽을 수 없습니다.")?;
-    let mut output = summarize_output(entries, &private_paths(&repository, &task.worktree_path));
+    let paths = private_paths(&repository, &task.worktree_path);
+    let mut output = summarize_output(entries, &paths);
     let settings = manager.settings();
     let available = settings.enabled_for(&repository.id)
         && !settings.enabled_providers.is_empty()
@@ -452,6 +455,7 @@ pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {
         && !workspace.terminals.has_agent_in(&repository.root_path);
     output.task = Some(summarize_task(&task, &repository, available));
     output.phase = manager.chat_phase(&task);
+    output.preview = preview.and_then(|text| visible_preview(&text, &paths));
     Ok(output)
 }
 
@@ -490,6 +494,7 @@ fn summarize_output(history: Vec<StoredOutput>, paths: &[&Path]) -> Output {
         entries,
         task: None,
         phase: None,
+        preview: None,
     }
 }
 
@@ -503,6 +508,24 @@ fn private_paths<'a>(repository: &'a Repository, worktree: &'a Path) -> [&'a Pat
     ];
     paths.sort_unstable_by_key(|path| Reverse(path.as_os_str().len()));
     paths
+}
+
+fn visible_preview(text: &str, paths: &[&Path]) -> Option<String> {
+    let mut incomplete = 0;
+    for path in paths {
+        let path = path.to_string_lossy();
+        for (end, separator) in path.char_indices() {
+            if separator.is_ascii_whitespace() && end > incomplete && text.ends_with(&path[..end]) {
+                incomplete = end;
+            }
+        }
+    }
+    let mut text = visible_text(&text[..text.len() - incomplete], paths);
+    if text.len() > MAX_OUTPUT_ENTRY_BYTES {
+        text.truncate(text.floor_char_boundary(MAX_OUTPUT_ENTRY_BYTES - '…'.len_utf8()));
+        text.push('…');
+    }
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn visible_text(text: &str, paths: &[&Path]) -> String {

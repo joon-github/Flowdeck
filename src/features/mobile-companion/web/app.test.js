@@ -170,6 +170,7 @@ it('starts a new agent task from a registered worktree with no existing tasks', 
       if (url.includes('since=')) return new Promise((resolve) => { deliver = resolve })
       return json({
         revision: 'a111111111111111',
+        history: 'e111111111111111',
         task: { ...task, id: 'new-task', title: '테스트 확인', status: 'running' },
         phase: 'responding',
         entries: [{ kind: 'user', text: '실패한 테스트를 확인해줘' }],
@@ -192,6 +193,17 @@ it('starts a new agent task from a registered worktree with no existing tasks', 
   const firstMessage = document.querySelector('.message-user')
   expect(firstMessage.textContent).toBe('실패한 테스트를 확인해줘')
   await waitFor(() => expect(deliver).toBeTypeOf('function'))
+  const previewRequest = deliver
+  deliver(json({
+    revision: 'd333333333333333',
+    history: 'e111111111111111',
+    task: { ...task, id: 'new-task', title: '테스트 확인', status: 'running' },
+    preview: '테스트 실행 결과를 확인하고 있습니다.',
+  }))
+  const draft = await screen.findByText('테스트 실행 결과를 확인하고 있습니다.')
+  expect(draft.closest('#chat-preview')).toBeTruthy()
+  expect(document.querySelector('.message-user')).toBe(firstMessage)
+  await waitFor(() => expect(deliver).not.toBe(previewRequest))
   deliver(json({
     revision: 'b222222222222222',
     task: { ...task, id: 'new-task', title: '테스트 확인', status: 'completed', canFollowup: true },
@@ -205,6 +217,8 @@ it('starts a new agent task from a registered worktree with no existing tasks', 
   expect(document.querySelector('.message-user')).toBe(firstMessage)
   expect(document.querySelector('.message-assistant pre').textContent).toBe('pnpm test')
   expect(document.querySelector('.message-assistant img')).toBeNull()
+  expect(document.querySelectorAll('.message-assistant')).toHaveLength(1)
+  expect(document.querySelector('#chat-preview').hidden).toBe(true)
   expect(prompt.value).toBe('')
 })
 

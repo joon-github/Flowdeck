@@ -382,6 +382,7 @@ body.show-agent { height: 100vh; height: var(--mobile-viewport, 100dvh); display
 .chat-empty:has(~ .chat-requests:not([hidden])) { min-height: 0; }
 .chat-empty:has(~ .chat-live:not([hidden])) { min-height: calc(100% - 40px); }
 .chat-messages { display: grid; gap: 22px; }
+.chat-messages:not(:empty) + .chat-preview { margin-top: 22px; }
 .message { min-width: 0; font-size: .97rem; }
 .message-user { justify-self: end; max-width: min(88%, 545px); padding: 10px 14px; border-radius: 15px 15px 4px 15px; background: var(--raised); white-space: pre-wrap; }
 .message-assistant > h2 { margin-bottom: 7px; color: var(--accent); font-size: .73rem; font-weight: 700; }

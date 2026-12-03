@@ -23,12 +23,11 @@ impl Backend for Fixture {
     fn output(&self, query: &OutputQuery) -> Result<Value, String> {
         assert_eq!(query.repository_id, "repo 한글");
         assert_eq!(query.task_id, "task");
-        let text = if *self.1.borrow() == 0 {
-            "모바일 테스트"
-        } else {
-            "도착한 응답"
-        };
-        Ok(json!({"entries": [{"kind": "assistant", "text": text}]}))
+        let mut output = json!({"entries": [{"kind": "assistant", "text": "모바일 테스트"}]});
+        if *self.1.borrow() != 0 {
+            output["preview"] = json!("도착한 응답");
+        }
+        Ok(output)
     }
 
     fn chat_updates(&self) -> Option<watch::Receiver<u64>> {
@@ -134,12 +133,15 @@ async fn chat_waits_for_new_output_and_checks_that_the_phone_is_still_paired() {
     let headers = format!("{origin}Cookie: {}\r\n", cookie(&pairing));
     let path = "/api/output?taskId=task&repositoryId=repo%20%ED%95%9C%EA%B8%80";
     let initial = service.request("GET", path, &headers, "").await;
-    let revision = |response: &str| {
-        let payload: Value =
-            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-        payload["revision"].as_str().unwrap().to_owned()
+    let payload = |response: &str| -> Value {
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
     };
-    let next = format!("{path}&since={}", revision(&initial));
+    let initial = payload(&initial);
+    let history = initial["history"].as_str().unwrap();
+    let next = format!(
+        "{path}&since={}&history={history}",
+        initial["revision"].as_str().unwrap()
+    );
     let mut waiting = Box::pin(service.request("GET", &next, &headers, ""));
     assert!(
         timeout(Duration::from_millis(40), &mut waiting)
@@ -148,8 +150,10 @@ async fn chat_waits_for_new_output_and_checks_that_the_phone_is_still_paired() {
     );
     service.backend.1.send_replace(1);
     let updated = timeout(Duration::from_secs(1), waiting).await.unwrap();
-    assert!(updated.contains("도착한 응답"));
-    let next = format!("{path}&since={}", revision(&updated));
+    let updated = payload(&updated);
+    assert_eq!(updated["preview"], "도착한 응답");
+    assert!(updated.get("entries").is_none());
+    let next = format!("{path}&since={}", updated["revision"].as_str().unwrap());
     let mut waiting = Box::pin(service.request("GET", &next, &headers, ""));
     assert!(
         timeout(Duration::from_millis(40), &mut waiting)

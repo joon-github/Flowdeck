@@ -210,8 +210,12 @@ impl Manager {
                         emit_task(app, &current);
                         Ok(())
                     },
-                    move |session_id, texts, transcript, sensitive, windows, activity| {
+                    move |session_id, texts, transcript, sensitive, windows, activity, preview| {
                         let manager = event_app.state::<Self>();
+                        if let Some(preview) = preview {
+                            manager.update_live_preview(&event_task.id, &event_id, preview);
+                            return;
+                        }
                         if authenticated && !windows.is_empty() {
                             if let Err(error) = manager.cache_windows(&event_app, provider, windows)
                             {

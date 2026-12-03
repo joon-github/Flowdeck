@@ -79,7 +79,9 @@ fn cursor_keeps_a_markdown_block_together_across_cli_chunks() {
         );
         assert!(update.lines.is_empty());
         assert_eq!(observation.activity.phase, ActivityPhase::Responding);
+        assert!(update.live_changed);
     }
+    assert!(protocol.live_preview().contains("example line"));
     let complete = protocol.receive(
         &json!({"id":"gw-prompt","result":{"stopReason":"end_turn"}}),
         &mut observation,
@@ -87,6 +89,7 @@ fn cursor_keeps_a_markdown_block_together_across_cli_chunks() {
     assert!(complete.done && observation.complete);
     assert_eq!(complete.lines.len(), 1);
     assert_eq!(complete.lines[0].text, format!("```text\n{code}```"));
+    assert!(protocol.live_preview().is_empty());
 }
 
 #[test]
@@ -119,6 +122,31 @@ fn claude_stream_reports_activity_without_publishing_thoughts_or_partial_output(
     }
     assert!(observation.transcript.is_empty());
     assert_eq!(observation.activity.model.as_deref(), Some("claude-model"));
+}
+
+#[test]
+fn claude_shows_live_public_text_and_masks_credentials_across_chunks() {
+    use super::protocol::Protocol;
+    let directory = tempfile::tempdir().unwrap();
+    let mut protocol = Protocol::new(Provider::Claude, directory.path(), "fixture".into(), None);
+    let mut observation = Observation::default();
+    protocol.receive(&json!({"type":"control_response","response":{"request_id":"gw-initialize","subtype":"success"}}), &mut observation);
+    for (delta, parent, expected) in [
+        (json!({"type":"thinking_delta","thinking":"비공개 추론"}), None, ""),
+        (json!({"type":"text_delta","text":"하위 작업 내용 "}), Some("tool"), ""),
+        (json!({"type":"text_delta","text":"연결을 확인합니다 sk-fix"}), None, "연결을 확인합니다"),
+        (json!({"type":"text_delta","text":"tureonly123456 "}), None, "연결을 확인합니다 [redacted]"),
+    ] {
+        let event = json!({"type":"stream_event","parent_tool_use_id":parent,"event":{"type":"content_block_delta","delta":delta}});
+        assert!(protocol.receive(&event, &mut observation).lines.is_empty());
+        assert_eq!(protocol.live_preview(), expected);
+        assert!(observation.transcript.is_empty());
+    }
+    let final_message = json!({"type":"assistant","message":{"content":[{"type":"text","text":"연결을 확인합니다 sk-fixtureonly123456 완료."}]}});
+    let result = protocol.receive(&final_message, &mut observation);
+    assert_eq!(result.lines.len(), 1);
+    assert_eq!(result.lines[0].text, "연결을 확인합니다 [redacted] 완료.");
+    assert!(protocol.live_preview().is_empty());
 }
 
 #[test]
@@ -168,7 +196,7 @@ fn codex_activity_follows_the_current_thread_and_rerouted_model() {
         (
             "item/agentMessage/delta",
             "thread",
-            json!({"delta":"discard"}),
+            json!({"itemId":"reply","delta":"작업 중입니다 "}),
             ActivityPhase::Responding,
         ),
     ] {
@@ -180,6 +208,12 @@ fn codex_activity_follows_the_current_thread_and_rerouted_model() {
     }
     assert!(observation.transcript.is_empty());
     assert_eq!(observation.activity.model.as_deref(), Some("routed-model"));
+    assert_eq!(protocol.live_preview(), "작업 중입니다");
+    let complete = protocol.receive(&json!({"method":"item/completed","params":{
+        "threadId":"thread","item":{"id":"reply","type":"agentMessage","text":"작업 중입니다. 거의 끝났습니다."}
+    }}), &mut observation);
+    assert_eq!(complete.lines.len(), 1);
+    assert!(protocol.live_preview().is_empty());
 }
 
 #[test]
@@ -1399,7 +1433,7 @@ async fn wire_permissions_pause_the_running_cli_until_the_original_request_is_an
             .run(
                 rx,
                 |_, gate| gate().map_err(|error| error.to_string()),
-                |_, _, _, _, _, _| {},
+                |_, _, _, _, _, _, _| {},
                 Some(Box::new(move |event| {
                     if let process::ApprovalEvent::Requested { request, sink, .. } = event {
                         reported.fetch_add(1, Ordering::Relaxed);
@@ -1414,6 +1448,69 @@ async fn wire_permissions_pause_the_running_cli_until_the_original_request_is_an
         assert_eq!(approvals.load(Ordering::Relaxed), 1);
         assert!(outcome.status.success() && outcome.observation.complete && outcome.quiescent);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_reports_a_live_reply_while_the_cli_is_still_running() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let directory = tempfile::tempdir().unwrap();
+    let cli = directory.path().join("fixture-cli");
+    let prompt = directory.path().join("prompt");
+    let observed = directory.path().join("preview-observed");
+    fs::write(&prompt, "fixture").unwrap();
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\n' '{"type":"control_response","response":{"request_id":"gw-initialize","subtype":"success"}}'
+IFS= read -r line || exit 1
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"응답을 시작합니다 "}}}'
+remaining=30
+while [ ! -f preview-observed ]; do
+    [ "$remaining" -gt 0 ] || exit 2
+    remaining=$((remaining - 1))
+    sleep 0.05
+done
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"응답을 시작합니다. 작업 완료."}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","session_id":"session","is_error":false}'
+IFS= read -r ignored
+exit 0
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let (_tx, rx) = watch::channel(Stop::KeepRunning);
+    let run = process::Run {
+        provider: Provider::Claude,
+        program: cli.as_os_str(),
+        root: directory.path(),
+        path: OsStr::new("/usr/bin:/bin"),
+        prompt: &prompt,
+        session: None,
+        images: &[],
+    };
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        run.run(
+            rx,
+            |_, gate| gate().map_err(|error| error.to_string()),
+            move |_, lines, _, _, _, _, preview| {
+                if preview == Some("응답을 시작합니다") {
+                    assert!(lines.is_empty());
+                    fs::write(&observed, b"ok").unwrap();
+                }
+            },
+            Some(Box::new(|_| {})),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(result.status.success());
+    assert!(result.observation.complete);
+    assert!(result.observation.transcript.contains("작업 완료."));
 }
 
 #[test]

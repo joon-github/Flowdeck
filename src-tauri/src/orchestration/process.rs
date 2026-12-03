@@ -59,7 +59,7 @@ impl Run<'_> {
         self.run(
             control,
             register,
-            move |session, lines, transcript, sensitive, _, _| {
+            move |session, lines, transcript, sensitive, _, _, _| {
                 report(session, lines, transcript, sensitive)
             },
             None,
@@ -78,6 +78,7 @@ impl Run<'_> {
             bool,
             &[super::model::QuotaWindow],
             Option<&super::model::Activity>,
+            Option<&str>,
         ) + Send
         + 'static,
         approvals: Option<ApprovalHandler>,
@@ -187,6 +188,9 @@ impl Run<'_> {
             let (reply_sender, mut replies) = mpsc::unbounded_channel();
             let mut seen = HashSet::new();
             let mut frames = usage::FrameReader::default();
+            let mut live_changed = false;
+            let mut live_tick = tokio::time::interval(Duration::from_millis(120));
+            live_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let startup = tokio::time::sleep(Duration::from_secs(45));
             tokio::pin!(startup);
             if let Some(protocol) = &protocol {
@@ -200,7 +204,7 @@ impl Run<'_> {
                             let mut lines = Vec::new();
                             observation.approval_required = managed_protocol;
                             observation.append(OutputKind::Status, "CLI 메시지가 크기 제한을 넘었습니다. 대화형 터미널에서 실행 내용을 확인하세요.", &mut lines);
-                            report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive, &[], None);
+                            report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive, &[], None, None);
                             break;
                         }
                         Err(error) => return Err(error),
@@ -209,10 +213,18 @@ impl Run<'_> {
                         write_message(&mut input, &reply).await?;
                         continue;
                     }
+                    _ = live_tick.tick(), if live_changed => {
+                        live_changed = false;
+                        if let Some(protocol) = &protocol {
+                            let preview = protocol.live_preview();
+                            report(None, &[], "", false, &[], None, Some(&preview));
+                        }
+                        continue;
+                    }
                     _ = &mut startup, if protocol.as_ref().is_some_and(Protocol::is_starting) => {
                         let mut lines = Vec::new();
                         observation.append(OutputKind::Status, "CLI 승인 연결 응답 시간이 초과됐습니다.", &mut lines);
-                        report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive, &[], None);
+                        report(observation.session_id.as_deref(), &lines, &observation.transcript, observation.sensitive, &[], None, None);
                         break;
                     }
                 };
@@ -223,6 +235,7 @@ impl Run<'_> {
                 let had_session = observation.session_id.is_some();
                 let (lines, done) = if let Some(protocol) = &mut protocol {
                     let update = protocol.receive(&event, &mut observation);
+                    live_changed |= update.live_changed;
                     for message in update.messages {
                         write_message(&mut input, &message).await?;
                     }
@@ -265,6 +278,7 @@ impl Run<'_> {
                         observation.sensitive,
                         &std::mem::take(&mut observation.windows),
                         activity_changed.then_some(&observation.activity),
+                        None,
                     );
                 }
                 if activity_changed {
@@ -284,6 +298,7 @@ impl Run<'_> {
                         &observation.transcript,
                         observation.sensitive,
                         &[],
+                        None,
                         None,
                     );
                 }

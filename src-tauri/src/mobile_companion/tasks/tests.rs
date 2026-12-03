@@ -121,6 +121,19 @@ fn mobile_output_includes_mobile_prompts_and_masks_private_content() {
 }
 
 #[test]
+fn masks_private_path_prefixes_that_cross_preview_boundaries() {
+    let paths = [Path::new("/home/name/My Project")];
+    assert_eq!(
+        visible_preview("작업 위치 /home/name/My", &paths).as_deref(),
+        Some("작업 위치 ")
+    );
+    assert_eq!(
+        visible_preview("작업 위치 /home/name/My Project", &paths).as_deref(),
+        Some("작업 위치 [작업 경로]")
+    );
+}
+
+#[test]
 fn mobile_output_caps_recent_text_without_splitting_utf8() {
     let long = "가".repeat(3_000);
     let mut history: Vec<_> = (0..65)

@@ -22,7 +22,8 @@ pub(super) struct Protocol {
     turn: Option<String>,
     items: HashMap<String, Value>,
     phase: Phase,
-    cursor_text: String,
+    live_text: String,
+    live_item: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub(super) struct Update {
     pub approval: Option<Request>,
     pub revoke: Option<Value>,
     pub lines: Vec<OutputBlock>,
+    pub live_changed: bool,
     pub done: bool,
 }
 
@@ -53,7 +55,8 @@ impl Protocol {
             turn: None,
             items: HashMap::new(),
             phase: Phase::Initialize,
-            cursor_text: String::new(),
+            live_text: String::new(),
+            live_item: None,
         }
     }
 
@@ -109,6 +112,29 @@ impl Protocol {
         }
     }
 
+    pub(super) fn live_preview(&self) -> String {
+        let cleaned = super::usage::clean_output(&self.live_text);
+        // A credential or its prefix can straddle CLI frames. Keep the unfinished word buffered.
+        let end = cleaned
+            .rfind(|character: char| character.is_ascii_whitespace())
+            .unwrap_or(0);
+        crate::context::redact(&cleaned[..end])
+    }
+
+    fn append_live(&mut self, text: &str) -> bool {
+        let remaining = OUTPUT_CHAR_LIMIT * 4 - self.live_text.len();
+        let end = text.floor_char_boundary(text.len().min(remaining));
+        self.live_text.push_str(&text[..end]);
+        end > 0
+    }
+
+    fn reset_live(&mut self) -> bool {
+        self.live_item = None;
+        let changed = !self.live_text.is_empty();
+        self.live_text.clear();
+        changed
+    }
+
     fn claude(&mut self, value: &Value, observation: &mut Observation) -> Update {
         let mut update = Update::default();
         match value["type"].as_str() {
@@ -140,6 +166,38 @@ impl Protocol {
                 }
             }
             Some("control_cancel_request") => update.revoke = value.get("request_id").cloned(),
+            Some("stream_event")
+                if self.phase == Phase::Prompt && value["parent_tool_use_id"].is_null() =>
+            {
+                let event = &value["event"];
+                update.live_changed = match event["type"].as_str() {
+                    Some("message_start") => self.reset_live(),
+                    Some("content_block_start") if event["content_block"]["type"] == "text" => {
+                        let newline = !self.live_text.is_empty() && self.append_live("\n\n");
+                        let text = event["content_block"]["text"]
+                            .as_str()
+                            .is_some_and(|text| self.append_live(text));
+                        newline || text
+                    }
+                    Some("content_block_delta") if event["delta"]["type"] == "text_delta" => event
+                        ["delta"]["text"]
+                        .as_str()
+                        .is_some_and(|text| self.append_live(text)),
+                    _ => false,
+                };
+                update.lines = observation.event(Provider::Claude, value);
+            }
+            Some("assistant") => {
+                update.lines = observation.event(Provider::Claude, value);
+                if value["parent_tool_use_id"].is_null()
+                    && update
+                        .lines
+                        .iter()
+                        .any(|line| line.kind == OutputKind::Assistant)
+                {
+                    update.live_changed = self.reset_live();
+                }
+            }
             Some("result") if self.phase == Phase::Prompt => {
                 let blocked = observation.approval_required;
                 update.lines = observation.event(Provider::Claude, value);
@@ -341,10 +399,25 @@ impl Protocol {
                 }
                 "item/agentMessage/delta" => {
                     observation.activity.phase = ActivityPhase::Responding;
+                    if let (Some(id), Some(delta)) =
+                        (params["itemId"].as_str(), params["delta"].as_str())
+                    {
+                        if self.live_item.as_deref() != Some(id) {
+                            update.live_changed = self.reset_live();
+                            self.live_item = Some(id.to_owned());
+                        }
+                        update.live_changed |= self.append_live(delta);
+                    }
                 }
                 "model/rerouted" => observation.observe_model(&params["toModel"]),
                 "item/completed" => {
                     let item = &params["item"];
+                    if item["type"] == "agentMessage"
+                        && self.live_item.is_some()
+                        && item["id"].as_str() == self.live_item.as_deref()
+                    {
+                        update.live_changed = self.reset_live();
+                    }
                     if let Some(id) = item["id"].as_str() {
                         self.items.remove(id);
                     }
@@ -428,15 +501,12 @@ impl Protocol {
                         Some("config_option_update") => observe_cursor_model(observation, event),
                         Some("agent_message_chunk") if event["content"]["type"] == "text" => {
                             observation.activity.phase = ActivityPhase::Responding;
-                            if let Some(text) = event["content"]["text"].as_str() {
-                                // Keep each response together through code fences and tables.
-                                let remaining = OUTPUT_CHAR_LIMIT * 4 - self.cursor_text.len();
-                                let end = text.floor_char_boundary(text.len().min(remaining));
-                                self.cursor_text.push_str(&text[..end]);
-                            }
+                            update.live_changed = event["content"]["text"]
+                                .as_str()
+                                .is_some_and(|text| self.append_live(text));
                         }
                         Some("tool_call" | "tool_call_update") => {
-                            self.flush_cursor(observation, &mut update.lines);
+                            update.live_changed = self.flush_cursor(observation, &mut update.lines);
                             self.remember_cursor(event);
                             if cursor_tool_active(event)
                                 || (event["sessionUpdate"] == "tool_call"
@@ -473,11 +543,16 @@ impl Protocol {
         update
     }
 
-    pub(super) fn flush_cursor(&mut self, observation: &mut Observation, lines: &mut Vec<OutputBlock>) {
-        if !self.cursor_text.is_empty() {
-            observation.append(OutputKind::Assistant, &self.cursor_text, lines);
-            self.cursor_text.clear();
+    pub(super) fn flush_cursor(
+        &mut self,
+        observation: &mut Observation,
+        lines: &mut Vec<OutputBlock>,
+    ) -> bool {
+        if self.provider == Provider::Cursor && !self.live_text.is_empty() {
+            observation.append(OutputKind::Assistant, &self.live_text, lines);
+            return self.reset_live();
         }
+        false
     }
 
     fn remember_cursor(&mut self, value: &Value) {

@@ -24,6 +24,7 @@
   const agent = byId('agent-view')
   const chatScroll = byId('chat-scroll')
   const chatMessages = byId('chat-messages')
+  const chatPreview = byId('chat-preview')
   const chatLatest = byId('chat-latest')
   const chatLive = byId('chat-live')
   const chatRequests = byId('chat-requests')
@@ -66,6 +67,7 @@
   let chatTask
   let chatPhase
   let chatEntries = []
+  let previewText = ''
   let chatLoaded = false
   let chatError = ''
   let awaitingChatUpdate = false
@@ -270,6 +272,7 @@
     chatPhase = undefined
     awaitingChatUpdate = false
     chatMessages.replaceChildren()
+    renderPreview('')
     chatLatest.hidden = true
     chatScroll.scrollTop = 0
   }
@@ -289,20 +292,29 @@
     const activity = { thinking: '생각 중', responding: '응답 작성 중', tool: '도구 실행 중' }
     setMessage(status, task?.status === 'running' ? activity[chatPhase] ?? label : label)
     status.dataset.tone = tone
-    byId('chat-empty').hidden = chatEntries.length > 0
+    byId('chat-empty').hidden = chatEntries.length > 0 || Boolean(previewText)
     setMessage(byId('chat-hint'), !task ? '어떤 작업을 시작할까요?'
       : chatLoaded ? '표시할 대화가 없습니다.' : '대화를 불러오는 중…')
-    setMessage(chatLive, chatError || (task && ['running', 'switching_agent', 'preparing_context'].includes(task.status)
+    setMessage(chatLive, chatError || (!previewText && task && ['running', 'switching_agent', 'preparing_context'].includes(task.status)
       ? 'Agent 응답을 기다리는 중…'
       : ''))
     chatLive.dataset.error = String(Boolean(chatError))
   }
 
-  function renderChatEntries(entries) {
+  function renderPreview(text) {
+    if (text === previewText) return
+    previewText = text
+    chatPreview.hidden = !text
+    if (text) chatPreview.replaceChildren(window.flowdeckChatMessage({ kind: 'assistant', text }))
+    else chatPreview.replaceChildren()
+  }
+
+  function renderChatEntries(entries, preview = '') {
     const stayAtEnd = nearLatest()
     const scrollTop = chatScroll.scrollTop
     const viewportTop = chatScroll.getBoundingClientRect().top
-    const anchor = stayAtEnd ? null : [...chatMessages.children].find((child) => child.getBoundingClientRect().bottom > viewportTop)
+    const anchor = stayAtEnd ? null : [...chatMessages.children, ...(previewText ? [chatPreview] : [])]
+      .find((child) => child.getBoundingClientRect().bottom > viewportTop)
     const anchorTop = anchor?.getBoundingClientRect().top
     const equal = (a, b) => a && b && a.kind === b.kind && a.text === b.text
     const offset = Math.max(0, chatEntries.findIndex((entry) => equal(entry, entries[0])))
@@ -312,15 +324,17 @@
     while (chatMessages.children.length > common) chatMessages.lastElementChild.remove()
     const newEntries = entries.slice(common)
     if (newEntries.length) chatMessages.append(...newEntries.map(window.flowdeckChatMessage))
+    const grew = preview !== previewText
+    renderPreview(preview)
     chatEntries = entries
     chatLoaded = true
     renderChatHeader()
     if (stayAtEnd) scrollLatest()
     else {
-      chatScroll.scrollTop = anchor?.parentNode === chatMessages
+      chatScroll.scrollTop = anchor?.parentNode === chatMessages || (anchor === chatPreview && preview)
         ? scrollTop + (anchor.getBoundingClientRect().top - anchorTop)
         : scrollTop
-      if (newEntries.length) chatLatest.hidden = false
+      if (newEntries.length || (grew && preview)) chatLatest.hidden = false
     }
   }
 
@@ -346,11 +360,13 @@
             chatPhase = data.phase
             awaitingChatUpdate = false
           }
-          if (Array.isArray(data.entries)) renderChatEntries(data.entries)
+          if (Array.isArray(data.entries)) renderChatEntries(data.entries, data.preview ?? '')
+          else if (data.history) renderChatEntries(chatEntries, data.preview ?? '')
           else renderChatHeader()
           renderComposer()
           if (data.revision) params.set('since', data.revision)
           else await new Promise((resolve) => setTimeout(resolve, 1400))
+          if (data.history) params.set('history', data.history)
         } catch (reason) {
           if (controller.signal.aborted) return
           if (reason.status === 401) {

@@ -18,6 +18,12 @@ use tokio::{
 
 pub(super) const OUTPUT_CHAR_LIMIT: usize = 24_000;
 
+pub(super) fn clean_output(value: &str) -> String {
+    value.chars()
+        .filter(|character| *character == '\n' || *character == '\t' || !character.is_control())
+        .collect()
+}
+
 pub fn kind(provider: Provider) -> TerminalKind {
     match provider {
         Provider::Claude => TerminalKind::Claude,
@@ -841,10 +847,7 @@ impl Observation {
     }
 
     pub(super) fn append(&mut self, kind: OutputKind, value: &str, lines: &mut Vec<OutputBlock>) {
-        let cleaned: String = value
-            .chars()
-            .filter(|character| *character == '\n' || *character == '\t' || !character.is_control())
-            .collect();
+        let cleaned = clean_output(value);
         let safe = redact(&cleaned);
         self.sensitive |= safe != cleaned;
         if safe.is_empty() {
