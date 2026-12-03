@@ -82,6 +82,12 @@ export function AgentRequest({ request, pending, showProvider = true, run }: Pro
       {request.questions?.length ? <QuestionForm request={request} pending={pending} run={run} /> : (
         <>
           <pre>{request.detail}</pre>
+          {request.canAllowForSession && request.sessionScope?.length ? (
+            <div className="agent-request-scope">
+              <span>이 세션에서 허용하면 함께 허용됩니다</span>
+              <ul>{request.sessionScope.map((scope) => <li key={scope}>{scope}</li>)}</ul>
+            </div>
+          ) : null}
           <div className="agent-request-actions">
             <button type="button" disabled={pending} onClick={() => run(() =>
               failoverApi.answerApproval(repositoryId, taskId, id, false))}>거절</button>

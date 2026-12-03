@@ -201,6 +201,8 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
   font: .79rem/1.55 var(--mono);
   white-space: pre-wrap;
 }
+.approval-scope { margin-top: 8px; color: var(--muted); font-size: .8rem; }
+.approval-scope ul { margin: 3px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 
 .request-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .request-actions button { min-width: 76px; }

@@ -20,6 +20,8 @@
   border-radius: 4px;
   background: var(--canvas);
 }
+.agent-request-scope { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.agent-request-scope ul { display: grid; gap: 2px; margin: 0; padding-inline-start: 16px; overflow-wrap: anywhere; }
 .agent-request-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .agent-request-actions button {
   min-height: 32px;

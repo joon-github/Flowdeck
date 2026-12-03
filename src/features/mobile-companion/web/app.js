@@ -626,6 +626,14 @@
   function approvalControls(request) {
     const panel = element('div')
     if (request.detail) panel.append(element('pre', 'approval-command', request.detail))
+    const scope = request.canAllowForSession && Array.isArray(request.sessionScope) ? request.sessionScope : []
+    if (scope.length) {
+      const box = element('div', 'approval-scope')
+      const list = element('ul')
+      list.append(...scope.map((item) => element('li', '', item)))
+      box.append(element('span', '', '이 세션에서 허용하면 함께 허용됩니다'), list)
+      panel.append(box)
+    }
     const actions = element('div', 'request-actions')
     const reject = button('거절')
     const allowSession = button('이 세션에서 허용')
@@ -641,7 +649,8 @@
     reject.addEventListener('click', () => { void run({ kind: 'approval', allow: false }) })
     allow.addEventListener('click', () => { void run({ kind: 'approval', allow: true }) })
     allowSession.addEventListener('click', () => {
-      if (window.confirm('이 Agent 세션이 끝날 때까지 같은 요청이 다시 오면 묻지 않고 허용합니다. 이후 요청은 휴대폰과 PC에 표시되지 않습니다. 허용할까요?')) {
+      const covered = scope.length ? `\n\n함께 허용: ${scope.join(', ')}` : ''
+      if (window.confirm(`이 Agent 세션이 끝날 때까지 같은 요청이 다시 오면 묻지 않고 허용합니다. 이후 요청은 휴대폰과 PC에 표시되지 않습니다.${covered}\n\n허용할까요?`)) {
         void run({ kind: 'approval', allow: true, forSession: true })
       }
     })

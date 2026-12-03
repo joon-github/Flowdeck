@@ -214,6 +214,22 @@ fn a_fully_shown_command_keeps_the_session_grant_the_agent_offered() {
 }
 
 #[test]
+fn the_phone_offers_a_session_grant_only_when_its_whole_scope_is_shown() {
+    let paths = [Path::new("/home/name/project")];
+    let mut outside = approval("cd /srv/other && ls");
+    outside.session_scope = vec!["읽기: /srv/other/**".into()];
+    let shown = to_value(MobileRequest::from_approval(outside, &paths)).unwrap();
+    assert_eq!(shown["canAllowForSession"], true);
+    assert_eq!(shown["sessionScope"], serde_json::json!(["읽기: /srv/other/**"]));
+
+    let mut masked = approval("ls");
+    masked.session_scope = vec!["읽기: /home/name/project/**".into()];
+    let request = to_value(MobileRequest::from_approval(masked, &paths)).unwrap();
+    assert_eq!(request["canAllowForSession"], false);
+    assert!(request.get("sessionScope").is_none());
+}
+
+#[test]
 fn pending_questions_cannot_be_answered_through_approval_path() {
     let mut approval = approval("");
     assert!(!MobileRequest::matches_kind(
@@ -241,6 +257,7 @@ fn approval(detail: &str) -> Approval {
         detail: detail.into(),
         can_allow: true,
         can_allow_for_session: true,
+        session_scope: Vec::new(),
         questions: None,
     }
 }

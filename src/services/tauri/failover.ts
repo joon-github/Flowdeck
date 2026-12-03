@@ -127,6 +127,7 @@ export interface ApprovalRequest {
   detail: string
   canAllow: boolean
   canAllowForSession: boolean
+  sessionScope?: string[]
   questions?: AgentQuestion[]
 }
 

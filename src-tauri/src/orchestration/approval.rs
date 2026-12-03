@@ -15,6 +15,8 @@ pub struct Approval {
     pub detail: String,
     pub can_allow: bool,
     pub can_allow_for_session: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub session_scope: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<Vec<Question>>,
 }
@@ -33,6 +35,9 @@ pub(super) struct Request {
     pub allowed: Option<Value>,
     pub denied: Value,
     pub session_key: Option<String>,
+    /// Sent instead of `allowed` for a session grant, so the Agent applies its own wider rule.
+    pub session_allowed: Option<Value>,
+    pub session_scope: Vec<String>,
     pub questions: Option<Questions>,
 }
 
@@ -119,6 +124,82 @@ fn session_key(detail: &str, metadata: &Value, ignored: &[&str]) -> Option<Strin
     display(Some(&json!({"operation": detail, "scope": metadata})))
 }
 
+const MAX_SESSION_RULES: usize = 8;
+
+// Claude suggests the rules that would have let the call through: often a folder
+// rather than the exact command. Only additive allow rules are kept, and every one is
+// limited to the session, even when Claude proposed saving it to a settings file.
+fn claude_session_rules(suggestions: &Value) -> (Vec<Value>, Vec<String>) {
+    let mut rules = Vec::new();
+    let mut scope = Vec::new();
+    for suggestion in suggestions.as_array().into_iter().flatten() {
+        let update = match suggestion["type"].as_str() {
+            Some("addRules") if suggestion["behavior"] == "allow" => {
+                let Some(list) = suggestion["rules"].as_array().filter(|list| !list.is_empty()) else {
+                    continue;
+                };
+                let parsed: Option<Vec<_>> = list.iter().map(claude_rule).collect();
+                let Some(parsed) = parsed else { continue };
+                let (values, labels): (Vec<_>, Vec<_>) = parsed.into_iter().unzip();
+                scope.extend(labels);
+                json!({"type":"addRules","rules":values,"behavior":"allow","destination":"session"})
+            }
+            Some("addDirectories") => {
+                let Some(list) = suggestion["directories"].as_array().filter(|list| !list.is_empty()) else {
+                    continue;
+                };
+                let directories: Option<Vec<_>> = list
+                    .iter()
+                    .map(|directory| directory.as_str().filter(|path| safe_rule_text(path)))
+                    .collect();
+                let Some(directories) = directories else { continue };
+                scope.extend(directories.iter().map(|path| format!("작업 폴더 추가: {path}")));
+                json!({"type":"addDirectories","directories":directories,"destination":"session"})
+            }
+            _ => continue,
+        };
+        rules.push(update);
+        if rules.len() == MAX_SESSION_RULES {
+            break;
+        }
+    }
+    (rules, scope)
+}
+
+fn claude_rule(rule: &Value) -> Option<(Value, String)> {
+    let tool = rule["toolName"]
+        .as_str()
+        .filter(|name| !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))?;
+    let content = match &rule["ruleContent"] {
+        Value::Null => None,
+        value => Some(value.as_str().filter(|text| safe_rule_text(text))?),
+    };
+    let label = match tool {
+        "Read" => "읽기",
+        "Edit" => "편집",
+        "Write" => "쓰기",
+        "Bash" => "명령",
+        other => other,
+    };
+    let text = match content {
+        // `//path` is how Claude writes an absolute path in a rule.
+        Some(path) if matches!(tool, "Read" | "Edit" | "Write") => {
+            format!("{label}: {}", path.strip_prefix('/').filter(|p| p.starts_with('/')).unwrap_or(path))
+        }
+        Some(content) => format!("{label}: {content}"),
+        None => format!("{label}: 모두"),
+    };
+    let mut value = json!({"toolName": tool});
+    if let Some(content) = content {
+        value["ruleContent"] = json!(content);
+    }
+    Some((value, text))
+}
+
+fn safe_rule_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= 1000 && display(Some(&json!(text))).as_deref() == Some(text)
+}
+
 pub(super) fn claude_request(event: &Value) -> Option<Request> {
     let data = &event["request"];
     if event["type"] != "control_request" || data["subtype"] != "can_use_tool" {
@@ -153,6 +234,12 @@ pub(super) fn claude_request(event: &Value) -> Option<Request> {
     } else {
         Some(reply(json!({"behavior":"allow","updatedInput":input})))
     };
+    let (rules, session_scope) = allowed
+        .as_ref()
+        .map(|_| claude_session_rules(&data["permission_suggestions"]))
+        .unwrap_or_default();
+    let session_allowed = (!rules.is_empty())
+        .then(|| reply(json!({"behavior":"allow","updatedInput":input,"updatedPermissions":rules})));
     let session_key = detail
         .as_deref()
         .filter(|_| allowed.is_some())
@@ -173,6 +260,8 @@ pub(super) fn claude_request(event: &Value) -> Option<Request> {
             json!({"behavior":"deny","message":"사용자가 이 요청을 허용하지 않았습니다."}),
         ),
         session_key,
+        session_allowed,
+        session_scope,
         questions,
     })
 }
@@ -186,6 +275,7 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
         return Some(Request {
             provider: AgentProvider::Codex, wire_id: id.clone(), action: "Agent 질문",
             detail: String::new(), allowed: None, session_key: None, questions: Some(questions),
+            session_allowed: None, session_scope: Vec::new(),
             denied: json!({"id":id,"error":{"code":-32000,"message":"User declined to answer."}}),
         });
     }
@@ -260,6 +350,8 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
             },
         ),
         session_key,
+        session_allowed: None,
+        session_scope: Vec::new(),
         questions: None,
     })
 }
@@ -360,6 +452,8 @@ pub(super) fn cursor_request(event: &Value, previous: Option<&Value>) -> Option<
         detail: detail.unwrap_or_else(|| HIDDEN.into()),
         denied: reply(option("reject_once")),
         session_key,
+        session_allowed: None,
+        session_scope: Vec::new(),
         questions: None,
     })
 }

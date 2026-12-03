@@ -415,6 +415,9 @@ impl MobileRequest {
         approval.can_allow_for_session =
             desktop_only.is_none() && Self::session_grantable(&approval, paths);
         approval.detail = visible_text(&approval.detail, paths);
+        if !approval.can_allow_for_session {
+            approval.session_scope.clear();
+        }
         Self {
             approval,
             desktop_only,
@@ -428,6 +431,10 @@ impl MobileRequest {
             && approval.can_allow_for_session
             && approval.questions.is_none()
             && visible_text(&approval.detail, paths) == approval.detail
+            && approval
+                .session_scope
+                .iter()
+                .all(|scope| visible_text(scope, paths) == *scope)
     }
 
     fn matches_kind(approval: &Approval, kind: RequestKind) -> bool {

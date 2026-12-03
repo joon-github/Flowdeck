@@ -268,6 +268,7 @@ impl Manager {
                     detail: request.detail.clone(),
                     can_allow: request.allowed.is_some(),
                     can_allow_for_session: permission.is_some(),
+                    session_scope: if permission.is_some() { request.session_scope.clone() } else { Vec::new() },
                     questions: request.questions.as_ref().map(|questions| questions.prompts.clone()),
                 };
                 let notifications = inner.journal.settings.notifications;
@@ -350,7 +351,11 @@ impl Manager {
         };
         let pending = inner.approvals.remove(index);
         let reply = if allow {
-            pending.request.allowed.expect("validated approval")
+            permission
+                .as_ref()
+                .and(pending.request.session_allowed)
+                .or(pending.request.allowed)
+                .expect("validated approval")
         } else {
             pending.request.denied
         };

@@ -560,12 +560,14 @@ it('shows the exact pending operation and sends only the decision the user picks
   expect(ipc.invoke).toHaveBeenCalledWith('failover_answer_approval', {
     repositoryId, taskId: task.id, approvalId: entry.id, allow: true,
   })
-  const repeated = { ...entry, id: 'approval-two' }
-  const unavailable = { ...entry, id: 'approval-three', canAllowForSession: false }
+  const repeated = { ...entry, id: 'approval-two', sessionScope: ['읽기: /srv/other/**'] }
+  const unavailable = { ...entry, id: 'approval-three', canAllowForSession: false, sessionScope: ['명령: rm *'] }
   act(() => ipc.listeners.get('task:approvals')?.({
     payload: [repositoryId, { revision: 3, requests: [repeated, unavailable] }],
   }))
   expect(approval.getAllByRole('button', { name: '한 번 허용' })).toHaveLength(2)
+  expect(approval.getByText('읽기: /srv/other/**')).toBeTruthy()
+  expect(approval.queryByText('명령: rm *')).toBeNull()
   await user.click(approval.getByRole('button', { name: '이 세션에서 허용' }))
   expect(ipc.invoke).toHaveBeenCalledWith('failover_answer_approval', {
     repositoryId, taskId: task.id, approvalId: repeated.id, allow: true, forSession: true,

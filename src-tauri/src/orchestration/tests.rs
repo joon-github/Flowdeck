@@ -1227,6 +1227,49 @@ fn provider_approvals_only_allow_the_original_operation_once() {
 }
 
 #[test]
+fn claude_session_grants_apply_its_own_suggested_rules_for_the_session_only() {
+    use super::approval::claude_request;
+    // Shape captured from Claude Code 2.1 for a `cd` outside the working directory.
+    let request = claude_request(&json!({"type":"control_request","request_id":"p1","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_1",
+        "input":{"command":"cd /work/other && ls","description":"List files"},
+        "blocked_path":"/work/other",
+        "permission_suggestions":[
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cd /work/other && ls"}],"behavior":"allow","destination":"localSettings"},
+            {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//work/other/**"}],"behavior":"allow","destination":"session"},
+            {"type":"addDirectories","directories":["/work/shared"],"destination":"projectSettings"},
+            {"type":"setMode","mode":"bypassPermissions","destination":"session"},
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"rm *"}],"behavior":"deny","destination":"session"},
+            {"type":"replaceRules","rules":[{"toolName":"Bash"}],"behavior":"allow","destination":"session"},
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"echo token=secret-value"}],"behavior":"allow","destination":"session"}
+        ]
+    }})).unwrap();
+    let once = &request.allowed.as_ref().unwrap()["response"]["response"];
+    assert!(once.get("updatedPermissions").is_none());
+    let session = &request.session_allowed.as_ref().unwrap()["response"]["response"];
+    assert_eq!(session["behavior"], "allow");
+    assert_eq!(session["updatedInput"]["command"], "cd /work/other && ls");
+    assert_eq!(
+        session["updatedPermissions"],
+        json!([
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cd /work/other && ls"}],"behavior":"allow","destination":"session"},
+            {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//work/other/**"}],"behavior":"allow","destination":"session"},
+            {"type":"addDirectories","directories":["/work/shared"],"destination":"session"}
+        ])
+    );
+    assert_eq!(
+        request.session_scope,
+        ["명령: cd /work/other && ls", "읽기: /work/other/**", "작업 폴더 추가: /work/shared"]
+    );
+
+    let plain = claude_request(&json!({"type":"control_request","request_id":"p2","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git status"},
+        "permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]
+    }})).unwrap();
+    assert!(plain.session_allowed.is_none() && plain.session_scope.is_empty());
+}
+
+#[test]
 fn provider_approvals_reject_hidden_or_missing_details() {
     use super::approval::{claude_request, codex_request, cursor_request};
     let secret = claude_request(&json!({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo token=secret-value"}}})).unwrap();
