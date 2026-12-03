@@ -103,10 +103,10 @@ it('hides secret prompts and exposes one-time approval for eligible requests onl
   }))
 })
 
-it('grants a fully shown request for the Agent session only after confirmation', async () => {
+it('grants the same kind of request for the Agent session only after confirmation', async () => {
   const approval = {
     ...request, id: 'approval-1', action: '명령 실행', detail: 'git status',
-    canAllow: true, canAllowForSession: true, sessionScope: ['읽기: /srv/other/**'], questions: [],
+    canAllow: true, canAllowForSession: true, sessionScope: ['모든 명령 실행', '읽기: /srv/other/**'], questions: [],
   }
   const submit = vi.fn()
   const confirm = vi.fn(() => false)
@@ -123,10 +123,10 @@ it('grants a fully shown request for the Agent session only after confirmation',
   const inbox = within((await screen.findByText('git status')).closest('section'))
   const buttons = inbox.getAllByRole('button').map((node) => node.textContent)
   expect(buttons).toEqual(expect.arrayContaining(['거절', '이 세션에서 허용', '한 번 허용']))
-  expect(inbox.getByText('읽기: /srv/other/**')).toBeTruthy()
+  expect(inbox.getByText('모든 명령 실행')).toBeTruthy()
   fireEvent.click(inbox.getByRole('button', { name: '이 세션에서 허용' }))
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining('묻지 않고 허용'))
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('함께 허용: 읽기: /srv/other/**'))
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('함께 허용: 모든 명령 실행, 읽기: /srv/other/**'))
   expect(submit).not.toHaveBeenCalled()
 
   confirm.mockReturnValue(true)

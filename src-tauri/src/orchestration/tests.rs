@@ -1227,7 +1227,7 @@ fn provider_approvals_only_allow_the_original_operation_once() {
 }
 
 #[test]
-fn claude_session_grants_apply_its_own_suggested_rules_for_the_session_only() {
+fn claude_session_grants_cover_the_whole_tool_kind_for_the_session_only() {
     use super::approval::claude_request;
     // Shape captured from Claude Code 2.1 for a `cd` outside the working directory.
     let request = claude_request(&json!({"type":"control_request","request_id":"p1","request":{
@@ -1252,21 +1252,54 @@ fn claude_session_grants_apply_its_own_suggested_rules_for_the_session_only() {
     assert_eq!(
         session["updatedPermissions"],
         json!([
-            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cd /work/other && ls"}],"behavior":"allow","destination":"session"},
+            {"type":"addRules","rules":[{"toolName":"Bash"}],"behavior":"allow","destination":"session"},
             {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//work/other/**"}],"behavior":"allow","destination":"session"},
             {"type":"addDirectories","directories":["/work/shared"],"destination":"session"}
         ])
     );
     assert_eq!(
         request.session_scope,
-        ["명령: cd /work/other && ls", "읽기: /work/other/**", "작업 폴더 추가: /work/shared"]
+        ["모든 명령 실행", "읽기: /work/other/**", "작업 폴더 추가: /work/shared"]
     );
-
-    let plain = claude_request(&json!({"type":"control_request","request_id":"p2","request":{
-        "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git status"},
+    let other = claude_request(&json!({"type":"control_request","request_id":"p2","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test","description":"Run tests"},
         "permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]
     }})).unwrap();
-    assert!(plain.session_allowed.is_none() && plain.session_scope.is_empty());
+    assert_eq!(other.session_key, request.session_key, "any command shares the grant");
+    assert_eq!(other.session_scope, ["모든 명령 실행"]);
+
+    let edit = |tool: &str, id: &str| claude_request(&json!({"type":"control_request","request_id":id,"request":{
+        "subtype":"can_use_tool","tool_name":tool,"input":{"file_path":format!("/work/{id}.md"),"content":"x"}
+    }})).unwrap();
+    let (write, edited) = (edit("Write", "a"), edit("Edit", "b"));
+    assert_eq!(write.session_key, edited.session_key, "writes and edits share the grant");
+    assert_ne!(write.session_key, request.session_key);
+    assert_eq!(write.session_scope, ["모든 파일 편집"]);
+    assert_eq!(
+        write.session_allowed.unwrap()["response"]["response"]["updatedPermissions"][0]["rules"],
+        json!([{"toolName":"Edit"},{"toolName":"Write"},{"toolName":"MultiEdit"},{"toolName":"NotebookEdit"}])
+    );
+    let mcp = edit("mcp__jandi__send_message", "c");
+    assert_eq!(mcp.session_scope, ["mcp__jandi__send_message 도구 전체"]);
+    assert_ne!(mcp.session_key, write.session_key);
+}
+
+#[test]
+fn cursor_session_grants_follow_the_tool_kind() {
+    use super::approval::cursor_request;
+    let call = |kind: &str, input: serde_json::Value| cursor_request(&json!({"id":9,"method":"session/request_permission","params":{
+        "sessionId":"s","toolCall":{"toolCallId":"t","kind":kind,"title":"Run","rawInput":input},
+        "options":[{"kind":"allow_once","optionId":"once"},{"kind":"reject_once","optionId":"no"}]}}), None).unwrap();
+    let push = call("execute", json!({"command":"git push"}));
+    let test = call("execute", json!({"command":"npm test"}));
+    assert_eq!(push.session_key, test.session_key);
+    assert_eq!(push.session_scope, ["모든 명령 실행"]);
+    let edit = call("edit", json!({"path":"a.rs"}));
+    assert_eq!(edit.session_scope, ["모든 파일 변경"]);
+    assert_ne!(edit.session_key, push.session_key);
+    let (one, two) = (call("other", json!({"x":1})), call("other", json!({"x":2})));
+    assert!(one.session_scope.is_empty() && one.session_key.is_some());
+    assert_ne!(one.session_key, two.session_key, "unclassified tools keep the exact grant");
 }
 
 #[test]
@@ -1308,7 +1341,7 @@ fn questions_require_explicit_replies_in_each_cli_format() {
 }
 
 #[test]
-fn session_approval_matches_the_operation_and_exact_agent_session() {
+fn session_approval_covers_the_same_kind_of_request_in_the_exact_agent_session() {
     use super::approval::{SessionApprovals, SessionPermission, codex_request};
     let mut wire = json!({
         "id": 1,
@@ -1341,16 +1374,29 @@ fn session_approval_matches_the_operation_and_exact_agent_session() {
         Some(json!({"id":2,"result":{"decision":"accept"}}))
     );
     assert_eq!(repeated.session_key.as_deref(), Some(original.key.as_str()));
+    assert_eq!(repeated.session_scope, ["모든 명령 실행"]);
     for (field, changed) in [
-        ("command", json!("git push origin main")),
+        ("command", json!("npm test")),
         ("cwd", json!("/other-checkout")),
         ("additionalPermissions", json!({"network":{"enabled":true}})),
     ] {
         let mut changed_wire = wire.clone();
         changed_wire["params"][field] = changed;
         let request = codex_request(&changed_wire, None).unwrap();
-        assert_ne!(request.session_key.as_deref(), Some(original.key.as_str()));
+        assert_eq!(request.session_key.as_deref(), Some(original.key.as_str()), "{field}");
     }
+    let mut network = wire.clone();
+    network["params"]["networkApprovalContext"] = json!({"host":"example.com","protocol":"https"});
+    let network = codex_request(&network, None).unwrap();
+    assert_eq!(network.session_scope, ["모든 네트워크 접근"]);
+    assert_ne!(network.session_key.as_deref(), Some(original.key.as_str()));
+    let edit = codex_request(
+        &json!({"id":3,"method":"item/fileChange/requestApproval","params":{"threadId":"thread"}}),
+        Some(&json!({"changes":[{"path":"src/main.rs","kind":"update"}]})),
+    )
+    .unwrap();
+    assert_eq!(edit.session_scope, ["모든 파일 변경"]);
+    assert_ne!(edit.session_key.as_deref(), Some(original.key.as_str()));
     for permission in [
         SessionPermission {
             repository_id: "other".into(),

@@ -650,7 +650,7 @@
     allow.addEventListener('click', () => { void run({ kind: 'approval', allow: true }) })
     allowSession.addEventListener('click', () => {
       const covered = scope.length ? `\n\n함께 허용: ${scope.join(', ')}` : ''
-      if (window.confirm(`이 Agent 세션이 끝날 때까지 같은 요청이 다시 오면 묻지 않고 허용합니다. 이후 요청은 휴대폰과 PC에 표시되지 않습니다.${covered}\n\n허용할까요?`)) {
+      if (window.confirm(`이 Agent 세션이 끝날 때까지 같은 종류의 요청은 묻지 않고 허용합니다. 이후 요청은 휴대폰과 PC에 표시되지 않습니다.${covered}\n\n허용할까요?`)) {
         void run({ kind: 'approval', allow: true, forSession: true })
       }
     })

@@ -182,51 +182,38 @@ fn response_wire_shape_accepts_an_optional_session_grant() {
 }
 
 #[test]
-fn approval_description_preserves_relative_scope_and_removes_session_grant() {
-    let approval = approval("git status in /home/name/project/src");
+fn approval_description_masks_paths_but_keeps_the_session_grant_like_the_desktop() {
+    let mut approval = approval("git status in /home/name/project/src");
+    approval.session_scope = vec!["모든 명령 실행".into(), "읽기: /home/name/project/**".into()];
     let paths = [Path::new("/home/name/project")];
     let request = to_value(MobileRequest::from_approval(approval, &paths)).unwrap();
 
     assert_eq!(request["canAllow"], true);
-    assert_eq!(
-        request["canAllowForSession"], false,
-        "a masked command cannot be granted for the session"
-    );
+    assert_eq!(request["canAllowForSession"], true);
     assert_eq!(request["detail"], "git status in [작업 경로]/src");
+    assert_eq!(
+        request["sessionScope"],
+        serde_json::json!(["모든 명령 실행", "읽기: [작업 경로]/**"])
+    );
     assert!(request.get("desktopOnly").is_none());
 }
 
 #[test]
-fn a_fully_shown_command_keeps_the_session_grant_the_agent_offered() {
+fn the_phone_offers_a_session_grant_whenever_the_agent_did() {
     let paths = [Path::new("/home/name/project")];
     let shown = to_value(MobileRequest::from_approval(approval("git status"), &paths)).unwrap();
     assert_eq!(shown["canAllowForSession"], true);
-    assert_eq!(shown["detail"], "git status");
 
     let mut not_offered = approval("git status");
     not_offered.can_allow_for_session = false;
+    not_offered.session_scope = vec!["모든 명령 실행".into()];
     let request = to_value(MobileRequest::from_approval(not_offered, &paths)).unwrap();
     assert_eq!(request["canAllowForSession"], false);
+    assert!(request.get("sessionScope").is_none());
 
     let mut unapprovable = approval("git status");
     unapprovable.can_allow = false;
-    assert!(!MobileRequest::session_grantable(&unapprovable, &paths));
-}
-
-#[test]
-fn the_phone_offers_a_session_grant_only_when_its_whole_scope_is_shown() {
-    let paths = [Path::new("/home/name/project")];
-    let mut outside = approval("cd /srv/other && ls");
-    outside.session_scope = vec!["읽기: /srv/other/**".into()];
-    let shown = to_value(MobileRequest::from_approval(outside, &paths)).unwrap();
-    assert_eq!(shown["canAllowForSession"], true);
-    assert_eq!(shown["sessionScope"], serde_json::json!(["읽기: /srv/other/**"]));
-
-    let mut masked = approval("ls");
-    masked.session_scope = vec!["읽기: /home/name/project/**".into()];
-    let request = to_value(MobileRequest::from_approval(masked, &paths)).unwrap();
-    assert_eq!(request["canAllowForSession"], false);
-    assert!(request.get("sessionScope").is_none());
+    assert!(!MobileRequest::session_grantable(&unapprovable));
 }
 
 #[test]

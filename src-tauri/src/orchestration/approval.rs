@@ -129,7 +129,7 @@ const MAX_SESSION_RULES: usize = 8;
 // Claude suggests the rules that would have let the call through: often a folder
 // rather than the exact command. Only additive allow rules are kept, and every one is
 // limited to the session, even when Claude proposed saving it to a settings file.
-fn claude_session_rules(suggestions: &Value) -> (Vec<Value>, Vec<String>) {
+fn claude_session_rules(suggestions: &Value, covered: &[String]) -> (Vec<Value>, Vec<String>) {
     let mut rules = Vec::new();
     let mut scope = Vec::new();
     for suggestion in suggestions.as_array().into_iter().flatten() {
@@ -138,8 +138,12 @@ fn claude_session_rules(suggestions: &Value) -> (Vec<Value>, Vec<String>) {
                 let Some(list) = suggestion["rules"].as_array().filter(|list| !list.is_empty()) else {
                     continue;
                 };
-                let parsed: Option<Vec<_>> = list.iter().map(claude_rule).collect();
-                let Some(parsed) = parsed else { continue };
+                let parsed: Option<Vec<_>> = list
+                    .iter()
+                    .filter(|rule| !rule["toolName"].as_str().is_some_and(|tool| covered.iter().any(|name| name == tool)))
+                    .map(claude_rule)
+                    .collect();
+                let Some(parsed) = parsed.filter(|parsed| !parsed.is_empty()) else { continue };
                 let (values, labels): (Vec<_>, Vec<_>) = parsed.into_iter().unzip();
                 scope.extend(labels);
                 json!({"type":"addRules","rules":values,"behavior":"allow","destination":"session"})
@@ -159,7 +163,7 @@ fn claude_session_rules(suggestions: &Value) -> (Vec<Value>, Vec<String>) {
             _ => continue,
         };
         rules.push(update);
-        if rules.len() == MAX_SESSION_RULES {
+        if rules.len() + 1 >= MAX_SESSION_RULES {
             break;
         }
     }
@@ -194,6 +198,41 @@ fn claude_rule(rule: &Value) -> Option<(Value, String)> {
         value["ruleContent"] = json!(content);
     }
     Some((value, text))
+}
+
+/// What a session grant covers: every request of the same kind in that Agent session.
+pub(super) struct Group {
+    key: String,
+    label: String,
+    tools: Vec<String>,
+}
+
+fn group(key: &str, label: &str) -> Group {
+    Group { key: key.into(), label: label.into(), tools: Vec::new() }
+}
+
+fn claude_group(tool: &str) -> Option<Group> {
+    if tool.is_empty()
+        || tool.len() > 128
+        || !tool.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    let (key, label, tools): (&str, &str, &[&str]) = match tool {
+        "Bash" => ("command", "모든 명령 실행", &["Bash"]),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            ("edit", "모든 파일 편집", &["Edit", "Write", "MultiEdit", "NotebookEdit"])
+        }
+        "WebFetch" | "WebSearch" => ("web", "웹 검색과 가져오기", &["WebFetch", "WebSearch"]),
+        _ => {
+            return Some(Group {
+                key: format!("tool:{tool}"),
+                label: format!("{tool} 도구 전체"),
+                tools: vec![tool.into()],
+            });
+        }
+    };
+    Some(Group { tools: tools.iter().map(|tool| (*tool).to_owned()).collect(), ..group(key, label) })
 }
 
 fn safe_rule_text(text: &str) -> bool {
@@ -234,16 +273,20 @@ pub(super) fn claude_request(event: &Value) -> Option<Request> {
     } else {
         Some(reply(json!({"behavior":"allow","updatedInput":input})))
     };
-    let (rules, session_scope) = allowed
-        .as_ref()
-        .map(|_| claude_session_rules(&data["permission_suggestions"]))
-        .unwrap_or_default();
-    let session_allowed = (!rules.is_empty())
-        .then(|| reply(json!({"behavior":"allow","updatedInput":input,"updatedPermissions":rules})));
-    let session_key = detail
-        .as_deref()
-        .filter(|_| allowed.is_some())
-        .and_then(|detail| session_key(detail, data, &["tool_use_id", "input"]));
+    // Claude applies the tool-wide rule itself, so it stops asking for that kind of call;
+    // its own folder suggestions are kept for calls that reach outside the working tree.
+    let group = allowed.as_ref().and_then(|_| claude_group(tool));
+    let mut session_scope = Vec::new();
+    let session_allowed = group.as_ref().map(|group| {
+        let (extra, labels) = claude_session_rules(&data["permission_suggestions"], &group.tools);
+        let tools: Vec<_> = group.tools.iter().map(|tool| json!({"toolName": tool})).collect();
+        let mut rules = vec![json!({"type":"addRules","rules":tools,"behavior":"allow","destination":"session"})];
+        rules.extend(extra);
+        session_scope.push(group.label.clone());
+        session_scope.extend(labels);
+        reply(json!({"behavior":"allow","updatedInput":input,"updatedPermissions":rules}))
+    });
+    let session_key = group.map(|group| group.key);
     Some(Request {
         provider: AgentProvider::Claude,
         wire_id: json!(id),
@@ -323,19 +366,16 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
     let offered = params["availableDecisions"].as_array();
     let allowed = detail.is_some()
         && offered.is_none_or(|choices| choices.iter().any(|choice| choice == "accept"));
-    let session_key = detail.as_deref().filter(|_| allowed).and_then(|detail| {
-        session_key(
-            &format!("{method}: {detail}"),
-            params,
-            &[
-                "threadId",
-                "turnId",
-                "itemId",
-                "reason",
-                "availableDecisions",
-            ],
-        )
-    });
+    let kind = match action {
+        "네트워크 접근" => group("network", "모든 네트워크 접근"),
+        "파일 변경" => group("edit", "모든 파일 변경"),
+        _ => group("command", "모든 명령 실행"),
+    };
+    let (session_key, session_scope) = if allowed {
+        (Some(kind.key), vec![kind.label])
+    } else {
+        (None, Vec::new())
+    };
     Some(Request {
         provider: AgentProvider::Codex,
         wire_id: id.clone(),
@@ -351,7 +391,7 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
         ),
         session_key,
         session_allowed: None,
-        session_scope: Vec::new(),
+        session_scope,
         questions: None,
     })
 }
@@ -424,7 +464,21 @@ pub(super) fn cursor_request(event: &Value, previous: Option<&Value>) -> Option<
         .as_ref()
         .and_then(|_| option("allow_once"))
         .map(|id| reply(Some(id)));
-    let session_key = detail
+    let kind_group = match kind {
+        Some("execute") => Some(group("command", "모든 명령 실행")),
+        Some("edit" | "delete" | "move") => Some(group("edit", "모든 파일 변경")),
+        Some("read" | "search") => Some(group("read", "모든 파일 읽기와 검색")),
+        Some("fetch") => Some(group("web", "웹 가져오기")),
+        _ => None,
+    };
+    let mut session_scope = Vec::new();
+    let session_key = match kind_group.filter(|_| allowed.is_some()) {
+        Some(kind) => {
+            session_scope.push(kind.label);
+            Some(kind.key)
+        }
+        // Unclassified tools keep the narrow grant: the same call only.
+        None => detail
         .as_deref()
         .filter(|_| allowed.is_some())
         .and_then(|detail| {
@@ -443,7 +497,8 @@ pub(super) fn cursor_request(event: &Value, previous: Option<&Value>) -> Option<
                 }
             }
             session_key(detail, &scope, &["sessionId", "options"])
-        });
+        }),
+    };
     Some(Request {
         provider: AgentProvider::Cursor,
         wire_id: id.clone(),
@@ -453,7 +508,7 @@ pub(super) fn cursor_request(event: &Value, previous: Option<&Value>) -> Option<
         denied: reply(option("reject_once")),
         session_key,
         session_allowed: None,
-        session_scope: Vec::new(),
+        session_scope,
         questions: None,
     })
 }

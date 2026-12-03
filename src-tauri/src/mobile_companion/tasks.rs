@@ -413,9 +413,13 @@ impl MobileRequest {
             true
         });
         approval.can_allow_for_session =
-            desktop_only.is_none() && Self::session_grantable(&approval, paths);
+            desktop_only.is_none() && Self::session_grantable(&approval);
         approval.detail = visible_text(&approval.detail, paths);
-        if !approval.can_allow_for_session {
+        if approval.can_allow_for_session {
+            for scope in &mut approval.session_scope {
+                *scope = visible_text(scope, paths);
+            }
+        } else {
             approval.session_scope.clear();
         }
         Self {
@@ -424,17 +428,10 @@ impl MobileRequest {
         }
     }
 
-    // A session grant also approves later requests nobody is shown, so the phone may
-    // offer it only when it shows the command exactly as the Agent asked.
-    fn session_grantable(approval: &Approval, paths: &[&Path]) -> bool {
-        approval.can_allow
-            && approval.can_allow_for_session
-            && approval.questions.is_none()
-            && visible_text(&approval.detail, paths) == approval.detail
-            && approval
-                .session_scope
-                .iter()
-                .all(|scope| visible_text(scope, paths) == *scope)
+    // A session grant covers a whole kind of request, named in its scope, rather than the
+    // shown command, so a masked path does not hide what is being granted.
+    fn session_grantable(approval: &Approval) -> bool {
+        approval.can_allow && approval.can_allow_for_session && approval.questions.is_none()
     }
 
     fn matches_kind(approval: &Approval, kind: RequestKind) -> bool {
@@ -527,7 +524,7 @@ fn validate_response(
         return Err(reason.into());
     }
     Ok(Validated {
-        session_grantable: MobileRequest::session_grantable(&approval, &paths),
+        session_grantable: MobileRequest::session_grantable(&approval),
     })
 }
 

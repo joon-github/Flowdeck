@@ -232,7 +232,8 @@ impl Manager {
                     return;
                 };
                 let permission = session_id
-                    .filter(|id| entry.session_id.as_ref() == Some(id))
+                    // The journal may not have recorded the session yet when its first request arrives.
+                    .filter(|id| entry.session_id.as_ref().is_none_or(|known| known == id))
                     .zip(request.session_key.take())
                     .map(|(session_id, key)| approval::SessionPermission {
                         repository_id: task.repository_id.clone(),
@@ -341,7 +342,7 @@ impl Manager {
                     .as_ref()
                     .filter(|permission| {
                         allow
-                            && attempt.session_id.as_deref() == Some(permission.session_id.as_str())
+                            && attempt.session_id.as_deref().is_none_or(|known| known == permission.session_id)
                     })
                     .cloned()
                     .ok_or("현재 Agent 세션을 확인할 수 없어 세션 권한을 저장할 수 없습니다.")?,
