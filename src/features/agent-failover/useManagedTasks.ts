@@ -12,6 +12,7 @@ const maxOutputEntries = 200
 const noImages: File[] = []
 const snapshots = new Map<string, Promise<void>>()
 const storedOutputs = new Set<string>()
+const deletedTasks = new Set<string>()
 const hiddenKey = 'flowdeck-hidden-tasks'
 
 function storedHidden(): string[] {
@@ -58,6 +59,7 @@ function appendOutput(entries: OutputEntry[], { kind, text }: Pick<TaskOutput, '
 const store = create<ManagedState>((set) => ({
   tasks: {}, output: {}, activities: {}, drafts: {}, imageDrafts: {}, hidden: storedHidden(), selected: {}, usage: [], approvals: {},
   remember: (task) => {
+    if (deletedTasks.has(task.id)) return
     const previous = hasRunningManagedTask(task.repositoryId)
     set((state) => {
       if ((state.tasks[task.id]?.revision ?? 0) >= task.revision) return state
@@ -106,7 +108,15 @@ let listening: Promise<unknown> | undefined
 function subscribe() {
   listening ??= Promise.allSettled([
     listen<ManagedTask>('task:updated', ({ payload }) => store.getState().remember(payload)),
+    listen<{ repositoryId: string; taskId: string }>('task:deleted', ({ payload }) => {
+      const { repositoryId, taskId } = payload
+      deletedTasks.add(taskId)
+      const state = store.getState()
+      if (state.selected[repositoryId] === taskId) state.select(repositoryId)
+      state.remove(taskId)
+    }),
     listen<TaskActivity>('task:activity', ({ payload }) => {
+      if (deletedTasks.has(payload.taskId)) return
       store.setState((state) => {
         const task = state.tasks[payload.taskId]
         if (task && !currentActivity(task, payload)) return state
@@ -114,6 +124,7 @@ function subscribe() {
       })
     }),
     listen<TaskOutput>('task:output', ({ payload }) => {
+      if (deletedTasks.has(payload.taskId)) return
       store.setState((state) => ({
         output: {
           ...state.output,
@@ -256,7 +267,7 @@ function loadStoredOutput(repositoryId: string, id: string) {
   if (storedOutputs.has(id)) return
   storedOutputs.add(id)
   failoverApi.readOutput(repositoryId, id).then((stored) => {
-    if (!stored.length) return
+    if (!stored.length || deletedTasks.has(id)) return
     store.setState((state) => ({ output: { ...state.output, [id]: mergeStoredOutput(stored, state.output[id] ?? []) } }))
   }, () => storedOutputs.delete(id))
 }

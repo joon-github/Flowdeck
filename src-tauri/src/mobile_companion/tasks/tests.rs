@@ -59,6 +59,7 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     assert_eq!(tasks[0]["title"], "Build [작업 경로]");
     assert_eq!(tasks[0]["provider"], "claude");
     assert_eq!(tasks[0]["canFollowup"], true);
+    assert_eq!(tasks[0]["canDelete"], true);
     assert!(tasks[0].get("message").is_none());
     assert!(tasks[0].get("worktreePath").is_none());
     assert_eq!(
@@ -71,6 +72,7 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
 
     let mut task = manager.tasks("registered").pop().unwrap();
     task.status = TaskStatus::Running;
+    assert!(!manager.can_delete(&task));
     assert!(!permits_followup(&task, &repository));
     task.status = TaskStatus::Paused;
     task.context_requires_review = true;
@@ -78,6 +80,9 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     task.context_requires_review = false;
     task.worktree_path = project.join("other-worktree");
     assert!(!permits_followup(&task, &repository));
+    assert!(manager.delete("removed", &task.id).is_err());
+    manager.delete("registered", &task.id).unwrap();
+    assert!(manager.tasks("registered").is_empty());
 }
 
 #[test]
@@ -226,6 +231,7 @@ fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary 
         provider: None,
         updated_at,
         can_followup: false,
+        can_delete: true,
     }
 }
 

@@ -29,11 +29,19 @@
   const chatLive = byId('chat-live')
   const chatRequests = byId('chat-requests')
   const sheet = byId('task-sheet')
+  const sheetTasks = byId('sheet-tasks')
+  const sheetList = byId('sheet-list')
+  const sheetStatus = byId('sheet-status')
+  const deleteForm = byId('delete-confirm')
+  const deleteCancel = byId('delete-cancel')
+  const deleteSubmit = byId('delete-submit')
+  const deleteError = byId('delete-error')
   const promptDrafts = new Map()
   const connectionError = 'PC에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.'
   const taskRows = new Map()
   const requestRows = new Map()
   const answered = new Set()
+  const deletedChatKeys = new Set()
   const providers = new Map([['claude', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor Agent']])
   const taskStatuses = new Map([
     ['idle', ['시작 대기', 'neutral']],
@@ -72,6 +80,10 @@
   let chatError = ''
   let awaitingChatUpdate = false
   let homeScroll = 0
+  let deleteTarget
+  let deleteTrigger
+  let deletingTask = false
+  let sheetTaskSignature = ''
   const chatLocationKey = 'flowdeck-mobile-chat'
   let linkedCode = null
   if (location.hash.startsWith('#pair=')) {
@@ -132,11 +144,14 @@
     const wasConnected = !dashboard.hidden
     session += 1
     currentOverview = { tasks: [], requests: [] }
+    deletedChatKeys.clear()
     answered.clear()
     renderRequests(currentOverview)
     renderTasks(currentOverview.tasks)
     stopChatFeed()
     closeSheet()
+    sheetTasks.replaceChildren()
+    sheetTaskSignature = ''
     screen = 'home'
     saveChatLocation()
     promptTarget = null
@@ -387,6 +402,7 @@
     if (!sheet.open) return
     if (typeof sheet.close === 'function') sheet.close()
     else sheet.open = false
+    resetDeleteConfirmation()
   }
 
   function saveChatLocation() {
@@ -405,20 +421,81 @@
     }
   }
 
-  function openSheet() {
-    const list = byId('sheet-tasks')
-    list.replaceChildren()
+  function renderSheetTasks() {
     const tasks = [...currentOverview.tasks].sort((a, b) => b.updatedAt - a.updatedAt)
+    const selected = promptKey(promptTarget)
+    const signature = JSON.stringify([selected, tasks.map((task) => [
+      promptKey(task), task.title, task.repositoryName, task.provider, task.canDelete,
+    ])])
+    if (signature === sheetTaskSignature) return
+    sheetTaskSignature = signature
+    const focused = document.activeElement?.dataset.sheetTaskControl
+    const controls = new Map()
+    sheetTasks.replaceChildren()
     for (const task of tasks) {
       const item = button('', 'sheet-task quiet')
       item.append(element('strong', '', task.title), element('span', 'meta', contextText(task.repositoryName, task.provider)))
-      if (promptKey(task) === promptKey(promptTarget)) item.setAttribute('aria-current', 'true')
+      const key = promptKey(task)
+      if (key === selected) item.setAttribute('aria-current', 'true')
       item.addEventListener('click', () => openTask(task))
-      list.append(item)
+      const remove = button('삭제', 'quiet sheet-delete')
+      remove.setAttribute('aria-label', `${task.title} 삭제`)
+      remove.disabled = !task.canDelete
+      remove.title = task.canDelete ? '대화 삭제' : '실행 중인 작업은 삭제할 수 없습니다.'
+      remove.addEventListener('click', () => showDeleteConfirmation(task, remove))
+      const row = element('div', 'sheet-task-row')
+      item.dataset.sheetTaskControl = `open${key}`
+      remove.dataset.sheetTaskControl = `delete${key}`
+      controls.set(item.dataset.sheetTaskControl, item)
+      controls.set(remove.dataset.sheetTaskControl, remove)
+      row.append(item, remove)
+      sheetTasks.append(row)
     }
-    if (!tasks.length) list.append(element('p', 'empty', '아직 시작한 작업이 없습니다.'))
+    if (!tasks.length) sheetTasks.append(element('p', 'empty', '대화 기록이 없습니다.'))
+    if (focused) (controls.get(focused) ?? byId('sheet-new')).focus({ preventScroll: true })
+  }
+
+  function openSheet() {
+    resetDeleteConfirmation()
+    setMessage(sheetStatus, '')
+    renderSheetTasks()
     if (typeof sheet.showModal === 'function') sheet.showModal()
     else sheet.open = true
+  }
+
+  function showDeleteConfirmation(task, trigger) {
+    if (deletingTask || sendingPrompt) return
+    deleteTarget = task
+    deleteTrigger = trigger
+    byId('delete-name').textContent = task.title
+    setMessage(deleteError, '')
+    sheetList.hidden = true
+    deleteForm.hidden = false
+    deleteCancel.focus()
+  }
+
+  function setDeletingTask(pending) {
+    deletingTask = pending
+    byId('sheet-close').disabled = pending
+    deleteCancel.disabled = pending
+    deleteSubmit.disabled = pending
+    deleteSubmit.textContent = pending ? '삭제 중…' : '삭제'
+  }
+
+  function resetDeleteConfirmation() {
+    deleteTarget = undefined
+    deleteTrigger = undefined
+    byId('delete-name').textContent = ''
+    setMessage(deleteError, '')
+    setDeletingTask(false)
+    deleteForm.hidden = true
+    sheetList.hidden = false
+  }
+
+  function cancelDelete() {
+    const trigger = deleteTrigger
+    resetDeleteConfirmation()
+    trigger?.focus()
   }
 
   function makeQuestion(question) {
@@ -679,11 +756,16 @@
     try {
       const overview = await api('/api/overview')
       if (before !== session || disconnectButton.disabled) return
-      currentOverview = overview
+      currentOverview = {
+        ...overview,
+        tasks: overview.tasks.filter((task) => !deletedChatKeys.has(promptKey(task))),
+        requests: overview.requests.filter((request) => !deletedChatKeys.has(taskKey(request.repositoryId, request.taskId))),
+      }
       const lastChat = dashboard.hidden ? restoreChat() : null
       linkedCode = null
-      renderRequests(overview)
-      renderTasks(overview.tasks)
+      renderRequests(currentOverview)
+      renderTasks(currentOverview.tasks)
+      if (sheet.open && !deleteTarget) renderSheetTasks()
       renderComposer()
       renderChatHeader()
       setMessage(notice, '')
@@ -724,9 +806,46 @@
   byId('nav-home').addEventListener('click', () => showScreen('home'))
   byId('nav-agent').addEventListener('click', () => showScreen('agent'))
   byId('task-picker').addEventListener('click', openSheet)
-  byId('sheet-close').addEventListener('click', closeSheet)
+  byId('sheet-close').addEventListener('click', () => { if (!deletingTask) closeSheet() })
   byId('sheet-new').addEventListener('click', () => openTask(null))
-  sheet.addEventListener('click', (event) => { if (event.target === sheet) closeSheet() })
+  sheet.addEventListener('click', (event) => { if (event.target === sheet && !deletingTask) closeSheet() })
+  sheet.addEventListener('cancel', (event) => {
+    if (!deleteTarget) return
+    event.preventDefault()
+    if (!deletingTask) cancelDelete()
+  })
+  deleteCancel.addEventListener('click', cancelDelete)
+  deleteForm.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    if (!deleteTarget || deletingTask || disconnectButton.disabled) return
+    const { repositoryId, id: taskId } = deleteTarget
+    const key = taskKey(repositoryId, taskId)
+    const before = session
+    setDeletingTask(true)
+    setMessage(deleteError, '')
+    try {
+      await api('/api/task/delete', { repositoryId, taskId, confirmed: true })
+      if (before !== session) return
+      deletedChatKeys.add(key)
+      currentOverview.tasks = currentOverview.tasks.filter((task) => promptKey(task) !== key)
+      currentOverview.requests = currentOverview.requests.filter((request) => taskKey(request.repositoryId, request.taskId) !== key)
+      if (promptKey(promptTarget) === key) showScreen('agent', null)
+      promptDrafts.delete(key)
+      renderRequests(currentOverview)
+      renderTasks(currentOverview.tasks)
+      resetDeleteConfirmation()
+      renderSheetTasks()
+      setMessage(sheetStatus, '대화를 삭제했습니다.')
+      byId('sheet-new').focus()
+      void refresh()
+    } catch (reason) {
+      if (before !== session) return
+      if (reason.status === 401) sessionExpired()
+      else setMessage(deleteError, reason.message)
+    } finally {
+      if (before === session) setDeletingTask(false)
+    }
+  })
   chatLatest.addEventListener('click', scrollLatest)
   chatScroll.addEventListener('scroll', () => { if (nearLatest()) chatLatest.hidden = true })
   promptForm.addEventListener('submit', async (event) => {

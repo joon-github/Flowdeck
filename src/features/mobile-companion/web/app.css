@@ -440,8 +440,20 @@ body.show-agent { height: 100vh; height: var(--mobile-viewport, 100dvh); display
 .sheet-heading { display: flex; justify-content: space-between; align-items: center; }
 #sheet-new { margin-bottom: 10px; }
 .sheet-tasks { display: grid; }
-.sheet-task { display: grid; gap: 3px; padding: 10px 7px; border-width: 1px 0 0; border-radius: 0; text-align: start; }
+.sheet-task-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; border-top: 1px solid var(--line); }
+.sheet-task { display: grid; gap: 3px; padding: 10px 7px; border: 0; border-radius: 0; text-align: start; }
 .sheet-task[aria-current] { color: var(--accent); }
+.sheet-delete { min-width: 48px; border-color: transparent; color: var(--muted); }
+.sheet-delete:hover:not(:disabled) { color: var(--negative); }
+#sheet-status { margin-bottom: 8px; color: var(--positive); }
+.delete-confirm { display: grid; gap: 12px; padding-block: 10px 4px; }
+.delete-confirm > p { color: var(--muted); }
+#delete-name { color: var(--text); }
+.delete-confirm .error { color: var(--negative); }
+.delete-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.delete-actions button { min-width: 68px; }
+.danger-button { border-color: var(--negative); background: var(--negative); color: var(--canvas); }
+.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(--negative) 86%, var(--canvas)); }
 
 @media (max-width: 360px) {
   .bar-inner, main { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }

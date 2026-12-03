@@ -49,6 +49,7 @@ struct TaskSummary {
     provider: Option<AgentProvider>,
     updated_at: u64,
     can_followup: bool,
+    can_delete: bool,
 }
 
 #[derive(Serialize)]
@@ -113,6 +114,14 @@ pub enum PromptRequest {
 pub struct OutputQuery {
     pub repository_id: String,
     pub task_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteTaskRequest {
+    pub repository_id: String,
+    pub task_id: String,
+    pub confirmed: bool,
 }
 
 #[derive(Serialize)]
@@ -191,7 +200,12 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
             }
         }
         for task in registered_tasks {
-            tasks.push(summarize_task(&task, repository, can_use_worktree));
+            tasks.push(summarize_task(
+                &task,
+                repository,
+                can_use_worktree,
+                manager.can_delete(&task),
+            ));
         }
     }
     let pending = requests
@@ -225,7 +239,12 @@ fn permits_followup(task: &Task, repository: &Repository) -> bool {
         && task.worktree_review.is_none()
 }
 
-fn summarize_task(task: &Task, repository: &Repository, can_use_worktree: bool) -> TaskSummary {
+fn summarize_task(
+    task: &Task,
+    repository: &Repository,
+    can_use_worktree: bool,
+    can_delete: bool,
+) -> TaskSummary {
     let paths = private_paths(repository, &task.worktree_path);
     TaskSummary {
         id: task.id.clone(),
@@ -242,7 +261,26 @@ fn summarize_task(task: &Task, repository: &Repository, can_use_worktree: bool) 
             .or(task.initial_provider),
         updated_at: task.updated_at,
         can_followup: can_use_worktree && permits_followup(task, repository),
+        can_delete,
     }
+}
+
+pub fn delete_task(app: &AppHandle, request: DeleteTaskRequest) -> Result<(), String> {
+    let manager = app
+        .try_state::<Manager>()
+        .ok_or("Agent 작업을 열 수 없습니다.")?;
+    let workspace = app.state::<Workspace>();
+    let _registration = workspace
+        .registration
+        .try_lock()
+        .map_err(|_| "프로젝트 목록을 갱신 중입니다. 잠시 후 다시 시도하세요.")?;
+    workspace.repository(&request.repository_id)?;
+    manager.delete_confirmed(
+        app,
+        &request.repository_id,
+        &request.task_id,
+        request.confirmed,
+    )
 }
 
 pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, String> {
@@ -453,7 +491,12 @@ pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {
         && !settings.enabled_providers.is_empty()
         && !manager.reserves(&repository.root_path)
         && !workspace.terminals.has_agent_in(&repository.root_path);
-    output.task = Some(summarize_task(&task, &repository, available));
+    output.task = Some(summarize_task(
+        &task,
+        &repository,
+        available,
+        manager.can_delete(&task),
+    ));
     output.phase = manager.chat_phase(&task);
     output.preview = preview.and_then(|text| visible_preview(&text, &paths));
     Ok(output)

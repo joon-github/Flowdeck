@@ -63,6 +63,14 @@ impl Backend for Fixture {
             }
         }
     }
+
+    fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String> {
+        assert_eq!(request.repository_id, "repo");
+        assert_eq!(request.task_id, "task");
+        assert!(request.confirmed);
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
 }
 
 struct TestService {
@@ -286,6 +294,30 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
         .request("POST", "/api/prompt", &headers, followup)
         .await;
     assert!(continued.contains(r#"{"taskId":"task"}"#), "{continued}");
+
+    let delete = "/api/task/delete";
+    let confirmed = r#"{"repositoryId":"repo","taskId":"task","confirmed":true}"#;
+    for (headers, status) in [
+        (&phone, "401"),
+        (&other_user, "401"),
+        (&foreign_origin, "403"),
+    ] {
+        let response = service.request("POST", delete, headers, confirmed).await;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{response}"
+        );
+    }
+    let unconfirmed = confirmed.replace("true", "false");
+    let unexpected_field = confirmed.replace("true", r#"true,"path":"/tmp""#);
+    for body in [&unconfirmed, &unexpected_field] {
+        let response = service.request("POST", delete, &headers, body).await;
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    }
+    assert_eq!(service.backend.0.load(Ordering::SeqCst), 1);
+    let response = service.request("POST", delete, &headers, confirmed).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(service.backend.0.load(Ordering::SeqCst), 2);
 
     let disconnect = service
         .request("POST", "/api/disconnect", &headers, "{}")

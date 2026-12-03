@@ -183,15 +183,13 @@ pub fn failover_read_context(
 
 #[tauri::command]
 pub fn failover_delete_task(
+    app: AppHandle,
     manager: State<'_, Manager>,
     repository_id: String,
     task_id: String,
     confirmed: bool,
 ) -> Result<(), String> {
-    if !confirmed {
-        return Err("작업 기록 삭제를 확인하세요.".into());
-    }
-    manager.delete(&repository_id, &task_id)
+    manager.delete_confirmed(&app, &repository_id, &task_id, confirmed)
 }
 
 #[tauri::command]

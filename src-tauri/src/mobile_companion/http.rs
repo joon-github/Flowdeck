@@ -1,6 +1,6 @@
 use super::{
     access::{Access, Browser, PairError, SESSION_COOKIE, SESSION_TTL},
-    tasks::{self, OutputQuery, PromptRequest, ResponseRequest},
+    tasks::{self, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest},
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -81,6 +81,7 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn respond(&self, request: ResponseRequest) -> Result<(), String>;
     fn submit_prompt(&self, request: PromptRequest) -> Result<String, String>;
+    fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String>;
 }
 
 impl Backend for AppHandle {
@@ -106,6 +107,10 @@ impl Backend for AppHandle {
 
     fn submit_prompt(&self, request: PromptRequest) -> Result<String, String> {
         tasks::submit_prompt(self, request)
+    }
+
+    fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String> {
+        tasks::delete_task(self, request)
     }
 }
 
@@ -270,6 +275,21 @@ async fn route(
             }
             let task_id = backend.submit_prompt(input).map_err(agent_error)?;
             Ok(json_response(StatusCode::OK, json!({"taskId": task_id})))
+        }
+        (&Method::POST, "/api/task/delete") => {
+            let input: DeleteTaskRequest = read_json(&parts.headers, body).await?;
+            let state = access.lock().unwrap();
+            if !state.authenticated(&browser, token) {
+                return Err(WebError::unauthorized());
+            }
+            if !input.confirmed {
+                return Err(WebError::new(
+                    StatusCode::BAD_REQUEST,
+                    "작업 기록 삭제를 확인하세요.",
+                ));
+            }
+            backend.delete_task(input).map_err(agent_error)?;
+            Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
         (&Method::POST, "/api/disconnect") => {
             let input: Value = read_json(&parts.headers, body).await?;

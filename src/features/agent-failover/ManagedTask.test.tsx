@@ -111,6 +111,25 @@ it('shows the model activity for the current attempt and gives permissions prece
   expect(within(tab).getByText('승인 대기')).toBeTruthy()
 })
 
+it('removes a desktop tab when its conversation is deleted on the phone', async () => {
+  const deleted = { ...task, id: 'deleted-from-phone', title: '휴대폰에서 삭제', status: 'completed' }
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [deleted]
+    return []
+  })
+  const ignore = () => undefined
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={ignore} onRunningChange={ignore} onNotice={ignore} onError={ignore} />)
+  const tab = await screen.findByRole('tab', { name: 'Auto · Claude Code' })
+  expect(tab).toBeTruthy()
+  act(() => {
+    ipc.listeners.get('task:deleted')?.({ payload: { repositoryId, taskId: deleted.id } })
+    ipc.listeners.get('task:updated')?.({ payload: { ...deleted, revision: 2 } })
+  })
+  expect(screen.queryByRole('tab', { name: 'Auto · Claude Code' })).toBeNull()
+})
+
 it('pastes images, previews the draft and sends an image-only prompt', async () => {
   ipc.invoke.mockImplementation(async (command) => {
     if (command === 'failover_get_settings') return settings

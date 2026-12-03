@@ -525,10 +525,37 @@ impl Manager {
         Ok(task)
     }
 
+    pub(crate) fn can_delete(&self, task: &Task) -> bool {
+        !in_progress(task.status) && !Self::has_running_task(&self.inner.lock().unwrap(), task)
+    }
+
+    fn has_running_task(inner: &Inner, task: &Task) -> bool {
+        inner.jobs.contains_key(&task.id) || task.process_group.is_some_and(process::group_alive)
+    }
+
+    pub(crate) fn delete_confirmed(
+        &self,
+        app: &AppHandle,
+        repository: &str,
+        id: &str,
+        confirmed: bool,
+    ) -> Result<(), String> {
+        if !confirmed {
+            return Err("작업 기록 삭제를 확인하세요.".into());
+        }
+        self.delete(repository, id)?;
+        self.chat_updates.send_modify(|version| *version = version.wrapping_add(1));
+        let _ = app.emit("task:deleted", serde_json::json!({
+            "repositoryId": repository,
+            "taskId": id
+        }));
+        Ok(())
+    }
+
     pub fn delete(&self, repository: &str, id: &str) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         let task = find(&inner.journal.tasks, repository, id)?;
-        if inner.jobs.contains_key(id) || task.process_group.is_some_and(process::group_alive) {
+        if Self::has_running_task(&inner, task) {
             return Err("실행 중인 작업의 기록은 제거할 수 없습니다.".into());
         }
         let dir = store::task_dir(&self.directory, id)?;

@@ -236,6 +236,42 @@ it('preserves a question draft when opening the same task in Agent', async () =>
   expect(screen.getByRole('textbox', { name: '형식' })).toBe(answer)
 })
 
+it('requires confirmation before deleting a conversation and clears the selected chat', async () => {
+  const saved = { ...task, title: '완료한 작업', status: 'completed', canFollowup: true, canDelete: true }
+  const active = { ...task, id: 'running', title: '실행 중 작업', canDelete: false }
+  const remove = vi.fn()
+  let tasks = [saved, active]
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks, requests: [] })
+    if (url === '/api/task/delete') {
+      remove(JSON.parse(options.body))
+      tasks = [active]
+      return json({ ok: true })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  fireEvent.click(screen.getByRole('button', { name: '대화 목록' }))
+  const sheet = within(screen.getByRole('dialog', { name: '대화 목록' }))
+  expect(sheet.getByRole('button', { name: /실행 중 작업.*삭제/ }).disabled).toBe(true)
+  fireEvent.click(sheet.getByRole('button', { name: '완료한 작업 삭제' }))
+  expect(sheet.getByRole('heading', { name: '대화 삭제' })).toBeTruthy()
+  expect(remove).not.toHaveBeenCalled()
+  fireEvent.click(sheet.getByRole('button', { name: '취소' }))
+  expect(remove).not.toHaveBeenCalled()
+
+  fireEvent.click(sheet.getByRole('button', { name: '완료한 작업 삭제' }))
+  fireEvent.click(sheet.getByRole('button', { name: '삭제' }))
+  await sheet.findByText('대화를 삭제했습니다.')
+  expect(remove).toHaveBeenCalledWith({ repositoryId: task.repositoryId, taskId: task.id, confirmed: true })
+  expect(sheet.queryByRole('button', { name: '완료한 작업 삭제' })).toBeNull()
+  fireEvent.click(sheet.getByRole('button', { name: '대화 목록 닫기' }))
+  expect(screen.getByRole('heading', { name: '새 작업' })).toBeTruthy()
+  expect(sessionStorage.getItem('flowdeck-mobile-chat')).toBeNull()
+})
+
 it('targets the selected task and keeps both drafts if follow-up fails', async () => {
   const submit = vi.fn()
   let canFollowup = true
@@ -256,7 +292,7 @@ it('targets the selected task and keeps both drafts if follow-up fails', async (
   const prompt = screen.getByRole('textbox', { name: '프롬프트' })
   fireEvent.input(prompt, { target: { value: '새 작업 초안' } })
   fireEvent.click(screen.getByRole('button', { name: '대화 목록' }))
-  fireEvent.click(screen.getByRole('button', { name: /작업 검토/ }))
+  fireEvent.click(screen.getByRole('button', { name: /^작업 검토\s*Flowdeck \/ Codex$/ }))
   fireEvent.input(prompt, { target: { value: '관련 테스트도 실행해줘' } })
   fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
   await screen.findByText('작업이 실행 중입니다.')

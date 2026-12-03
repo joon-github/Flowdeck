@@ -124,8 +124,20 @@
             <h2 id="task-sheet-title">대화 목록</h2>
             <button id="sheet-close" class="icon-action quiet" type="button" aria-label="대화 목록 닫기">×</button>
           </div>
-          <button id="sheet-new" class="primary" type="button">+ 새 작업</button>
-          <div id="sheet-tasks" class="sheet-tasks"></div>
+          <div id="sheet-list">
+            <button id="sheet-new" class="primary" type="button">+ 새 작업</button>
+            <p id="sheet-status" class="meta" role="status" hidden></p>
+            <div id="sheet-tasks" class="sheet-tasks"></div>
+          </div>
+          <form id="delete-confirm" class="delete-confirm" aria-labelledby="delete-title" hidden>
+            <h3 id="delete-title">대화 삭제</h3>
+            <p><strong id="delete-name"></strong> 대화 기록을 삭제하시겠어요? 삭제하면 되돌릴 수 없습니다.</p>
+            <p id="delete-error" class="error" role="alert" hidden></p>
+            <div class="delete-actions">
+              <button id="delete-cancel" class="quiet" type="button">취소</button>
+              <button id="delete-submit" class="danger-button" type="submit">삭제</button>
+            </div>
+          </form>
         </dialog>
       </div>
     </main>
