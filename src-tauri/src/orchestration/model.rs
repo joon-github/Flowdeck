@@ -33,6 +33,10 @@ pub struct Settings {
     pub projects: HashMap<String, bool>,
     pub retention_days: u16,
     pub notifications: Notifications,
+    /// Chat webhook that also receives every enabled alert.
+    pub webhook: Option<String>,
+    pub webhook_accept: Option<String>,
+    pub webhook_content_type: Option<String>,
 }
 
 /// Which events raise an OS notification while Flowdeck is in the background.
@@ -76,6 +80,9 @@ impl Default for Settings {
             projects: HashMap::new(),
             retention_days: 30,
             notifications: Notifications::default(),
+            webhook: None,
+            webhook_accept: None,
+            webhook_content_type: None,
         }
     }
 }
@@ -115,6 +122,9 @@ impl Settings {
             || !(1..=365).contains(&self.retention_days)
         {
             return Err("Auto Agent 설정의 범위가 올바르지 않습니다.".into());
+        }
+        if let Some(target) = super::webhook::Target::from_settings(self) {
+            target?;
         }
         Ok(())
     }

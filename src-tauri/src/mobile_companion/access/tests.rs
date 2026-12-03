@@ -221,3 +221,61 @@ fn a_changed_address_or_expired_session_forgets_the_saved_phone() {
     assert!(!expired.authenticated(&phone, &token));
     assert!(!file.exists());
 }
+
+fn subscription(endpoint: &str) -> Subscription {
+    Subscription {
+        endpoint: endpoint.into(),
+        p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
+        auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+    }
+}
+
+#[test]
+fn the_push_subscription_follows_the_paired_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mobile-companion").join("session.json");
+    let (phone, _) = paired_store(&file);
+
+    let mut access = Access::with_store(37645, file.clone());
+    access.set_origin(Some(SERVE_ORIGIN.into()));
+    assert_eq!(access.push(), None);
+    let first = subscription("https://web.push.apple.com/first");
+    access.set_push(Some(first.clone()));
+    assert_eq!(access.push(), Some(&first));
+
+    let mut restarted = Access::with_store(37645, file.clone());
+    restarted.set_origin(Some(SERVE_ORIGIN.into()));
+    assert_eq!(restarted.push(), Some(&first), "the subscription survives a restart");
+
+    let second = subscription("https://web.push.apple.com/second");
+    restarted.set_push(Some(second.clone()));
+    restarted.drop_push(&first.endpoint);
+    assert_eq!(restarted.push(), Some(&second), "a stale rejection keeps the newer subscription");
+    restarted.drop_push(&second.endpoint);
+    assert_eq!(restarted.push(), None);
+
+    restarted.set_push(Some(second));
+    let code = restarted.rotate().code.clone();
+    restarted.pair(&phone, &code).unwrap();
+    assert_eq!(restarted.push(), None, "pairing again starts without a subscription");
+
+    restarted.set_push(Some(first));
+    restarted.revoke();
+    assert_eq!(restarted.push(), None);
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_saved_subscription_outside_the_push_services_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mobile-companion").join("session.json");
+    paired_store(&file);
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["push"] = serde_json::to_value(subscription("https://attacker.example/collect")).unwrap();
+    std::fs::write(&file, saved.to_string()).unwrap();
+
+    let mut access = Access::with_store(37645, file);
+    access.set_origin(Some(SERVE_ORIGIN.into()));
+    assert!(access.paired());
+    assert_eq!(access.push(), None);
+}

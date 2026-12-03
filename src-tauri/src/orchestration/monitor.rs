@@ -56,6 +56,8 @@ pub(super) fn start(app: AppHandle) {
                     if !enabled {
                         continue;
                     }
+                    crate::mobile_companion::alert(&app, title, &body);
+                    super::webhook::post(&app, title, &body);
                     if let Err(error) = show(&app, title, &body) {
                         tracing::warn!(%error, "agent usage notification");
                     }
@@ -66,8 +68,12 @@ pub(super) fn start(app: AppHandle) {
     });
 }
 
-/// Shows an OS notification unless a Flowdeck window already has focus.
+/// Alerts the paired phone and the chat webhook, and shows an OS notification unless a Flowdeck window
+/// already has focus: someone at the Mac sees the window, the phone may be elsewhere.
 pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
+    let body: String = crate::context::redact(body).chars().take(180).collect();
+    crate::mobile_companion::alert(app, title, &body);
+    super::webhook::post(app, title, &body);
     if app
         .webview_windows()
         .values()
@@ -75,7 +81,6 @@ pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     {
         return;
     }
-    let body: String = crate::context::redact(body).chars().take(180).collect();
     if let Err(error) = show(app, title, &body) {
         tracing::warn!(%error, "agent notification");
     }

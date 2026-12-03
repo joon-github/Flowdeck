@@ -44,7 +44,8 @@ export function FailoverSettings({ repositoryId }: { repositoryId?: string }) {
     try {
       const before = await failoverApi.settings()
       const updates = repositoryId ? { ...before, projects: { ...before.projects, [repositoryId]: draft.projects[repositoryId] ?? true } }
-        : { ...draft, projects: before.projects, notifications: before.notifications }
+        : { ...draft, projects: before.projects, notifications: before.notifications,
+          webhook: before.webhook, webhookAccept: before.webhookAccept, webhookContentType: before.webhookContentType }
       if (!await saveFailoverSettings(before, updates)) return
       setDraft(updates)
       setStatus('Auto Agent 설정을 저장했습니다.')

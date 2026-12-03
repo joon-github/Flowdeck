@@ -171,6 +171,7 @@ pub fn run() {
             failover_commands::failover_get_settings,
             failover_commands::failover_update_settings,
             failover_commands::notification_test,
+            failover_commands::notification_test_webhook,
             failover_commands::failover_get_agent_status,
             failover_commands::failover_refresh_agent_status,
             failover_commands::failover_list_tasks,

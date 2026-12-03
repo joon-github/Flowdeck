@@ -2,6 +2,7 @@ mod approval;
 mod images;
 mod model;
 mod monitor;
+mod webhook;
 mod process;
 mod protocol;
 mod question;
@@ -24,6 +25,7 @@ use model::*;
 pub use model::{ActivityPhase, Launch, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState};
 pub use store::StoredOutput;
 pub(crate) use monitor::{notify, show as show_notification};
+pub use webhook::{Target as WebhookTarget, send as send_webhook};
 pub(crate) use store::{atomic_write, private_dir};
 use std::{
     collections::HashMap,

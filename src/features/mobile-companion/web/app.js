@@ -38,6 +38,7 @@
   const deleteSubmit = byId('delete-submit')
   const deleteError = byId('delete-error')
   const terminal = window.FlowdeckTerminal?.create({ api, onUnauthorized: () => sessionExpired() })
+  const push = window.FlowdeckPush?.create({ api, onUnauthorized: () => sessionExpired() })
   const promptDrafts = new Map()
   const connectionError = 'PC에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.'
   const taskRows = new Map()
@@ -152,6 +153,7 @@
     renderTasks(currentOverview.tasks)
     stopChatFeed()
     terminal?.reset()
+    push?.reset()
     closeSheet()
     sheetTasks.replaceChildren()
     sheetTaskSignature = ''
@@ -770,7 +772,8 @@
         tasks: overview.tasks.filter((task) => !deletedChatKeys.has(promptKey(task))),
         requests: overview.requests.filter((request) => !deletedChatKeys.has(taskKey(request.repositoryId, request.taskId))),
       }
-      const lastChat = dashboard.hidden ? restoreChat() : null
+      const revealed = dashboard.hidden
+      const lastChat = revealed ? restoreChat() : null
       linkedCode = null
       renderRequests(currentOverview)
       renderTasks(currentOverview.tasks)
@@ -784,6 +787,7 @@
       setScreenStyle()
       startChatFeed()
       setConnection('connected', 'PC 연결됨')
+      if (revealed) void push?.sync()
       setMessage(lastUpdated, `${clockFormat.format(new Date())} 확인`)
     } catch (reason) {
       if (before !== session || disconnectButton.disabled) return
@@ -992,6 +996,8 @@
       void refreshWhileVisible()
       startChatFeed()
       if (screen === 'terminal' && !dashboard.hidden) terminal?.show()
+      // The notification permission may have changed in the phone's settings meanwhile.
+      if (!dashboard.hidden) void push?.sync()
     }
   })
   setInterval(refreshWhileVisible, 4500)

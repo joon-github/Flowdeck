@@ -6,6 +6,7 @@ export interface MobileCompanionStatus {
   origin?: string | null
   paired: boolean
   terminal?: boolean
+  push?: boolean
   pairing?: { code: string; expiresAt: number } | null
   network?: {
     state: 'connecting' | 'connected' | 'manual' | 'approval' | 'error'

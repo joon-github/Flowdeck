@@ -202,6 +202,12 @@
   margin-top: 9px;
 }
 .settings-dialog p.settings-note { margin: 8px 0 0; }
+.settings-webhook { display: grid; gap: 6px; padding: 9px 12px; color: var(--text); }
+.settings-webhook-entry { display: flex; gap: 8px; }
+.settings-webhook-entry input { flex: 1; min-width: 0; }
+.settings-webhook-headers { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.settings-webhook-headers label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.settings-dialog .settings-webhook p.settings-help { margin: 0; }
 .settings-actions [role="status"] { margin-inline-end: auto; overflow-wrap: anywhere; }
 .settings-actions .primary-button { min-height: 35px; }
 

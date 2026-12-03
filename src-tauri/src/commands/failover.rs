@@ -1,7 +1,8 @@
 use crate::{
     context::AgentProvider,
     orchestration::{
-        ImageInput, Launch, Manager, Settings, Stop, StoredOutput, Task, Usage, show_notification,
+        ImageInput, Launch, Manager, Settings, Stop, StoredOutput, Task, Usage, WebhookTarget,
+        send_webhook, show_notification,
     },
     state::Workspace,
 };
@@ -35,6 +36,20 @@ pub async fn notification_test(app: AppHandle, delay_seconds: u64) -> Result<(),
         "Flowdeck 알림 테스트",
         "이 알림이 보이면 OS 알림이 정상적으로 동작합니다.",
     )
+}
+
+#[tauri::command]
+pub async fn notification_test_webhook(
+    url: String,
+    accept: Option<String>,
+    content_type: Option<String>,
+) -> Result<(), String> {
+    send_webhook(
+        &WebhookTarget::new(&url, accept.as_deref(), content_type.as_deref())?,
+        "알림 테스트",
+        "이 메시지가 보이면 Flowdeck 웹훅 알림이 정상적으로 동작합니다.",
+    )
+    .await
 }
 
 #[tauri::command]

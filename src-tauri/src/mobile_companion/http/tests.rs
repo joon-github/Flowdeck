@@ -109,6 +109,8 @@ struct TestService {
     access: Arc<Mutex<Access>>,
     backend: Fixture,
     join: JoinHandle<()>,
+    push: Arc<Sender>,
+    _keys: tempfile::TempDir,
 }
 
 impl TestService {
@@ -119,12 +121,21 @@ impl TestService {
         let port = listener.local_addr().unwrap().port();
         let access = Arc::new(Mutex::new(Access::new(port)));
         let backend = Fixture::default();
-        let join = tokio::spawn(serve(listener, access.clone(), backend.clone()));
+        let keys = tempfile::tempdir().unwrap();
+        let push = Arc::new(Sender::load(&keys.path().join("push-key")).unwrap());
+        let join = tokio::spawn(serve(
+            listener,
+            access.clone(),
+            Some(push.clone()),
+            backend.clone(),
+        ));
         Self {
             port,
             access,
             backend,
             join,
+            push,
+            _keys: keys,
         }
     }
 
@@ -511,4 +522,88 @@ async fn phone_terminal_needs_desktop_permission_and_streams_a_shell() {
         json!([]),
         "shells from before the permission change are closed"
     );
+}
+
+#[tokio::test]
+async fn the_paired_phone_subscribes_to_push_only_on_its_https_address() {
+    let service = TestService::start().await;
+    let host = "desktop.example.ts.net:8443";
+    service
+        .access
+        .lock()
+        .unwrap()
+        .set_origin(Some(format!("https://{host}")));
+    let code = service.access.lock().unwrap().rotate().code.clone();
+    let phone = format!(
+        "X-Forwarded-Proto: https\r\nX-Forwarded-Host: {host}\r\nOrigin: https://{host}\r\nTailscale-User-Login: user@example.com\r\nSec-Fetch-Site: same-origin\r\n"
+    );
+    let payload = |response: &str| -> Value {
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert!(service.request("GET", "/sw.js", &phone, "").await.contains("showNotification"));
+    assert!(
+        service
+            .request("GET", "/api/push", &phone, "")
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
+    let pair = service
+        .request("POST", "/api/pair", &phone, &json!({"code": code}).to_string())
+        .await;
+    let headers = format!("{phone}Cookie: {}\r\n", cookie(&pair));
+
+    let status = payload(&service.request("GET", "/api/push", &headers, "").await);
+    assert_eq!(status["available"], true);
+    assert_eq!(status["publicKey"], service.push.public_key());
+    assert_eq!(status["endpoint"], Value::Null);
+
+    let foreign = json!({
+        "endpoint": "https://attacker.example/collect",
+        "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+        "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+    });
+    let refused = service
+        .request("POST", "/api/push/subscribe", &headers, &foreign.to_string())
+        .await;
+    assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
+
+    let mut apple = foreign.clone();
+    apple["endpoint"] = json!("https://web.push.apple.com/QGuQ");
+    let subscribed = service
+        .request("POST", "/api/push/subscribe", &headers, &apple.to_string())
+        .await;
+    assert!(subscribed.starts_with("HTTP/1.1 200"), "{subscribed}");
+    let status = payload(&service.request("GET", "/api/push", &headers, "").await);
+    assert_eq!(status["endpoint"], "https://web.push.apple.com/QGuQ");
+
+    let unsubscribed = service
+        .request("POST", "/api/push/unsubscribe", &headers, "{}")
+        .await;
+    assert!(unsubscribed.starts_with("HTTP/1.1 200"));
+    assert!(service.access.lock().unwrap().push().is_none());
+    let test = service.request("POST", "/api/push/test", &headers, "{}").await;
+    assert!(test.starts_with("HTTP/1.1 409"), "{test}");
+}
+
+#[tokio::test]
+async fn the_local_preview_does_not_offer_push() {
+    let service = TestService::start().await;
+    let code = service.access.lock().unwrap().rotate().code.clone();
+    let origin = format!("Origin: http://127.0.0.1:{}\r\n", service.port);
+    let pairing = service
+        .request("POST", "/api/pair", &origin, &json!({"code": code}).to_string())
+        .await;
+    let headers = format!("{origin}Cookie: {}\r\n", cookie(&pairing));
+    let status = service.request("GET", "/api/push", &headers, "").await;
+    assert!(status.contains(r#""available":false"#), "{status}");
+    assert!(status.contains(r#""publicKey":null"#));
+    let subscribe = json!({
+        "endpoint": "https://web.push.apple.com/QGuQ",
+        "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+        "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+    });
+    let refused = service
+        .request("POST", "/api/push/subscribe", &headers, &subscribe.to_string())
+        .await;
+    assert!(refused.starts_with("HTTP/1.1 409"), "{refused}");
 }

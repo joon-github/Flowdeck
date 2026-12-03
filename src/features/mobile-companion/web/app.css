@@ -263,6 +263,24 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
 .task-meta time { font-variant-numeric: tabular-nums; }
 
 .home-view { padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom)); }
+.push-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 26px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.push-summary { flex: 1 1 200px; min-width: 0; }
+.push-summary .intro { margin-top: 4px; }
+.push-actions { display: flex; gap: 8px; margin-inline-start: auto; }
+.push-actions:not(:has(button:not([hidden]))) { display: none; }
+.push-actions button { min-width: 64px; }
+.push-status { flex-basis: 100%; color: var(--muted); font-size: .84rem; }
+.push-status.error { color: var(--negative); }
 footer { display: flex; justify-content: space-between; margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); }
 
 .bottom-nav {

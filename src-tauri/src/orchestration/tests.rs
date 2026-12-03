@@ -1605,6 +1605,12 @@ fn notifications_default_on_for_saved_settings_and_only_end_states_alert() {
     let quiet: Settings = serde_json::from_value(json!({ "notifications": { "approval": false } })).unwrap();
     assert!(quiet.notifications.question && !quiet.notifications.approval && quiet.notifications.completion);
     assert!(quiet.notifications.usage && quiet.notifications.schedule);
+    assert_eq!(saved.webhook, None);
+    let mut hooked = Settings::default();
+    hooked.webhook = Some("https://wh.jandi.com/connect-api/webhook/1/token".into());
+    assert!(hooked.validate().is_ok());
+    hooked.webhook = Some("http://wh.jandi.com/connect-api/webhook/1/token".into());
+    assert!(hooked.validate().is_err());
     assert_eq!(completion_title(TaskStatus::Completed), Some("Agent 작업 완료"));
     assert_eq!(completion_title(TaskStatus::Failed), Some("Agent 작업 실패"));
     assert_eq!(completion_title(TaskStatus::AwaitingUser), Some("Agent 작업 확인 필요"));

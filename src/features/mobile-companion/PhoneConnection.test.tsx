@@ -114,8 +114,9 @@ describe('모바일 연결', () => {
   })
 
   it('연결된 휴대폰의 터미널 사용은 기본으로 꺼져 있고 PC에서 켜고 끌 수 있다', async () => {
-    serve({ running: true, localUrl, origin, paired: true, terminal: false, pairing: null })
+    serve({ running: true, localUrl, origin, paired: true, terminal: false, push: true, pairing: null })
     const { user, dialog } = await openConnection()
+    expect(await dialog.findByText(/휴대폰 알림 켜짐/)).toBeTruthy()
     const toggle = await dialog.findByRole('checkbox', { name: /휴대폰에서 터미널 사용/ }) as HTMLInputElement
     expect(toggle.checked).toBe(false)
 

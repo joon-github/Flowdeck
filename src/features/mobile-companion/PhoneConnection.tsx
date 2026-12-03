@@ -130,7 +130,7 @@ function PhoneConnectionPanel() {
   }
 
   const status = view?.status
-  const { running, localUrl, origin, paired, terminal, pairing, network, retryAvailable } = status ?? {}
+  const { running, localUrl, origin, paired, terminal, push, pairing, network, retryAvailable } = status ?? {}
   const remaining = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000)) : 0
   const validCode = pairing && remaining > 0 ? pairing.code : null
   const pairingLink = validCode && origin ? new URL(`/#pair=${validCode}`, origin).href : null
@@ -207,6 +207,11 @@ function PhoneConnectionPanel() {
                   <span className="muted">켜면 연결된 휴대폰이 이 Mac에서 셸을 열고 명령을 실행할 수 있습니다. 끄거나 연결을 해제하면 휴대폰에서 연 셸이 모두 종료됩니다.</span>
                 </span>
               </label>
+              <p className="phone-connection-push muted">
+                {push
+                  ? '휴대폰 알림 켜짐 · 설정의 알림 항목이 휴대폰에도 적용됩니다.'
+                  : '휴대폰 알림 꺼짐 · 휴대폰의 Flowdeck 홈 화면에서 알림을 켤 수 있습니다.'}
+              </p>
               <button type="button" className="normal-button" onClick={() => void change(mobileCompanionApi.revoke)} disabled={pending}>기기 연결 해제</button>
             </>
           ) : (

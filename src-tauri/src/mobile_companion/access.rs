@@ -1,3 +1,4 @@
+use super::push::Subscription;
 use hyper::HeaderMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,6 +56,7 @@ struct Session {
     token_hash: String,
     deadline: Instant,
     expires_at: u64,
+    push: Option<Subscription>,
 }
 
 // What survives a server or app restart: only a Tailscale-identified phone,
@@ -66,6 +68,8 @@ struct SavedSession {
     login: String,
     token_hash: String,
     expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<Subscription>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -158,6 +162,7 @@ impl Access {
             token_hash: saved.token_hash,
             deadline: Instant::now() + Duration::from_millis(saved.expires_at - now),
             expires_at: saved.expires_at,
+            push: saved.push.and_then(|push| push.validate().ok()),
         })
     }
 
@@ -171,6 +176,7 @@ impl Access {
                 login: session.browser.login.clone()?,
                 token_hash: session.token_hash.clone(),
                 expires_at: session.expires_at,
+                push: session.push.clone(),
             })
         });
         let result = match saved {
@@ -277,6 +283,7 @@ impl Access {
             token_hash: digest(&token),
             deadline: Instant::now() + SESSION_TTL,
             expires_at: crate::repository::timestamp() + SESSION_TTL.as_millis() as u64,
+            push: None,
         });
         self.pairing = None;
         self.persist();
@@ -290,6 +297,31 @@ impl Access {
                     && Instant::now() < session.deadline
                     && matches_secret(&session.token_hash, &digest(token))
             })
+    }
+
+    // The subscription belongs to the paired phone, so re-pairing or revoking drops it.
+    pub fn push(&self) -> Option<&Subscription> {
+        self.session
+            .as_ref()
+            .filter(|session| self.active && Instant::now() < session.deadline)?
+            .push
+            .as_ref()
+    }
+
+    pub fn set_push(&mut self, push: Option<Subscription>) {
+        if let Some(session) = self.session.as_mut()
+            && session.push != push
+        {
+            session.push = push;
+            self.persist();
+        }
+    }
+
+    // Only forgets the subscription the push service rejected, not a newer one.
+    pub fn drop_push(&mut self, endpoint: &str) {
+        if self.push().is_some_and(|push| push.endpoint == endpoint) {
+            self.set_push(None);
+        }
     }
 
     pub fn revoke(&mut self) {

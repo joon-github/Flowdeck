@@ -16,6 +16,7 @@
     <script src="./xterm.js" defer></script>
     <script src="./xterm-fit.js" defer></script>
     <script src="./terminal.js" defer></script>
+    <script src="./push.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
@@ -60,6 +61,17 @@
             <h2 id="recent-title">최근 작업</h2>
             <p id="recent-empty" class="empty">최근 작업이 없습니다.</p>
             <div id="recent-tasks"></div>
+          </section>
+          <section id="push-card" class="push-card" aria-labelledby="push-title" hidden>
+            <div class="push-summary">
+              <h2 id="push-title">휴대폰 알림</h2>
+              <p id="push-text" class="intro"></p>
+            </div>
+            <div class="push-actions">
+              <button id="push-test" class="quiet" type="button" hidden>테스트</button>
+              <button id="push-toggle" class="primary" type="button" hidden>알림 켜기</button>
+            </div>
+            <p id="push-status" class="push-status" role="status" hidden></p>
           </section>
           <footer>
             <button id="refresh" class="quiet" type="button">새로고침</button>

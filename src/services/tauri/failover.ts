@@ -21,6 +21,9 @@ export interface FailoverSettings {
   projects: Record<string, boolean>
   retentionDays: number
   notifications: AgentNotifications
+  webhook?: string | null
+  webhookAccept?: string | null
+  webhookContentType?: string | null
 }
 
 export interface AgentNotifications {
@@ -154,10 +157,19 @@ export interface ImageInput {
   data: string
 }
 
+export interface WebhookDraft {
+  url: string
+  accept: string | null
+  contentType: string | null
+}
+
 export const failoverApi = {
   settings: () => invoke<FailoverSettings>('failover_get_settings'),
   saveSettings: (settings: FailoverSettings, confirmed: boolean) => invoke<void>('failover_update_settings', { settings, confirmed }),
   testNotification: (delaySeconds: number) => invoke<void>('notification_test', { delaySeconds }),
+  testWebhook: (webhook: WebhookDraft) => invoke<void>('notification_test_webhook', {
+    url: webhook.url, accept: webhook.accept, contentType: webhook.contentType,
+  }),
   status: () => invoke<AgentUsage[]>('failover_get_agent_status'),
   refresh: (repositoryId?: string) => invoke<AgentUsage[]>('failover_refresh_agent_status', { repositoryId }),
   list: (repositoryId: string) => invoke<ManagedTask[]>('failover_list_tasks', { repositoryId }),

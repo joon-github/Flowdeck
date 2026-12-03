@@ -1,5 +1,7 @@
 use super::{
     access::{Access, Browser, PairError, SESSION_COOKIE, SESSION_TTL},
+    deliver,
+    push::{Message, Sender, Subscription},
     tasks::{self, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest},
     terminal::{
         CloseRequest, InputRequest, MobileTerminals, OpenRequest, Place, PlaceSummary,
@@ -35,6 +37,8 @@ const CSS: &str = include_str!("../../../src/features/mobile-companion/web/app.c
 const JS: &str = include_str!("../../../src/features/mobile-companion/web/app.js");
 const CHAT: &str = include_str!("../../../src/features/mobile-companion/web/chat.js");
 const TERMINAL: &str = include_str!("../../../src/features/mobile-companion/web/terminal.js");
+const PUSH: &str = include_str!("../../../src/features/mobile-companion/web/push.js");
+const WORKER: &str = include_str!("../../../src/features/mobile-companion/web/sw.js");
 const XTERM_JS: &str = include_str!("../../../node_modules/@xterm/xterm/lib/xterm.js");
 const XTERM_FIT: &str = include_str!("../../../node_modules/@xterm/addon-fit/lib/addon-fit.js");
 const XTERM_CSS: &str = include_str!("../../../node_modules/@xterm/xterm/css/xterm.css");
@@ -46,7 +50,7 @@ const MAX_CONNECTIONS: usize = 16;
 const BODY_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_POLL: Duration = Duration::from_secs(12);
 // xterm.js injects its own <style> elements for the terminal theme; scripts stay 'self' only.
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 type WebResponse = Response<Full<Bytes>>;
 type WebResult<T> = Result<T, WebError>;
@@ -162,7 +166,12 @@ fn serializable(data: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(data).map_err(|_| "Agent 정보를 표시할 수 없습니다.".to_owned())
 }
 
-pub async fn serve(listener: TcpListener, access: Arc<Mutex<Access>>, backend: impl Backend) {
+pub async fn serve(
+    listener: TcpListener,
+    access: Arc<Mutex<Access>>,
+    push: Option<Arc<Sender>>,
+    backend: impl Backend,
+) {
     let backend = Arc::new(backend);
     let mut connections = JoinSet::new();
     loop {
@@ -175,13 +184,15 @@ pub async fn serve(listener: TcpListener, access: Arc<Mutex<Access>>, backend: i
                 };
                 if !peer.ip().is_loopback() { continue; }
                 let access = access.clone();
+                let push = push.clone();
                 let backend = backend.clone();
                 connections.spawn(async move {
                     let service = hyper::service::service_fn(move |request| {
                         let access = access.clone();
+                        let push = push.clone();
                         let backend = backend.clone();
                         async move {
-                            let response = route(request, access, &*backend).await.unwrap_or_else(WebError::response);
+                            let response = route(request, access, push.as_deref(), &*backend).await.unwrap_or_else(WebError::response);
                             Ok::<_, Infallible>(response)
                         }
                     });
@@ -197,6 +208,7 @@ pub async fn serve(listener: TcpListener, access: Arc<Mutex<Access>>, backend: i
 async fn route(
     request: Request<Incoming>,
     access: Arc<Mutex<Access>>,
+    push: Option<&Sender>,
     backend: &impl Backend,
 ) -> WebResult<WebResponse> {
     let (parts, body) = request.into_parts();
@@ -260,6 +272,9 @@ async fn route(
     }
     if path == "/api/terminal" || path.starts_with("/api/terminal/") {
         return terminal_route(&parts, body, &access, &browser, token, backend).await;
+    }
+    if path == "/api/push" || path.starts_with("/api/push/") {
+        return push_route(&parts, body, &access, &browser, token, push).await;
     }
     match (&parts.method, path) {
         (&Method::GET, "/api/overview") => Ok(json_response(
@@ -366,6 +381,94 @@ async fn route(
             "요청한 페이지를 찾을 수 없습니다.",
         )),
     }
+}
+
+fn authenticated<'a>(
+    access: &'a Mutex<Access>,
+    browser: &Browser,
+    token: &str,
+) -> WebResult<std::sync::MutexGuard<'a, Access>> {
+    let state = access.lock().unwrap();
+    if !state.authenticated(browser, token) {
+        return Err(WebError::unauthorized());
+    }
+    Ok(state)
+}
+
+async fn push_route(
+    parts: &hyper::http::request::Parts,
+    body: Incoming,
+    access: &Mutex<Access>,
+    browser: &Browser,
+    token: &str,
+    push: Option<&Sender>,
+) -> WebResult<WebResponse> {
+    // Browsers only offer push on the HTTPS address, never on the local preview.
+    let push = push.filter(|_| browser.secure());
+    let unavailable = || {
+        WebError::new(
+            StatusCode::CONFLICT,
+            "이 연결에서는 휴대폰 알림을 사용할 수 없습니다.",
+        )
+    };
+    match (&parts.method, parts.uri.path()) {
+        (&Method::GET, "/api/push") => {
+            let state = authenticated(access, browser, token)?;
+            Ok(json_response(
+                StatusCode::OK,
+                json!({
+                    "available": push.is_some(),
+                    "publicKey": push.map(Sender::public_key),
+                    "endpoint": state.push().map(|subscription| &subscription.endpoint),
+                }),
+            ))
+        }
+        (&Method::POST, "/api/push/subscribe") => {
+            let input: Subscription = read_json(&parts.headers, body).await?;
+            push.ok_or_else(unavailable)?;
+            let subscription = input
+                .validate()
+                .map_err(|message| WebError::new(StatusCode::BAD_REQUEST, message))?;
+            authenticated(access, browser, token)?.set_push(Some(subscription));
+            Ok(json_response(StatusCode::OK, json!({"ok": true})))
+        }
+        (&Method::POST, "/api/push/unsubscribe") => {
+            empty_request(&parts.headers, body).await?;
+            authenticated(access, browser, token)?.set_push(None);
+            Ok(json_response(StatusCode::OK, json!({"ok": true})))
+        }
+        (&Method::POST, "/api/push/test") => {
+            empty_request(&parts.headers, body).await?;
+            let sender = push.ok_or_else(unavailable)?;
+            let (subscription, subject) = {
+                let state = authenticated(access, browser, token)?;
+                let subscription = state.push().cloned().ok_or_else(|| {
+                    WebError::new(StatusCode::CONFLICT, "먼저 휴대폰 알림을 켜세요.")
+                })?;
+                (subscription, state.origin().ok_or_else(unavailable)?.to_owned())
+            };
+            let message = Message {
+                title: "Flowdeck 알림 테스트",
+                body: "이 알림이 보이면 휴대폰 알림이 정상적으로 동작합니다.",
+            };
+            deliver(sender, access, &subscription, &message, &subject)
+                .await
+                .map_err(|message| WebError::new(StatusCode::BAD_GATEWAY, message))?;
+            Ok(json_response(StatusCode::OK, json!({"ok": true})))
+        }
+        _ => Err(WebError::new(
+            StatusCode::NOT_FOUND,
+            "요청한 페이지를 찾을 수 없습니다.",
+        )),
+    }
+}
+
+async fn empty_request(headers: &HeaderMap, body: Incoming) -> WebResult<()> {
+    let input: Value = read_json(headers, body).await?;
+    if input.as_object().is_none_or(|fields| !fields.is_empty()) {
+        return Err(WebError::new(StatusCode::BAD_REQUEST, "요청 내용을 확인하세요."));
+    }
+    Ok(())
 }
 
 fn terminal_forbidden() -> WebError {
@@ -597,6 +700,14 @@ fn asset(path: &str) -> WebResult<WebResponse> {
         "/terminal.js" => (
             "text/javascript; charset=utf-8",
             Bytes::from_static(TERMINAL.as_bytes()),
+        ),
+        "/push.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(PUSH.as_bytes()),
+        ),
+        "/sw.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(WORKER.as_bytes()),
         ),
         "/xterm.js" => (
             "text/javascript; charset=utf-8",

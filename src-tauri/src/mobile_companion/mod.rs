@@ -1,10 +1,12 @@
 mod access;
+mod push;
 mod http;
 mod tailscale;
 mod tasks;
 mod terminal;
 
 use access::{Access, PairingView, https_origin};
+use push::{Delivery, Message, Sender, Subscription};
 use serde::Serialize;
 use std::{
     io::ErrorKind,
@@ -30,6 +32,7 @@ struct Running {
     task: JoinHandle<()>,
     network: Arc<Mutex<Network>>,
     serve: Option<JoinHandle<()>>,
+    push: Option<Arc<Sender>>,
 }
 
 impl Drop for Running {
@@ -50,6 +53,7 @@ pub struct MobileStatus {
     origin: Option<String>,
     paired: bool,
     terminal: bool,
+    push: bool,
     pairing: Option<PairingView>,
     network: Option<Network>,
     retry_available: bool,
@@ -93,6 +97,7 @@ fn status(current: Option<&Running>) -> MobileStatus {
                 origin: access.origin().map(str::to_owned),
                 paired: access.paired(),
                 terminal: access.terminal(),
+                push: access.push().is_some(),
                 pairing: access.pairing().cloned(),
                 network: Some(current.network.lock().unwrap().clone()),
                 retry_available: current.serve.as_ref().is_none_or(JoinHandle::is_finished),
@@ -104,10 +109,60 @@ fn status(current: Option<&Running>) -> MobileStatus {
             origin: None,
             paired: false,
             terminal: false,
+            push: false,
             pairing: None,
             network: None,
             retry_available: false,
         },
+    }
+}
+
+/// Sends an alert to the paired phone, if it asked for notifications. Never blocks the caller.
+pub fn alert(app: &AppHandle, title: &str, body: &str) {
+    let Some(companion) = app.try_state::<MobileCompanion>() else {
+        return;
+    };
+    let target = {
+        let running = companion.0.lock().unwrap();
+        running
+            .as_ref()
+            .filter(|current| !current.task.is_finished())
+            .and_then(|current| {
+                let sender = current.push.clone()?;
+                let access = current.access.lock().unwrap();
+                let subscription = access.push()?.clone();
+                let subject = access.origin()?.to_owned();
+                Some((sender, current.access.clone(), subscription, subject))
+            })
+    };
+    let Some((sender, access, subscription, subject)) = target else {
+        return;
+    };
+    let (title, body) = (title.to_owned(), body.to_owned());
+    tauri::async_runtime::spawn(async move {
+        let message = Message {
+            title: &title,
+            body: &body,
+        };
+        if let Err(error) = deliver(&sender, &access, &subscription, &message, &subject).await {
+            tracing::warn!(%error, "mobile push");
+        }
+    });
+}
+
+async fn deliver(
+    sender: &Sender,
+    access: &Mutex<Access>,
+    subscription: &Subscription,
+    message: &Message<'_>,
+    subject: &str,
+) -> Result<(), String> {
+    match sender.send(subscription, message, subject).await? {
+        Delivery::Sent => Ok(()),
+        Delivery::Gone => {
+            access.lock().unwrap().drop_push(&subscription.endpoint);
+            Err("휴대폰 알림 구독이 만료되었습니다. 휴대폰에서 알림을 다시 켜세요.".into())
+        }
     }
 }
 
@@ -165,21 +220,31 @@ fn start_listener(app: &AppHandle) -> Result<Running, String> {
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
     let listener = TcpListener::from_std(listener).map_err(|error| error.to_string())?;
-    let access = match app.path().app_data_dir() {
-        Ok(directory) => Access::with_store(
-            port,
-            directory.join("mobile-companion").join("session.json"),
-        ),
-        Err(_) => Access::new(port),
+    let store = app.path().app_data_dir().ok().map(|dir| dir.join("mobile-companion"));
+    let access = match &store {
+        Some(store) => Access::with_store(port, store.join("session.json")),
+        None => Access::new(port),
     };
+    let push = store.and_then(|store| {
+        Sender::load(&store.join("push-key"))
+            .inspect_err(|error| tracing::warn!(%error, "mobile push key"))
+            .ok()
+            .map(Arc::new)
+    });
     let access = Arc::new(Mutex::new(access));
-    let task = tokio::spawn(http::serve(listener, access.clone(), app.clone()));
+    let task = tokio::spawn(http::serve(
+        listener,
+        access.clone(),
+        push.clone(),
+        app.clone(),
+    ));
     Ok(Running {
         port,
         access,
         task,
         network: Arc::new(Mutex::new(Network::Connecting)),
         serve: None,
+        push,
     })
 }
 
