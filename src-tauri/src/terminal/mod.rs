@@ -106,7 +106,7 @@ impl TerminalManager {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start(
+    pub(crate) fn start(
         &self,
         repository_id: &str,
         cwd: &Path,

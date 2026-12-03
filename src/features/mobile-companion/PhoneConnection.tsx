@@ -130,7 +130,7 @@ function PhoneConnectionPanel() {
   }
 
   const status = view?.status
-  const { running, localUrl, origin, paired, pairing, network, retryAvailable } = status ?? {}
+  const { running, localUrl, origin, paired, terminal, pairing, network, retryAvailable } = status ?? {}
   const remaining = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000)) : 0
   const validCode = pairing && remaining > 0 ? pairing.code : null
   const pairingLink = validCode && origin ? new URL(`/#pair=${validCode}`, origin).href : null
@@ -195,6 +195,18 @@ function PhoneConnectionPanel() {
           </div>}
           {paired ? (
             <>
+              <label className="phone-connection-terminal">
+                <input type="checkbox" checked={Boolean(terminal)} disabled={pending}
+                  onChange={(event) => {
+                    const allowed = event.currentTarget.checked
+                    void change(() => mobileCompanionApi.setTerminal(allowed),
+                      allowed ? '휴대폰에서 터미널을 사용할 수 있습니다.' : '휴대폰 터미널을 끄고 열린 셸을 종료했습니다.')
+                  }} />
+                <span>
+                  <strong>휴대폰에서 터미널 사용</strong>
+                  <span className="muted">켜면 연결된 휴대폰이 이 Mac에서 셸을 열고 명령을 실행할 수 있습니다. 끄거나 연결을 해제하면 휴대폰에서 연 셸이 모두 종료됩니다.</span>
+                </span>
+              </label>
               <button type="button" className="normal-button" onClick={() => void change(mobileCompanionApi.revoke)} disabled={pending}>기기 연결 해제</button>
             </>
           ) : (

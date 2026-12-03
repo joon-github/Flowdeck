@@ -157,6 +157,44 @@ pub fn overview(app: &AppHandle) -> Result<Overview, String> {
     Ok(workspace_overview(&manager, &workspace))
 }
 
+pub fn terminal_places(app: &AppHandle) -> Vec<super::terminal::Place> {
+    let workspace = app.state::<Workspace>();
+    let path_env = workspace.path_env().to_owned();
+    let mut repositories: Vec<_> = workspace
+        .repositories
+        .read()
+        .unwrap()
+        .values()
+        .map(|registered| registered.snapshot())
+        .collect();
+    repositories.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|home| home.is_absolute() && home.is_dir())
+        .map(|cwd| super::terminal::Place {
+            id: super::terminal::HOME_PLACE.into(),
+            name: "홈 폴더".into(),
+            cwd,
+            path_env: path_env.clone(),
+        });
+    home.into_iter()
+        .chain(repositories.into_iter().map(|repository| {
+            super::terminal::Place {
+                id: repository.id.clone(),
+                name: visible_text(
+                    &repository.name,
+                    &private_paths(&repository, &repository.root_path),
+                )
+                .chars()
+                .take(100)
+                .collect(),
+                cwd: repository.root_path.clone(),
+                path_env: path_env.clone(),
+            }
+        }))
+        .collect()
+}
+
 fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
     let repositories: Vec<_> = workspace
         .repositories

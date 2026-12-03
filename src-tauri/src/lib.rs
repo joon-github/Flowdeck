@@ -72,6 +72,7 @@ pub fn run() {
             });
             app.manage(Workspace::new());
             app.manage(mobile_companion::MobileCompanion::default());
+            app.manage(mobile_companion::MobileTerminals::default());
             match app
                 .path()
                 .app_data_dir()
@@ -111,6 +112,7 @@ pub fn run() {
             mobile_companion::mobile_companion_open_tailscale,
             mobile_companion::mobile_companion_pair,
             mobile_companion::mobile_companion_revoke,
+            mobile_companion::mobile_companion_set_terminal,
             mobile_companion::mobile_companion_stop,
             commands::agent_review::agent_review_load,
             commands::agent_review::agent_review_save,
@@ -245,6 +247,7 @@ pub fn run() {
                 tauri::async_runtime::block_on(
                     handle.state::<mobile_companion::MobileCompanion>().close(),
                 );
+                handle.state::<mobile_companion::MobileTerminals>().close_all();
                 if let Some(manager) = managed {
                     manager.shutdown();
                 }

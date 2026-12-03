@@ -99,3 +99,8 @@
 @media (max-width: 450px) {
   .workspace-dialog.phone-connection-dialog { padding-inline: 14px; }
 }
+
+.phone-connection-terminal { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.phone-connection-terminal input { flex: none; margin-top: 3px; }
+.phone-connection-terminal > span { display: grid; gap: 3px; min-width: 0; }
+.phone-connection-terminal strong { font-weight: 600; }

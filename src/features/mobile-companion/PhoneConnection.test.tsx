@@ -15,13 +15,14 @@ function serve(initial: MobileCompanionStatus, started: MobileCompanionStatus = 
   running: true, localUrl, paired: false, network: { state: 'error', message: 'Tailscale 연결을 확인하세요.' },
 }) {
   let status = initial
-  native.invoke.mockImplementation(async (command: string, args?: { origin: string }) => {
+  native.invoke.mockImplementation(async (command: string, args?: { origin?: string; allowed?: boolean }) => {
     switch (command) {
       case 'mobile_companion_status': return status
       case 'mobile_companion_start': return status = started
       case 'mobile_companion_set_origin': return status = { ...status, origin: args?.origin, network: { state: 'manual' } }
       case 'mobile_companion_pair': return status = { ...status, pairing: { code: 'ABCD-1234', expiresAt: Date.now() + 300_000 } }
-      case 'mobile_companion_revoke': return status = { ...status, paired: false, pairing: null }
+      case 'mobile_companion_revoke': return status = { ...status, paired: false, terminal: false, pairing: null }
+      case 'mobile_companion_set_terminal': return status = { ...status, terminal: args?.allowed }
       case 'mobile_companion_stop': return status = { running: false, paired: false }
       case 'mobile_companion_open_approval':
       case 'mobile_companion_open_tailscale': return undefined
@@ -110,6 +111,22 @@ describe('모바일 연결', () => {
     await act(async () => { fireEvent.click(dialog.getByRole('button', { name: '기기 연결 해제' })) })
     expect(dialog.queryByText('휴대폰 연결됨')).toBeNull()
     expect(dialog.getByRole('button', { name: '연결 코드 생성' })).toBeTruthy()
+  })
+
+  it('연결된 휴대폰의 터미널 사용은 기본으로 꺼져 있고 PC에서 켜고 끌 수 있다', async () => {
+    serve({ running: true, localUrl, origin, paired: true, terminal: false, pairing: null })
+    const { user, dialog } = await openConnection()
+    const toggle = await dialog.findByRole('checkbox', { name: /휴대폰에서 터미널 사용/ }) as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+
+    await user.click(toggle)
+    expect(native.invoke).toHaveBeenCalledWith('mobile_companion_set_terminal', { allowed: true })
+    expect(await dialog.findByText('휴대폰에서 터미널을 사용할 수 있습니다.')).toBeTruthy()
+    expect(toggle.checked).toBe(true)
+
+    await user.click(toggle)
+    expect(native.invoke).toHaveBeenCalledWith('mobile_companion_set_terminal', { allowed: false })
+    expect(await dialog.findByText('휴대폰 터미널을 끄고 열린 셸을 종료했습니다.')).toBeTruthy()
   })
 
   it('만료된 코드가 서버 상태에서 사라져도 더 이상 표시하지 않는다', async () => {

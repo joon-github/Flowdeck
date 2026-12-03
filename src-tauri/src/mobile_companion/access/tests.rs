@@ -103,3 +103,121 @@ fn only_a_bare_tailscale_https_origin_can_be_configured() {
         assert!(https_origin(invalid).is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn terminal_permission_needs_a_paired_phone_and_ends_with_the_pairing() {
+    let mut access = Access::new(37645);
+    assert!(access.set_terminal(true).is_err());
+    assert_eq!(access.terminal_epoch(), None);
+
+    let phone = access.browser(&local_headers()).unwrap();
+    let code = access.rotate().code.clone();
+    access.pair(&phone, &code).unwrap();
+    assert_eq!(
+        access.terminal_epoch(),
+        None,
+        "pairing alone does not allow a shell"
+    );
+    access.set_terminal(true).unwrap();
+    let allowed = access.terminal_epoch().unwrap();
+
+    access.set_terminal(false).unwrap();
+    assert_eq!(access.terminal_epoch(), None);
+    access.set_terminal(true).unwrap();
+    let again = access.terminal_epoch().unwrap();
+    assert_ne!(allowed, again, "re-allowing does not revive earlier shells");
+
+    access.revoke();
+    assert_eq!(access.terminal_epoch(), None);
+    let code = access.rotate().code.clone();
+    access.pair(&phone, &code).unwrap();
+    assert_eq!(
+        access.terminal_epoch(),
+        None,
+        "a new pairing starts without terminal access"
+    );
+}
+
+const SERVE_ORIGIN: &str = "https://flowdeck.example.ts.net:8443";
+
+fn paired_store(file: &std::path::Path) -> (Browser, String) {
+    let mut access = Access::with_store(37645, file.to_path_buf());
+    access.set_origin(Some(SERVE_ORIGIN.into()));
+    let phone = access
+        .browser(&remote_headers(Some("owner@example.com")))
+        .unwrap();
+    let code = access.rotate().code.clone();
+    let token = access.pair(&phone, &code).unwrap();
+    access.shutdown();
+    (phone, token)
+}
+
+#[test]
+fn a_paired_phone_survives_a_server_restart_at_the_same_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mobile-companion").join("session.json");
+    let (phone, token) = paired_store(&file);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !saved.contains(&token),
+        "only a hash of the cookie is stored"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    let mut restarted = Access::with_store(37645, file.clone());
+    assert!(
+        !restarted.authenticated(&phone, &token),
+        "nothing is trusted before the address is known"
+    );
+    restarted.set_origin(Some(SERVE_ORIGIN.into()));
+    assert!(restarted.authenticated(&phone, &token));
+    assert!(!restarted.authenticated(&phone, &"0".repeat(32)));
+    let other = restarted
+        .browser(&remote_headers(Some("other@example.com")))
+        .unwrap();
+    assert!(!restarted.authenticated(&other, &token));
+    assert_eq!(
+        restarted.terminal_epoch(),
+        None,
+        "terminal access is not restored"
+    );
+
+    restarted.set_origin(None);
+    assert!(!restarted.authenticated(&phone, &token));
+    restarted.set_origin(Some(SERVE_ORIGIN.into()));
+    assert!(
+        restarted.authenticated(&phone, &token),
+        "a dropped route keeps the saved phone"
+    );
+
+    restarted.revoke();
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_changed_address_or_expired_session_forgets_the_saved_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("session.json");
+    let (phone, token) = paired_store(&file);
+    let mut moved = Access::with_store(37645, file.clone());
+    moved.set_origin(Some("https://flowdeck.example.ts.net:9443".into()));
+    assert!(!moved.paired());
+    assert!(!file.exists());
+
+    let (_, _) = paired_store(&file);
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["expiresAt"] = serde_json::json!(crate::repository::timestamp() - 1);
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let mut expired = Access::with_store(37645, file.clone());
+    expired.set_origin(Some(SERVE_ORIGIN.into()));
+    assert!(!expired.authenticated(&phone, &token));
+    assert!(!file.exists());
+}

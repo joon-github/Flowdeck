@@ -326,3 +326,137 @@ it('requires an explicit worktree selection when more than one is available', as
   fireEvent.change(project, { target: { value: 'two' } })
   expect(send.disabled).toBe(false)
 })
+
+class FakeTerminal {
+  constructor() {
+    this.cols = 50
+    this.rows = 18
+    this.output = ''
+    FakeTerminal.last = this
+  }
+  loadAddon() {}
+  open(node) { this.node = node }
+  onData(handler) { this.type = handler }
+  write(bytes) { this.output += new TextDecoder().decode(bytes) }
+  reset() { this.output = '' }
+  resize(cols, rows) { Object.assign(this, { cols, rows }) }
+  focus() {}
+}
+
+class FakeFit {
+  proposeDimensions() { return FakeFit.size }
+  fit() {}
+}
+FakeFit.size = { cols: 50, rows: 18 }
+
+function openWithTerminal(fetch) {
+  vi.stubGlobal('Terminal', FakeTerminal)
+  vi.stubGlobal('FitAddon', { FitAddon: FakeFit })
+  vi.stubGlobal('requestAnimationFrame', (callback) => setTimeout(callback, 0))
+  const markup = new DOMParser().parseFromString(readFileSync(resolve(assets, 'index.html'), 'utf8'), 'text/html')
+  document.body.replaceChildren(...markup.body.childNodes)
+  vi.stubGlobal('fetch', fetch)
+  window.eval(readFileSync(resolve(assets, 'chat.js'), 'utf8'))
+  window.eval(readFileSync(resolve(assets, 'terminal.js'), 'utf8'))
+  window.eval(readFileSync(resolve(assets, 'app.js'), 'utf8'))
+}
+
+function terminalServer({ allowed = true, chunks = [] } = {}) {
+  const posts = []
+  const state = { allowed, sessions: [] }
+  const fetch = vi.fn(async (url, options = {}) => {
+    if (url === '/api/overview') return json({ tasks: [], requests: [], projects: [] })
+    if (url === '/api/terminal') {
+      return json(state.allowed
+        ? { allowed: true, places: [{ id: 'home', name: '홈 폴더' }, { id: 'repo', name: 'Flowdeck' }], sessions: state.sessions }
+        : { allowed: false })
+    }
+    if (url.startsWith('/api/terminal/output')) {
+      const next = chunks.shift()
+      if (next) return json(next)
+      return new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
+    }
+    if (options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      posts.push([url, body])
+      if (url === '/api/terminal/open') {
+        const session = { id: 'shell-1', placeId: body.place, placeName: '홈 폴더', title: 'zsh', status: 'running' }
+        state.sessions = [session]
+        return json(session)
+      }
+      if (url === '/api/terminal/close') state.sessions = []
+      return json({ ok: true })
+    }
+    throw new Error(url)
+  })
+  return { fetch, posts, state }
+}
+
+const encode = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+
+it('asks the desktop for permission before the phone can open a shell', async () => {
+  const server = terminalServer({ allowed: false })
+  openWithTerminal(server.fetch)
+  fireEvent.click(await screen.findByRole('button', { name: '터미널' }))
+
+  expect(await screen.findByRole('heading', { name: '터미널 사용이 꺼져 있습니다' })).toBeTruthy()
+  expect(server.posts).toEqual([])
+
+  server.state.allowed = true
+  fireEvent.click(screen.getByRole('button', { name: '다시 확인' }))
+  expect(await screen.findByRole('button', { name: 'Flowdeck' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '홈 폴더' })).toBeTruthy()
+})
+
+it('opens a shell, streams its output and sends typed and special keys', async () => {
+  const server = terminalServer({
+    chunks: [{ data: encode('준비됨 $ '), offset: 13, reset: false, status: 'running', title: 'zsh' }],
+  })
+  openWithTerminal(server.fetch)
+  fireEvent.click(await screen.findByRole('button', { name: '터미널' }))
+  fireEvent.click(await screen.findByRole('button', { name: '홈 폴더' }))
+
+  await waitFor(() => expect(FakeTerminal.last.output).toBe('준비됨 $ '))
+  expect(server.posts[0]).toEqual(['/api/terminal/open', { place: 'home', cols: 50, rows: 18 }])
+  expect(screen.getByRole('tab', { name: /홈 폴더/ }).getAttribute('aria-selected')).toBe('true')
+
+  FakeTerminal.last.type('ls -la\r')
+  fireEvent.click(screen.getByRole('button', { name: 'Ctrl' }))
+  FakeTerminal.last.type('c')
+  fireEvent.click(screen.getByRole('button', { name: '위' }))
+  await waitFor(() => expect(server.posts.filter(([url]) => url === '/api/terminal/input').map(([, body]) => body.data).join(''))
+    .toBe('ls -la\r\x03\x1b[A'))
+  expect(screen.getByRole('button', { name: 'Ctrl' }).getAttribute('aria-pressed')).toBe('false')
+})
+
+it('fills the available height with rows instead of keeping the default size', async () => {
+  FakeFit.size = { cols: 50, rows: 18 }
+  const server = terminalServer({
+    chunks: [{ data: encode('$ '), offset: 2, reset: false, status: 'running', title: 'zsh' }],
+  })
+  openWithTerminal(server.fetch)
+  fireEvent.click(await screen.findByRole('button', { name: '터미널' }))
+  FakeFit.size = { cols: 50, rows: 40 }
+  fireEvent.click(await screen.findByRole('button', { name: '홈 폴더' }))
+
+  await waitFor(() => expect(server.posts.find(([url]) => url === '/api/terminal/resize'))
+    .toEqual(['/api/terminal/resize', { id: 'shell-1', cols: 50, rows: 40 }]))
+  expect(FakeTerminal.last.rows).toBe(40)
+  FakeFit.size = { cols: 50, rows: 18 }
+})
+
+it('shows how the shell ended and lets the phone close it', async () => {
+  const server = terminalServer({
+    chunks: [{ data: encode('bye\r\n'), offset: 5, reset: false, status: 'exited', title: 'zsh', code: 0 }],
+  })
+  openWithTerminal(server.fetch)
+  fireEvent.click(await screen.findByRole('button', { name: '터미널' }))
+  fireEvent.click(await screen.findByRole('button', { name: '홈 폴더' }))
+
+  expect(await screen.findByText('셸이 종료되었습니다. 종료 코드 0')).toBeTruthy()
+  expect(screen.getByRole('toolbar', { hidden: true }).hidden).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: '닫기' }))
+
+  await waitFor(() => expect(server.posts.at(-1)).toEqual(['/api/terminal/close', { id: 'shell-1' }]))
+  expect(await screen.findByRole('heading', { name: '어디에서 셸을 열까요?' })).toBeTruthy()
+})

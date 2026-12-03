@@ -22,6 +22,7 @@
   const promptError = byId('prompt-error')
   const home = byId('home-view')
   const agent = byId('agent-view')
+  const terminalView = byId('terminal-view')
   const chatScroll = byId('chat-scroll')
   const chatMessages = byId('chat-messages')
   const chatPreview = byId('chat-preview')
@@ -36,6 +37,7 @@
   const deleteCancel = byId('delete-cancel')
   const deleteSubmit = byId('delete-submit')
   const deleteError = byId('delete-error')
+  const terminal = window.FlowdeckTerminal?.create({ api, onUnauthorized: () => sessionExpired() })
   const promptDrafts = new Map()
   const connectionError = 'PC에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.'
   const taskRows = new Map()
@@ -149,6 +151,7 @@
     renderRequests(currentOverview)
     renderTasks(currentOverview.tasks)
     stopChatFeed()
+    terminal?.reset()
     closeSheet()
     sheetTasks.replaceChildren()
     sheetTaskSignature = ''
@@ -231,11 +234,12 @@
   }
 
   function setScreenStyle() {
-    const inAgent = screen === 'agent'
-    home.hidden = inAgent
-    agent.hidden = !inAgent
-    document.body.classList.toggle('show-agent', inAgent && !dashboard.hidden)
-    for (const name of ['home', 'agent']) {
+    home.hidden = screen !== 'home'
+    agent.hidden = screen !== 'agent'
+    terminalView.hidden = screen !== 'terminal'
+    document.body.classList.toggle('show-agent', screen !== 'home' && !dashboard.hidden)
+    document.body.classList.toggle('show-terminal', screen === 'terminal' && !dashboard.hidden)
+    for (const name of ['home', 'agent', 'terminal']) {
       const tab = byId(`nav-${name}`)
       if (name === screen) tab.setAttribute('aria-current', 'page')
       else tab.removeAttribute('aria-current')
@@ -264,9 +268,14 @@
     renderRequests(currentOverview)
     renderComposer()
     renderChatHeader()
+    if (next === 'terminal') terminal?.show()
+    else terminal?.hide()
     if (next === 'agent') {
       byId('agent-title').focus({ preventScroll: true })
       startChatFeed()
+    } else if (next === 'terminal') {
+      stopChatFeed()
+      byId('terminal-title').focus({ preventScroll: true })
     } else {
       stopChatFeed()
       byId('dashboard-title').focus({ preventScroll: true })
@@ -805,6 +814,7 @@
   byId('home-new').addEventListener('click', () => openTask(null))
   byId('nav-home').addEventListener('click', () => showScreen('home'))
   byId('nav-agent').addEventListener('click', () => showScreen('agent'))
+  byId('nav-terminal').addEventListener('click', () => showScreen('terminal'))
   byId('task-picker').addEventListener('click', openSheet)
   byId('sheet-close').addEventListener('click', () => { if (!deletingTask) closeSheet() })
   byId('sheet-new').addEventListener('click', () => openTask(null))
@@ -958,12 +968,16 @@
 
   function updateViewport() {
     const viewport = window.visualViewport
-    if (!viewport || screen !== 'agent') {
+    if (!viewport || screen === 'home') {
       document.body.classList.remove('keyboard-open')
       return
     }
     document.documentElement.style.setProperty('--mobile-viewport', `${viewport.height}px`)
     document.body.classList.toggle('keyboard-open', document.documentElement.clientHeight - viewport.height > 130)
+    if (screen === 'terminal') {
+      requestAnimationFrame(() => terminal?.resize())
+      return
+    }
     renderComposer()
     if (nearLatest()) scrollLatest()
   }
@@ -971,10 +985,13 @@
   window.visualViewport?.addEventListener('resize', updateViewport)
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') stopChatFeed()
-    else {
+    if (document.visibilityState === 'hidden') {
+      stopChatFeed()
+      terminal?.hide()
+    } else {
       void refreshWhileVisible()
       startChatFeed()
+      if (screen === 'terminal' && !dashboard.hidden) terminal?.show()
     }
   })
   setInterval(refreshWhileVisible, 4500)

@@ -1,6 +1,10 @@
 use super::{
     access::{Access, Browser, PairError, SESSION_COOKIE, SESSION_TTL},
     tasks::{self, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest},
+    terminal::{
+        CloseRequest, InputRequest, MobileTerminals, OpenRequest, Place, PlaceSummary,
+        ResizeRequest,
+    },
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -30,13 +34,19 @@ const INDEX: &str = include_str!("../../../src/features/mobile-companion/web/ind
 const CSS: &str = include_str!("../../../src/features/mobile-companion/web/app.css");
 const JS: &str = include_str!("../../../src/features/mobile-companion/web/app.js");
 const CHAT: &str = include_str!("../../../src/features/mobile-companion/web/chat.js");
+const TERMINAL: &str = include_str!("../../../src/features/mobile-companion/web/terminal.js");
+const XTERM_JS: &str = include_str!("../../../node_modules/@xterm/xterm/lib/xterm.js");
+const XTERM_FIT: &str = include_str!("../../../node_modules/@xterm/addon-fit/lib/addon-fit.js");
+const XTERM_CSS: &str = include_str!("../../../node_modules/@xterm/xterm/css/xterm.css");
 const MANIFEST: &str =
     include_str!("../../../src/features/mobile-companion/web/manifest.webmanifest");
 const ICON: &[u8] = include_bytes!("../../icons/icon.png");
 const MAX_REQUEST_BYTES: usize = 20 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 const BODY_TIMEOUT: Duration = Duration::from_secs(5);
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const LONG_POLL: Duration = Duration::from_secs(12);
+// xterm.js injects its own <style> elements for the terminal theme; scripts stay 'self' only.
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 type WebResponse = Response<Full<Bytes>>;
 type WebResult<T> = Result<T, WebError>;
@@ -82,7 +92,18 @@ pub trait Backend: Send + Sync + 'static {
     fn respond(&self, request: ResponseRequest) -> Result<(), String>;
     fn submit_prompt(&self, request: PromptRequest) -> Result<String, String>;
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String>;
+    fn terminals(&self) -> Option<&MobileTerminals> {
+        None
+    }
+    fn terminal_places(&self) -> Vec<PlaceSummary> {
+        Vec::new()
+    }
+    fn terminal_place(&self, _id: &str) -> Result<Place, String> {
+        Err(PLACE_MISSING.into())
+    }
 }
+
+const PLACE_MISSING: &str = "터미널을 열 위치를 찾을 수 없습니다.";
 
 impl Backend for AppHandle {
     fn overview(&self) -> Result<Value, String> {
@@ -111,6 +132,29 @@ impl Backend for AppHandle {
 
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String> {
         tasks::delete_task(self, request)
+    }
+
+    fn terminals(&self) -> Option<&MobileTerminals> {
+        use tauri::Manager as _;
+        self.try_state::<MobileTerminals>()
+            .map(|state| state.inner())
+    }
+
+    fn terminal_places(&self) -> Vec<PlaceSummary> {
+        tasks::terminal_places(self)
+            .into_iter()
+            .map(|place| PlaceSummary {
+                id: place.id,
+                name: place.name,
+            })
+            .collect()
+    }
+
+    fn terminal_place(&self, id: &str) -> Result<Place, String> {
+        tasks::terminal_places(self)
+            .into_iter()
+            .find(|place| place.id == id)
+            .ok_or_else(|| PLACE_MISSING.into())
     }
 }
 
@@ -214,6 +258,9 @@ async fn route(
     if !access.lock().unwrap().authenticated(&browser, token) {
         return Err(WebError::unauthorized());
     }
+    if path == "/api/terminal" || path.starts_with("/api/terminal/") {
+        return terminal_route(&parts, body, &access, &browser, token, backend).await;
+    }
     match (&parts.method, path) {
         (&Method::GET, "/api/overview") => Ok(json_response(
             StatusCode::OK,
@@ -222,7 +269,7 @@ async fn route(
         (&Method::GET, "/api/output") => {
             let (query, cursor) = output_query(parts.uri.query())?;
             let mut updates = cursor.since.as_ref().and_then(|_| backend.chat_updates());
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            let deadline = tokio::time::Instant::now() + LONG_POLL;
             loop {
                 if !access.lock().unwrap().authenticated(&browser, token) {
                     return Err(WebError::unauthorized());
@@ -304,6 +351,10 @@ async fn route(
                 return Err(WebError::unauthorized());
             }
             state.revoke();
+            drop(state);
+            if let Some(terminals) = backend.terminals() {
+                terminals.close_all();
+            }
             Ok(with_cookie(
                 json_response(StatusCode::OK, json!({"ok": true})),
                 &browser,
@@ -315,6 +366,133 @@ async fn route(
             "요청한 페이지를 찾을 수 없습니다.",
         )),
     }
+}
+
+fn terminal_forbidden() -> WebError {
+    WebError::new(
+        StatusCode::FORBIDDEN,
+        "PC의 모바일 연결 창에서 휴대폰 터미널 사용을 허용하세요.",
+    )
+}
+
+// Returns the terminal epoch only while the phone is still paired and allowed.
+fn terminal_epoch(access: &Mutex<Access>, browser: &Browser, token: &str) -> WebResult<u64> {
+    let state = access.lock().unwrap();
+    if !state.authenticated(browser, token) {
+        return Err(WebError::unauthorized());
+    }
+    state.terminal_epoch().ok_or_else(terminal_forbidden)
+}
+
+async fn terminal_route(
+    parts: &hyper::http::request::Parts,
+    body: Incoming,
+    access: &Mutex<Access>,
+    browser: &Browser,
+    token: &str,
+    backend: &impl Backend,
+) -> WebResult<WebResponse> {
+    let path = parts.uri.path();
+    if parts.method == Method::GET && path == "/api/terminal" {
+        let epoch = {
+            let state = access.lock().unwrap();
+            if !state.authenticated(browser, token) {
+                return Err(WebError::unauthorized());
+            }
+            state.terminal_epoch()
+        };
+        let Some(epoch) = epoch else {
+            return Ok(json_response(StatusCode::OK, json!({"allowed": false})));
+        };
+        let terminals = backend.terminals().ok_or_else(terminal_forbidden)?;
+        return Ok(json_response(
+            StatusCode::OK,
+            json!({
+                "allowed": true,
+                "places": backend.terminal_places(),
+                "sessions": terminals.list(epoch),
+            }),
+        ));
+    }
+    if parts.method == Method::GET && path == "/api/terminal/output" {
+        let (id, offset) = terminal_query(parts.uri.query())?;
+        let deadline = tokio::time::Instant::now() + LONG_POLL;
+        loop {
+            let epoch = terminal_epoch(access, browser, token)?;
+            let terminals = backend.terminals().ok_or_else(terminal_forbidden)?;
+            let (chunk, mut updates) = terminals.read(epoch, &id, offset).map_err(agent_error)?;
+            if !chunk.is_empty() {
+                return Ok(json_response(StatusCode::OK, json!(chunk)));
+            }
+            // Wake at least every second so a revoked phone loses the stream promptly.
+            let slice = deadline.min(tokio::time::Instant::now() + Duration::from_secs(1));
+            let woke = tokio::time::timeout_at(slice, updates.changed()).await;
+            if matches!(woke, Ok(Err(_))) || (woke.is_err() && slice == deadline) {
+                terminal_epoch(access, browser, token)?;
+                return Ok(json_response(StatusCode::OK, json!(chunk)));
+            }
+        }
+    }
+    if parts.method != Method::POST {
+        return Err(not_found());
+    }
+    macro_rules! act {
+        ($request:ty, |$terminals:ident, $epoch:ident, $input:ident| $action:expr) => {{
+            let $input: $request = read_json(&parts.headers, body).await?;
+            let $epoch = terminal_epoch(access, browser, token)?;
+            let $terminals = backend.terminals().ok_or_else(terminal_forbidden)?;
+            $action.map_err(agent_error)
+        }};
+    }
+    let result = match path {
+        "/api/terminal/open" => act!(OpenRequest, |terminals, epoch, input| {
+            if input.place.len() > 128 {
+                return Err(WebError::new(StatusCode::BAD_REQUEST, PLACE_MISSING));
+            }
+            backend
+                .terminal_place(&input.place)
+                .and_then(|place| terminals.open(epoch, place, input.cols, input.rows))
+                .map(|session| json!(session))
+        }),
+        "/api/terminal/input" => act!(InputRequest, |terminals, epoch, input| terminals
+            .write(epoch, &input)
+            .map(|()| json!({"ok": true}))),
+        "/api/terminal/resize" => act!(ResizeRequest, |terminals, epoch, input| terminals
+            .resize(epoch, &input)
+            .map(|()| json!({"ok": true}))),
+        "/api/terminal/close" => act!(CloseRequest, |terminals, epoch, input| terminals
+            .close(epoch, &input)
+            .map(|()| json!({"ok": true}))),
+        _ => return Err(not_found()),
+    }?;
+    Ok(json_response(StatusCode::OK, result))
+}
+
+fn terminal_query(raw: Option<&str>) -> WebResult<(String, u64)> {
+    let bad = || WebError::new(StatusCode::BAD_REQUEST, "터미널을 선택하세요.");
+    let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
+    url.set_query(raw);
+    let (mut id, mut offset) = (None, None);
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "id" if id.is_none()
+                && !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') =>
+            {
+                id = Some(value.into_owned())
+            }
+            "offset" if offset.is_none() => offset = Some(value.parse().map_err(|_| bad())?),
+            _ => return Err(bad()),
+        }
+    }
+    Ok((id.ok_or_else(bad)?, offset.ok_or_else(bad)?))
+}
+
+fn not_found() -> WebError {
+    WebError::new(StatusCode::NOT_FOUND, "요청한 페이지를 찾을 수 없습니다.")
 }
 
 async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Incoming) -> WebResult<T> {
@@ -415,6 +593,22 @@ fn asset(path: &str) -> WebResult<WebResponse> {
         "/chat.js" => (
             "text/javascript; charset=utf-8",
             Bytes::from_static(CHAT.as_bytes()),
+        ),
+        "/terminal.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(TERMINAL.as_bytes()),
+        ),
+        "/xterm.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(XTERM_JS.as_bytes()),
+        ),
+        "/xterm-fit.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(XTERM_FIT.as_bytes()),
+        ),
+        "/xterm.css" => (
+            "text/css; charset=utf-8",
+            Bytes::from_static(XTERM_CSS.as_bytes()),
         ),
         "/manifest.webmanifest" => (
             "application/manifest+json; charset=utf-8",

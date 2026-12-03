@@ -2,6 +2,7 @@ mod access;
 mod http;
 mod tailscale;
 mod tasks;
+mod terminal;
 
 use access::{Access, PairingView, https_origin};
 use serde::Serialize;
@@ -15,6 +16,8 @@ use tailscale::Network;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{net::TcpListener, task::JoinHandle};
+
+pub use terminal::MobileTerminals;
 
 const DEFAULT_PORT: u16 = 37645;
 
@@ -46,6 +49,7 @@ pub struct MobileStatus {
     local_url: Option<String>,
     origin: Option<String>,
     paired: bool,
+    terminal: bool,
     pairing: Option<PairingView>,
     network: Option<Network>,
     retry_available: bool,
@@ -88,6 +92,7 @@ fn status(current: Option<&Running>) -> MobileStatus {
                 local_url: Some(format!("http://127.0.0.1:{}", current.port)),
                 origin: access.origin().map(str::to_owned),
                 paired: access.paired(),
+                terminal: access.terminal(),
                 pairing: access.pairing().cloned(),
                 network: Some(current.network.lock().unwrap().clone()),
                 retry_available: current.serve.as_ref().is_none_or(JoinHandle::is_finished),
@@ -98,6 +103,7 @@ fn status(current: Option<&Running>) -> MobileStatus {
             local_url: None,
             origin: None,
             paired: false,
+            terminal: false,
             pairing: None,
             network: None,
             retry_available: false,
@@ -159,7 +165,14 @@ fn start_listener(app: &AppHandle) -> Result<Running, String> {
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
     let listener = TcpListener::from_std(listener).map_err(|error| error.to_string())?;
-    let access = Arc::new(Mutex::new(Access::new(port)));
+    let access = match app.path().app_data_dir() {
+        Ok(directory) => Access::with_store(
+            port,
+            directory.join("mobile-companion").join("session.json"),
+        ),
+        Err(_) => Access::new(port),
+    };
+    let access = Arc::new(Mutex::new(access));
     let task = tokio::spawn(http::serve(listener, access.clone(), app.clone()));
     Ok(Running {
         port,
@@ -244,14 +257,33 @@ pub fn mobile_companion_pair(
 #[tauri::command]
 pub fn mobile_companion_revoke(
     companion: State<'_, MobileCompanion>,
+    terminals: State<'_, MobileTerminals>,
 ) -> Result<MobileStatus, String> {
-    companion.update(Access::revoke)
+    let status = companion.update(Access::revoke);
+    terminals.close_all();
+    status
+}
+
+#[tauri::command]
+pub fn mobile_companion_set_terminal(
+    companion: State<'_, MobileCompanion>,
+    terminals: State<'_, MobileTerminals>,
+    allowed: bool,
+) -> Result<MobileStatus, String> {
+    let mut outcome = Ok(());
+    let status = companion.update(|access| outcome = access.set_terminal(allowed))?;
+    if !allowed {
+        terminals.close_all();
+    }
+    outcome.map(|()| status).map_err(str::to_owned)
 }
 
 #[tauri::command]
 pub async fn mobile_companion_stop(
     companion: State<'_, MobileCompanion>,
+    terminals: State<'_, MobileTerminals>,
 ) -> Result<MobileStatus, String> {
     companion.close().await;
+    terminals.close_all();
     Ok(companion.status())
 }

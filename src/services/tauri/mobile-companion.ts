@@ -5,6 +5,7 @@ export interface MobileCompanionStatus {
   localUrl?: string | null
   origin?: string | null
   paired: boolean
+  terminal?: boolean
   pairing?: { code: string; expiresAt: number } | null
   network?: {
     state: 'connecting' | 'connected' | 'manual' | 'approval' | 'error'
@@ -21,5 +22,6 @@ export const mobileCompanionApi = {
   openTailscale: () => invoke<void>('mobile_companion_open_tailscale'),
   pair: () => invoke<MobileCompanionStatus>('mobile_companion_pair'),
   revoke: () => invoke<MobileCompanionStatus>('mobile_companion_revoke'),
+  setTerminal: (allowed: boolean) => invoke<MobileCompanionStatus>('mobile_companion_set_terminal', { allowed }),
   stop: () => invoke<MobileCompanionStatus>('mobile_companion_stop'),
 }

@@ -7,11 +7,20 @@ use tokio::{
 };
 
 #[derive(Clone)]
-struct Fixture(Arc<AtomicUsize>, watch::Sender<u64>);
+struct Fixture(Arc<AtomicUsize>, watch::Sender<u64>, Arc<MobileTerminals>);
 
 impl Default for Fixture {
     fn default() -> Self {
-        Self(Arc::default(), watch::channel(0).0)
+        Self(
+            Arc::default(),
+            watch::channel(0).0,
+            Arc::new(MobileTerminals::with_program(
+                crate::terminal::CommandConfiguration {
+                    command: "/bin/sh".into(),
+                    args: vec!["-i".into()],
+                },
+            )),
+        )
     }
 }
 
@@ -70,6 +79,28 @@ impl Backend for Fixture {
         assert!(request.confirmed);
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn terminals(&self) -> Option<&MobileTerminals> {
+        Some(&self.2)
+    }
+
+    fn terminal_places(&self) -> Vec<PlaceSummary> {
+        vec![PlaceSummary {
+            id: "home".into(),
+            name: "홈 폴더".into(),
+        }]
+    }
+
+    fn terminal_place(&self, id: &str) -> Result<Place, String> {
+        (id == "home")
+            .then(|| Place {
+                id: id.into(),
+                name: "홈 폴더".into(),
+                cwd: std::env::temp_dir().canonicalize().unwrap(),
+                path_env: "/usr/bin:/bin".into(),
+            })
+            .ok_or_else(|| PLACE_MISSING.into())
     }
 }
 
@@ -363,5 +394,121 @@ async fn local_preview_rejects_malformed_requests_and_has_no_arbitrary_action_en
             .request("POST", "/api/terminal", &headers, "{}")
             .await
             .starts_with("HTTP/1.1 404")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn phone_terminal_needs_desktop_permission_and_streams_a_shell() {
+    let service = TestService::start().await;
+    let code = service.access.lock().unwrap().rotate().code.clone();
+    let origin = format!("Origin: http://127.0.0.1:{}\r\n", service.port);
+    let pair = service
+        .request(
+            "POST",
+            "/api/pair",
+            &origin,
+            &json!({"code":code}).to_string(),
+        )
+        .await;
+    let headers = format!("{origin}Cookie: {}\r\n", cookie(&pair));
+    let payload = |response: &str| -> Value {
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let open = json!({"place": "home", "cols": 60, "rows": 20}).to_string();
+
+    let list = service.request("GET", "/api/terminal", &headers, "").await;
+    assert_eq!(payload(&list), json!({"allowed": false}));
+    assert!(
+        service
+            .request("POST", "/api/terminal/open", &headers, &open)
+            .await
+            .starts_with("HTTP/1.1 403")
+    );
+
+    service.access.lock().unwrap().set_terminal(true).unwrap();
+    let list = payload(&service.request("GET", "/api/terminal", &headers, "").await);
+    assert_eq!(list["allowed"], true);
+    assert_eq!(list["places"][0]["name"], "홈 폴더");
+    assert!(
+        service
+            .request(
+                "POST",
+                "/api/terminal/open",
+                &headers,
+                r#"{"place":"elsewhere","cols":60,"rows":20}"#
+            )
+            .await
+            .starts_with("HTTP/1.1 409")
+    );
+    let session = payload(
+        &service
+            .request("POST", "/api/terminal/open", &headers, &open)
+            .await,
+    );
+    let id = session["id"].as_str().unwrap().to_owned();
+    let input = json!({"id": id, "data": "echo 휴대폰-$((40+2))\r"}).to_string();
+    assert!(
+        service
+            .request("POST", "/api/terminal/input", "", &input)
+            .await
+            .starts_with("HTTP/1.1 403"),
+        "a cross-site POST without the paired origin is refused"
+    );
+    let typed = service
+        .request("POST", "/api/terminal/input", &headers, &input)
+        .await;
+    assert!(typed.starts_with("HTTP/1.1 200"), "{typed}");
+
+    let mut offset = 0;
+    let mut transcript = Vec::new();
+    while !String::from_utf8_lossy(&transcript).contains("휴대폰-42") {
+        let chunk = payload(
+            &timeout(
+                Duration::from_secs(8),
+                service.request(
+                    "GET",
+                    &format!("/api/terminal/output?id={id}&offset={offset}"),
+                    &headers,
+                    "",
+                ),
+            )
+            .await
+            .unwrap(),
+        );
+        transcript.extend(
+            base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                chunk["data"].as_str().unwrap(),
+            )
+            .unwrap(),
+        );
+        offset = chunk["offset"].as_u64().unwrap();
+    }
+
+    let next = format!("/api/terminal/output?id={id}&offset={offset}");
+    let mut waiting = Box::pin(service.request("GET", &next, &headers, ""));
+    assert!(
+        timeout(Duration::from_millis(60), &mut waiting)
+            .await
+            .is_err()
+    );
+    service.access.lock().unwrap().set_terminal(false).unwrap();
+    service
+        .request(
+            "POST",
+            "/api/terminal/input",
+            &headers,
+            &json!({"id": id, "data": "\r"}).to_string(),
+        )
+        .await;
+    let ended = timeout(Duration::from_secs(3), waiting).await.unwrap();
+    assert!(ended.starts_with("HTTP/1.1 403"), "{ended}");
+    service.access.lock().unwrap().set_terminal(true).unwrap();
+    let list = payload(&service.request("GET", "/api/terminal", &headers, "").await);
+    assert_eq!(
+        list["sessions"],
+        json!([]),
+        "shells from before the permission change are closed"
     );
 }

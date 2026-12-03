@@ -1,6 +1,10 @@
 use hyper::HeaderMap;
-use serde::Serialize;
-use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use tauri::Url;
 use uuid::Uuid;
 
@@ -48,8 +52,20 @@ impl Browser {
 
 struct Session {
     browser: Browser,
-    token: String,
+    token_hash: String,
     deadline: Instant,
+    expires_at: u64,
+}
+
+// What survives a server or app restart: only a Tailscale-identified phone,
+// and only a hash of its cookie, so the file alone cannot be used to sign in.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavedSession {
+    origin: String,
+    login: String,
+    token_hash: String,
+    expires_at: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,6 +81,9 @@ pub struct Access {
     pairing: Option<Pairing>,
     session: Option<Session>,
     active: bool,
+    terminal: bool,
+    epoch: u64,
+    store: Option<PathBuf>,
 }
 
 impl Access {
@@ -75,6 +94,16 @@ impl Access {
             pairing: None,
             session: None,
             active: true,
+            terminal: false,
+            epoch: 0,
+            store: None,
+        }
+    }
+
+    pub fn with_store(port: u16, file: PathBuf) -> Self {
+        Self {
+            store: Some(file),
+            ..Self::new(port)
         }
     }
 
@@ -82,10 +111,83 @@ impl Access {
         self.origin.as_deref()
     }
 
+    // A changed address invalidates the paired phone. Losing the address (the
+    // Tailscale route dropped) only forgets it in memory, so it is restored
+    // from the saved session once the same address comes back.
     pub fn set_origin(&mut self, origin: Option<String>) {
-        if self.origin != origin {
+        if self.origin == origin {
+            return;
+        }
+        if self.origin.is_some() && origin.is_some() {
             self.revoke();
-            self.origin = origin;
+        } else {
+            self.forget();
+        }
+        self.origin = origin;
+        if self.origin.is_some() {
+            self.session = self.restore();
+        }
+    }
+
+    fn restore(&mut self) -> Option<Session> {
+        let file = self.store.as_ref()?;
+        let bytes = std::fs::read(file).ok()?;
+        let saved = serde_json::from_slice::<SavedSession>(&bytes).ok();
+        let now = crate::repository::timestamp();
+        let valid = saved.filter(|saved| {
+            Some(saved.origin.as_str()) == self.origin.as_deref()
+                && saved.expires_at > now
+                && saved.expires_at <= now + SESSION_TTL.as_millis() as u64
+                && !saved.login.trim().is_empty()
+                && saved.login.len() <= 320
+                && saved.token_hash.len() == 64
+                && saved
+                    .token_hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+        });
+        let Some(saved) = valid else {
+            self.persist();
+            return None;
+        };
+        Some(Session {
+            browser: Browser {
+                origin: saved.origin,
+                login: Some(saved.login),
+            },
+            token_hash: saved.token_hash,
+            deadline: Instant::now() + Duration::from_millis(saved.expires_at - now),
+            expires_at: saved.expires_at,
+        })
+    }
+
+    fn persist(&self) {
+        let Some(file) = &self.store else {
+            return;
+        };
+        let saved = self.session.as_ref().and_then(|session| {
+            Some(SavedSession {
+                origin: session.browser.origin.clone(),
+                login: session.browser.login.clone()?,
+                token_hash: session.token_hash.clone(),
+                expires_at: session.expires_at,
+            })
+        });
+        let result = match saved {
+            Some(saved) => file
+                .parent()
+                .map_or(Ok(()), crate::orchestration::private_dir)
+                .and_then(|()| serde_json::to_vec(&saved).map_err(|error| error.to_string()))
+                .and_then(|bytes| crate::orchestration::atomic_write(file, &bytes)),
+            None => match std::fs::remove_file(file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(error.to_string())
+                }
+                _ => Ok(()),
+            },
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, "mobile session store");
         }
     }
 
@@ -168,12 +270,16 @@ impl Access {
             return Err(PairError::Invalid);
         }
         let token = Uuid::new_v4().simple().to_string();
+        self.terminal = false;
+        self.epoch += 1;
         self.session = Some(Session {
             browser: browser.clone(),
-            token: token.clone(),
+            token_hash: digest(&token),
             deadline: Instant::now() + SESSION_TTL,
+            expires_at: crate::repository::timestamp() + SESSION_TTL.as_millis() as u64,
         });
         self.pairing = None;
+        self.persist();
         Ok(token)
     }
 
@@ -182,17 +288,47 @@ impl Access {
             && self.session.as_ref().is_some_and(|session| {
                 session.browser == *browser
                     && Instant::now() < session.deadline
-                    && matches_secret(&session.token, token)
+                    && matches_secret(&session.token_hash, &digest(token))
             })
     }
 
     pub fn revoke(&mut self) {
-        self.session = None;
-        self.pairing = None;
+        self.forget();
+        self.persist();
     }
 
+    fn forget(&mut self) {
+        self.session = None;
+        self.pairing = None;
+        self.terminal = false;
+        self.epoch += 1;
+    }
+
+    pub fn terminal(&self) -> bool {
+        self.terminal && self.paired()
+    }
+
+    pub fn set_terminal(&mut self, allowed: bool) -> Result<(), &'static str> {
+        if allowed && !self.paired() {
+            return Err("휴대폰을 먼저 연결하세요.");
+        }
+        if self.terminal != allowed {
+            self.terminal = allowed;
+            self.epoch += 1;
+        }
+        Ok(())
+    }
+
+    // Identifies the paired phone together with its terminal permission, so
+    // shells opened under an earlier pairing or permission can be closed.
+    pub fn terminal_epoch(&self) -> Option<u64> {
+        self.terminal().then_some(self.epoch)
+    }
+
+    // Stopping the server keeps the saved session so the bookmarked page
+    // still works after the next start.
     pub fn shutdown(&mut self) {
-        self.revoke();
+        self.forget();
         self.active = false;
     }
 }
@@ -227,6 +363,13 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
         return None;
     }
     value.to_str().ok()
+}
+
+fn digest(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn matches_secret(left: &str, right: &str) -> bool {

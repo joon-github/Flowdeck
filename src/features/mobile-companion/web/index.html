@@ -10,21 +10,17 @@
     <link rel="icon" type="image/png" href="./icon.png">
     <link rel="apple-touch-icon" href="./icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="stylesheet" href="./xterm.css">
     <link rel="stylesheet" href="./app.css">
     <script src="./chat.js" defer></script>
+    <script src="./xterm.js" defer></script>
+    <script src="./xterm-fit.js" defer></script>
+    <script src="./terminal.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
-    <header class="bar">
-      <div class="bar-inner">
-        <div class="brand">
-          <img src="./icon.png" alt="" width="30" height="30">
-          <span>Flowdeck</span>
-        </div>
-        <p class="connection" id="connection" role="status" data-state="loading">PC 확인 중</p>
-      </div>
-    </header>
     <main>
+      <p class="connection" id="connection" role="status" data-state="loading">PC 확인 중</p>
       <noscript><p class="empty">휴대폰을 연결하려면 브라우저에서 JavaScript를 켜세요.</p></noscript>
       <p id="notice" class="notice" role="alert" hidden></p>
       <section id="pairing" class="pairing" aria-labelledby="pairing-title" hidden>
@@ -111,12 +107,56 @@
             </form>
           </section>
         </section>
+        <section id="terminal-view" class="terminal-view" aria-labelledby="terminal-title" hidden>
+          <header class="terminal-header">
+            <h1 id="terminal-title" tabindex="-1">터미널</h1>
+            <div id="terminal-tabs" class="terminal-tabs" role="tablist" aria-label="열린 터미널"></div>
+            <button id="terminal-new" class="icon-action quiet" type="button" aria-label="새 터미널" hidden><span aria-hidden="true">+</span></button>
+          </header>
+          <section id="terminal-blocked" class="terminal-panel" hidden>
+            <h2>터미널 사용이 꺼져 있습니다</h2>
+            <p class="intro">Mac의 Flowdeck에서 <strong>모바일 연결</strong> 창을 열고 <strong>휴대폰에서 터미널 사용</strong>을 켜세요. 켜면 이 휴대폰에서 Mac의 셸을 실행할 수 있습니다.</p>
+            <button id="terminal-recheck" class="primary" type="button">다시 확인</button>
+          </section>
+          <section id="terminal-picker" class="terminal-panel" aria-labelledby="terminal-picker-title" hidden>
+            <h2 id="terminal-picker-title">어디에서 셸을 열까요?</h2>
+            <p class="intro">Mac에서 로그인 셸을 열고 이 화면으로 입력과 출력을 주고받습니다.</p>
+            <div id="terminal-places" class="terminal-places"></div>
+            <button id="terminal-picker-cancel" class="quiet" type="button" hidden>취소</button>
+          </section>
+          <div id="terminal-stage" class="terminal-stage" hidden>
+            <div id="terminal-screen" class="terminal-screen"></div>
+            <div id="terminal-ended" class="terminal-ended" role="status" hidden>
+              <p id="terminal-ended-text"></p>
+              <div>
+                <button id="terminal-restart" class="primary" type="button">새로 열기</button>
+                <button id="terminal-close" class="quiet" type="button">닫기</button>
+              </div>
+            </div>
+          </div>
+          <p id="terminal-error" class="error terminal-error" role="alert" hidden></p>
+          <div id="terminal-keys" class="terminal-keys" role="toolbar" aria-label="특수 키" hidden>
+            <button type="button" data-key="esc">Esc</button>
+            <button type="button" data-key="tab">Tab</button>
+            <button type="button" data-key="ctrl" aria-pressed="false">Ctrl</button>
+            <button type="button" data-key="ctrl-c" aria-label="Ctrl+C">^C</button>
+            <button type="button" data-key="left" aria-label="왼쪽">←</button>
+            <button type="button" data-key="up" aria-label="위">↑</button>
+            <button type="button" data-key="down" aria-label="아래">↓</button>
+            <button type="button" data-key="right" aria-label="오른쪽">→</button>
+            <button type="button" data-key="paste">붙여넣기</button>
+            <button type="button" data-key="end-session" class="terminal-key-close">종료</button>
+          </div>
+        </section>
         <nav class="bottom-nav" aria-label="모바일 메뉴">
           <button id="nav-home" class="nav-tab" type="button" aria-current="page">
             <span class="nav-icon nav-icon-home" aria-hidden="true"></span>홈<span id="nav-pending" class="nav-pending" hidden></span>
           </button>
           <button id="nav-agent" class="nav-tab" type="button">
             <span class="nav-icon nav-icon-agent" aria-hidden="true"></span>Agent
+          </button>
+          <button id="nav-terminal" class="nav-tab" type="button">
+            <span class="nav-icon nav-icon-terminal" aria-hidden="true"></span>터미널
           </button>
         </nav>
         <dialog id="task-sheet" class="task-sheet" aria-labelledby="task-sheet-title">
