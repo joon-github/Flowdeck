@@ -40,7 +40,8 @@ const MAX_SERVERS: usize = 24;
 const CODE_TTL: Duration = Duration::from_secs(120);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CONNECTIONS: usize = 64;
+const MAX_CONNECTIONS: usize = 256;
+const MAX_CODES: usize = 32;
 
 /// A web server listening on the Mac's loopback interface.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,20 +168,30 @@ impl Previews {
         views
     }
 
+    // Codes stay valid for their whole lifetime even after the list issues newer ones:
+    // the phone may still be opening the window for an earlier link.
     fn entry(&self, port: u16, url: &str) -> String {
         let code = Uuid::new_v4().simple().to_string();
         let mut codes = self.codes.lock().unwrap();
         let now = Instant::now();
-        codes.retain(|_, (code_port, issued)| *code_port != port && now.duration_since(*issued) < CODE_TTL);
+        codes.retain(|_, (_, issued)| now.duration_since(*issued) < CODE_TTL);
+        while codes.len() >= MAX_CODES {
+            let oldest = codes.iter().min_by_key(|(_, (_, issued))| *issued).map(|(code, _)| code.clone());
+            codes.remove(&oldest.expect("codes is not empty"));
+        }
         codes.insert(code.clone(), (port, now));
         format!("{url}{ENTER_PATH}?code={code}")
     }
 
     fn redeem(&self, port: u16, code: &str) -> bool {
         let mut codes = self.codes.lock().unwrap();
-        codes
-            .remove(code)
-            .is_some_and(|(code_port, issued)| code_port == port && issued.elapsed() < CODE_TTL)
+        let valid = codes
+            .get(code)
+            .is_some_and(|(code_port, issued)| *code_port == port && issued.elapsed() < CODE_TTL);
+        if valid {
+            codes.remove(code);
+        }
+        valid
     }
 
     /// Starts the proxy and its private route, or returns the one already running.
@@ -329,9 +340,16 @@ type ProxyBody = BoxBody<Bytes, hyper::Error>;
 
 fn page(status: StatusCode, message: &str) -> Response<ProxyBody> {
     let html = format!(
-        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Flowdeck 미리보기</title>\
-         <body style=\"font:16px -apple-system,sans-serif;padding:32px;max-width:520px;margin:auto;line-height:1.6\">\
-         <h1 style=\"font-size:20px\">Flowdeck 미리보기</h1><p>{message}</p>"
+        "<!doctype html><html lang=ko><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
+         <meta name=color-scheme content=\"dark light\"><title>Flowdeck 미리보기</title>\
+         <body style=\"margin:0;min-height:100vh;display:grid;place-items:center;background:#11171c;color:#e1e9ed;\
+         font:16px/1.6 -apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo',sans-serif\">\
+         <main style=\"max-width:420px;padding:28px;border:1px solid #2b3942;border-radius:14px;margin:24px\">\
+         <p style=\"margin:0 0 6px;color:#79e5d0;font-size:13px;font-weight:700\">Flowdeck 미리보기 · {}</p>\
+         <h1 style=\"margin:0 0 10px;font-size:19px\">{message}</h1>\
+         <p style=\"margin:0;color:#9aaeb8;font-size:14px\">휴대폰의 Flowdeck 앱에서 <b>미리보기</b> 탭을 열고 <b>열기</b>를 다시 누르세요.</p>\
+         </main>",
+        status.as_u16()
     );
     let mut response = Response::new(Full::new(Bytes::from(html)).map_err(|never| match never {}).boxed());
     *response.status_mut() = status;
@@ -425,7 +443,7 @@ async fn proxy(listener: TcpListener, previews: std::sync::Weak<Previews>, port:
                     });
                     let _ = http1::Builder::new()
                         .timer(TokioTimer::new())
-                        .header_read_timeout(Duration::from_secs(10))
+                        .header_read_timeout(Duration::from_secs(60))
                         .serve_connection(TokioIo::new(socket), service)
                         .with_upgrades()
                         .await;
@@ -445,7 +463,7 @@ async fn handle(
         return page(StatusCode::GONE, "이 미리보기는 닫혔습니다.");
     };
     if previews.target(port).is_none() {
-        return page(StatusCode::GONE, "이 미리보기는 닫혔습니다. 휴대폰의 Flowdeck에서 다시 여세요.");
+        return page(StatusCode::GONE, "이 미리보기는 닫혔습니다.");
     }
     let headers = request.headers();
     if request.uri().path() == ENTER_PATH {
@@ -465,7 +483,7 @@ async fn handle(
             }
         };
         let Some(issued) = issued else {
-            return page(StatusCode::FORBIDDEN, "연결이 만료되었습니다. 휴대폰의 Flowdeck 미리보기 탭에서 다시 여세요.");
+            return page(StatusCode::FORBIDDEN, "미리보기 링크가 만료되었습니다.");
         };
         let mut response = Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed());
         *response.status_mut() = StatusCode::SEE_OTHER;
@@ -480,7 +498,7 @@ async fn handle(
         return response;
     }
     if !previews.access.lock().unwrap().preview_allows(login(headers), cookie(headers)) {
-        return page(StatusCode::FORBIDDEN, "휴대폰의 Flowdeck 미리보기 탭에서 여세요.");
+        return page(StatusCode::FORBIDDEN, "이 브라우저는 아직 미리보기에 로그인하지 않았습니다.");
     }
     drop(previews);
     forward_headers(request.headers_mut(), port);

@@ -77,11 +77,15 @@ fn entry_codes_work_once_for_their_own_preview() {
     let code = entry.rsplit_once("code=").unwrap().1.to_owned();
     assert!(entry.starts_with(&format!("https://mac.example.ts.net:15173{ENTER_PATH}?code=")));
     assert!(!previews.redeem(3000, &code), "not for another preview");
-    let entry = previews.entry(5173, "https://mac.example.ts.net:15173");
-    assert!(!previews.redeem(5173, &code), "a newer code replaces it");
-    let code = entry.rsplit_once("code=").unwrap().1.to_owned();
-    assert!(previews.redeem(5173, &code));
+    let newer = previews.entry(5173, "https://mac.example.ts.net:15173");
+    assert!(previews.redeem(5173, &code), "a link issued earlier still works while the phone opens it");
     assert!(!previews.redeem(5173, &code), "single use");
+    let newer = newer.rsplit_once("code=").unwrap().1.to_owned();
+    assert!(previews.redeem(5173, &newer));
+    for _ in 0..MAX_CODES + 5 {
+        previews.entry(5173, "https://mac.example.ts.net:15173");
+    }
+    assert_eq!(previews.codes.lock().unwrap().len(), MAX_CODES, "outstanding codes are capped");
 }
 
 async fn request(port: u16, raw: String) -> String {
@@ -205,3 +209,4 @@ async fn proxies_the_paired_phone_to_the_dev_server_including_websockets() {
     .await
     .expect("closing a preview stops its proxy");
 }
+
