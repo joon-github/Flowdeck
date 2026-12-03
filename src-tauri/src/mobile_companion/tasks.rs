@@ -80,6 +80,8 @@ pub enum ResponseRequest {
         task_id: String,
         request_id: String,
         allow: bool,
+        #[serde(default)]
+        for_session: bool,
     },
     Question {
         repository_id: String,
@@ -410,12 +412,22 @@ impl MobileRequest {
             approval.questions = None;
             true
         });
-        approval.can_allow_for_session = false;
+        approval.can_allow_for_session =
+            desktop_only.is_none() && Self::session_grantable(&approval, paths);
         approval.detail = visible_text(&approval.detail, paths);
         Self {
             approval,
             desktop_only,
         }
+    }
+
+    // A session grant also approves later requests nobody is shown, so the phone may
+    // offer it only when it shows the command exactly as the Agent asked.
+    fn session_grantable(approval: &Approval, paths: &[&Path]) -> bool {
+        approval.can_allow
+            && approval.can_allow_for_session
+            && approval.questions.is_none()
+            && visible_text(&approval.detail, paths) == approval.detail
     }
 
     fn matches_kind(approval: &Approval, kind: RequestKind) -> bool {
@@ -449,8 +461,9 @@ pub fn respond(app: &AppHandle, request: ResponseRequest) -> Result<(), String> 
             task_id,
             request_id,
             allow,
+            for_session,
         } => {
-            validate_response(
+            let approval = validate_response(
                 &workspace,
                 &manager,
                 &repository_id,
@@ -458,7 +471,10 @@ pub fn respond(app: &AppHandle, request: ResponseRequest) -> Result<(), String> 
                 &request_id,
                 RequestKind::Approval,
             )?;
-            manager.answer_approval(app, &repository_id, &task_id, &request_id, allow, false)
+            if for_session && !(allow && approval.session_grantable) {
+                return Err("이 요청은 휴대폰에서 세션 동안 허용할 수 없습니다.".into());
+            }
+            manager.answer_approval(app, &repository_id, &task_id, &request_id, allow, for_session)
         }
         ResponseRequest::Question {
             repository_id,
@@ -486,7 +502,7 @@ fn validate_response(
     task_id: &str,
     request_id: &str,
     kind: RequestKind,
-) -> Result<(), String> {
+) -> Result<Validated, String> {
     let repository = workspace.repository(repository_id)?.snapshot();
     let task = find_task(manager, repository_id, task_id)?;
     let approval = manager
@@ -499,13 +515,17 @@ fn validate_response(
                 && MobileRequest::matches_kind(request, kind)
         })
         .ok_or("이미 처리되었거나 올바르지 않은 Agent 요청입니다.")?;
-    if let Some(reason) = MobileRequest::desktop_only_reason(
-        &approval,
-        &private_paths(&repository, &task.worktree_path),
-    ) {
+    let paths = private_paths(&repository, &task.worktree_path);
+    if let Some(reason) = MobileRequest::desktop_only_reason(&approval, &paths) {
         return Err(reason.into());
     }
-    Ok(())
+    Ok(Validated {
+        session_grantable: MobileRequest::session_grantable(&approval, &paths),
+    })
+}
+
+struct Validated {
+    session_grantable: bool,
 }
 
 pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {

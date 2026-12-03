@@ -628,8 +628,10 @@
     if (request.detail) panel.append(element('pre', 'approval-command', request.detail))
     const actions = element('div', 'request-actions')
     const reject = button('거절')
+    const allowSession = button('이 세션에서 허용')
     const allow = button('한 번 허용', 'primary')
-    const controls = request.canAllow ? [reject, allow] : [reject]
+    const controls = !request.canAllow ? [reject]
+      : request.canAllowForSession ? [reject, allowSession, allow] : [reject, allow]
     const error = element('p', 'error')
     error.setAttribute('role', 'alert')
     error.hidden = true
@@ -638,6 +640,11 @@
     })
     reject.addEventListener('click', () => { void run({ kind: 'approval', allow: false }) })
     allow.addEventListener('click', () => { void run({ kind: 'approval', allow: true }) })
+    allowSession.addEventListener('click', () => {
+      if (window.confirm('이 Agent 세션이 끝날 때까지 같은 요청이 다시 오면 묻지 않고 허용합니다. 이후 요청은 휴대폰과 PC에 표시되지 않습니다. 허용할까요?')) {
+        void run({ kind: 'approval', allow: true, forSession: true })
+      }
+    })
     actions.append(...controls)
     panel.append(actions, error)
     return panel

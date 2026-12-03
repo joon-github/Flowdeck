@@ -167,13 +167,17 @@ fn mobile_output_caps_recent_text_without_splitting_utf8() {
 }
 
 #[test]
-fn response_wire_shape_rejects_session_permissions() {
+fn response_wire_shape_accepts_an_optional_session_grant() {
     let mut request = json!({
         "kind":"approval", "repositoryId":"repo", "taskId":"task",
         "requestId":"request", "allow":true
     });
-    assert!(serde_json::from_value::<ResponseRequest>(request.clone()).is_ok());
+    let parsed = serde_json::from_value::<ResponseRequest>(request.clone()).unwrap();
+    assert!(matches!(parsed, ResponseRequest::Approval { for_session: false, .. }));
     request["forSession"] = json!(true);
+    let parsed = serde_json::from_value::<ResponseRequest>(request.clone()).unwrap();
+    assert!(matches!(parsed, ResponseRequest::Approval { for_session: true, .. }));
+    request["scope"] = json!("all");
     assert!(serde_json::from_value::<ResponseRequest>(request).is_err());
 }
 
@@ -184,9 +188,29 @@ fn approval_description_preserves_relative_scope_and_removes_session_grant() {
     let request = to_value(MobileRequest::from_approval(approval, &paths)).unwrap();
 
     assert_eq!(request["canAllow"], true);
-    assert_eq!(request["canAllowForSession"], false);
+    assert_eq!(
+        request["canAllowForSession"], false,
+        "a masked command cannot be granted for the session"
+    );
     assert_eq!(request["detail"], "git status in [작업 경로]/src");
     assert!(request.get("desktopOnly").is_none());
+}
+
+#[test]
+fn a_fully_shown_command_keeps_the_session_grant_the_agent_offered() {
+    let paths = [Path::new("/home/name/project")];
+    let shown = to_value(MobileRequest::from_approval(approval("git status"), &paths)).unwrap();
+    assert_eq!(shown["canAllowForSession"], true);
+    assert_eq!(shown["detail"], "git status");
+
+    let mut not_offered = approval("git status");
+    not_offered.can_allow_for_session = false;
+    let request = to_value(MobileRequest::from_approval(not_offered, &paths)).unwrap();
+    assert_eq!(request["canAllowForSession"], false);
+
+    let mut unapprovable = approval("git status");
+    unapprovable.can_allow = false;
+    assert!(!MobileRequest::session_grantable(&unapprovable, &paths));
 }
 
 #[test]

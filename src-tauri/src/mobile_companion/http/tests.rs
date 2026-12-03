@@ -288,7 +288,7 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
             .await
             .starts_with("HTTP/1.1 403")
     );
-    let bad = approve.replace("\"allow\":true", "\"allow\":true,\"forSession\":true");
+    let bad = approve.replace("\"allow\":true", "\"allow\":true,\"scope\":\"all\"");
     assert!(
         service
             .request("POST", "/api/respond", &headers, &bad)

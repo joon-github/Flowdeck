@@ -77,7 +77,7 @@ it('hides secret prompts and exposes one-time approval for eligible requests onl
   }
   const approval = {
     ...request, id: 'approval-1', action: '명령 실행', detail: '<img src=invalid>',
-    canAllow: true, canAllowForSession: true, questions: [],
+    canAllow: true, canAllowForSession: false, questions: [],
   }
   const submit = vi.fn()
   open(async (url, options) => {
@@ -100,6 +100,37 @@ it('hides secret prompts and exposes one-time approval for eligible requests onl
   fireEvent.click(inbox.getByRole('button', { name: '한 번 허용' }))
   await waitFor(() => expect(submit).toHaveBeenCalledWith({
     kind: 'approval', repositoryId: 'workspace', taskId: 'review', requestId: 'approval-1', allow: true,
+  }))
+})
+
+it('grants a fully shown request for the Agent session only after confirmation', async () => {
+  const approval = {
+    ...request, id: 'approval-1', action: '명령 실행', detail: 'git status',
+    canAllow: true, canAllowForSession: true, questions: [],
+  }
+  const submit = vi.fn()
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('confirm', confirm)
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [task], requests: [approval] })
+    if (url === '/api/respond') {
+      submit(JSON.parse(options.body))
+      return json({})
+    }
+    throw new Error(url)
+  })
+
+  const inbox = within((await screen.findByText('git status')).closest('section'))
+  const buttons = inbox.getAllByRole('button').map((node) => node.textContent)
+  expect(buttons).toEqual(expect.arrayContaining(['거절', '이 세션에서 허용', '한 번 허용']))
+  fireEvent.click(inbox.getByRole('button', { name: '이 세션에서 허용' }))
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('묻지 않고 허용'))
+  expect(submit).not.toHaveBeenCalled()
+
+  confirm.mockReturnValue(true)
+  fireEvent.click(inbox.getByRole('button', { name: '이 세션에서 허용' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'approval', repositoryId: 'workspace', taskId: 'review', requestId: 'approval-1', allow: true, forSession: true,
   }))
 })
 
