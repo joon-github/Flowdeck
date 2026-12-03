@@ -46,6 +46,12 @@
   const answered = new Set()
   const deletedChatKeys = new Set()
   const providers = new Map([['claude', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor Agent']])
+  const usageStates = new Map([
+    ['available', '사용 가능'], ['exhausted', '사용량 소진'], ['suspected_limit', '제한 의심'],
+    ['temporarily_limited', '일시 제한'], ['unknown', '사용량 미확인'],
+    ['authentication_required', '구독 로그인 필요'], ['unavailable', '설치 필요'],
+  ])
+  const usagePercent = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 })
   const taskStatuses = new Map([
     ['idle', ['시작 대기', 'neutral']],
     ['running', ['작업 진행 중', 'active']],
@@ -151,6 +157,7 @@
     answered.clear()
     renderRequests(currentOverview)
     renderTasks(currentOverview.tasks)
+    renderUsage()
     stopChatFeed()
     terminal?.reset()
     push?.reset()
@@ -764,6 +771,62 @@
     byId(emptyId).hidden = tasks.length > 0
   }
 
+  function untilReset(reset, now) {
+    const minutes = Math.ceil((reset - now) / 60_000)
+    if (minutes <= 0) return '초기화 확인 중'
+    const hours = Math.floor(minutes / 60)
+    if (hours >= 24) return `${Math.floor(hours / 24)}일 ${hours % 24}시간 후 초기화`
+    if (hours > 0) return `${hours}시간 ${minutes % 60}분 후 초기화`
+    return `${minutes}분 후 초기화`
+  }
+
+  function usageWindow(window, now) {
+    const row = element('div', 'usage-window')
+    const used = Number.isFinite(window.usedPercent) ? window.usedPercent : null
+    const due = Number.isFinite(window.resetAt) && window.resetAt <= now
+    row.dataset.level = due ? 'stale' : window.exhausted ? 'exhausted' : (used ?? 0) >= 80 ? 'near' : 'normal'
+    const title = element('div', 'usage-window-title')
+    const label = window.modelId ? `${window.modelId} · ${window.label}` : window.label
+    title.append(element('span', '', label),
+      element('strong', '', used === null ? '수치 미제공' : `${usagePercent.format(Math.floor(used * 10) / 10)}%`))
+    row.append(title)
+    if (used !== null) {
+      const meter = element('div', 'usage-meter')
+      meter.setAttribute('role', 'meter')
+      meter.setAttribute('aria-label', label)
+      meter.setAttribute('aria-valuenow', String(used))
+      meter.setAttribute('aria-valuemin', '0')
+      meter.setAttribute('aria-valuemax', '100')
+      const fill = element('div')
+      fill.style.width = `${used}%`
+      meter.append(fill)
+      row.append(meter)
+    }
+    if (Number.isFinite(window.resetAt)) row.append(element('p', 'usage-reset', untilReset(window.resetAt, now)))
+    return row
+  }
+
+  function renderUsage(usage = []) {
+    const now = Date.now()
+    const list = byId('usage-list')
+    const statuses = usage.filter((status) => providers.has(status.provider))
+    byId('usage-empty').hidden = statuses.length > 0
+    list.replaceChildren(...statuses.map((status) => {
+      const card = element('article', 'usage-card')
+      card.dataset.provider = status.provider
+      const windows = Array.isArray(status.windows) ? status.windows : []
+      const exhausted = windows.some((window) => window.exhausted && !(Number.isFinite(window.resetAt) && window.resetAt <= now))
+      const state = windows.length ? exhausted ? '소진된 한도 있음' : '사용량 확인됨'
+        : usageStates.get(status.state) ?? '사용량 미확인'
+      const header = element('div', 'usage-card-title')
+      const stateNode = element('span', 'usage-state', state)
+      if (exhausted || status.state === 'exhausted') stateNode.dataset.exhausted = 'true'
+      header.append(element('h3', '', providers.get(status.provider)), stateNode)
+      card.append(header, ...windows.map((window) => usageWindow(window, now)))
+      return card
+    }))
+  }
+
   function renderTasks(tasks) {
     const sorted = [...tasks].sort((first, second) => second.updatedAt - first.updatedAt)
     const active = sorted.filter((task) => activeStatuses.has(task.status))
@@ -793,6 +856,7 @@
       linkedCode = null
       renderRequests(currentOverview)
       renderTasks(currentOverview.tasks)
+      renderUsage(currentOverview.usage)
       if (sheet.open && !deleteTarget) renderSheetTasks()
       renderComposer()
       renderChatHeader()

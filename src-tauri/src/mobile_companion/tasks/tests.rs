@@ -266,3 +266,28 @@ fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary 
 fn output_row(kind: &str, text: &str) -> StoredOutput {
     serde_json::from_value(json!({"attemptId":"fixture", "kind":kind, "text":text})).unwrap()
 }
+
+#[test]
+fn usage_summary_sends_only_quota_figures() {
+    let usage: Usage = serde_json::from_value(json!({
+        "provider":"claude","accountScopeId":"account-secret","authenticated":true,"modelId":"opus",
+        "limitScope":"account","state":"available","confidence":"verified","source":"official_api",
+        "reason":"token=abc123 from CLI","updatedAt":1000,
+        "windows":[
+            {"id":"five_hour","label":"5시간","modelId":null,"usedPercent":42.5,"resetAt":2000,"exhausted":false},
+            {"id":"weekly","label":"주간","modelId":"opus","usedPercent":140.0,"resetAt":null,"exhausted":true}
+        ]
+    }))
+    .unwrap();
+    let summary = to_value(usage_summary(vec![usage])).unwrap();
+    assert_eq!(
+        summary,
+        json!([{
+            "provider":"claude","state":"available","authenticated":true,"updatedAt":1000,
+            "windows":[
+                {"label":"5시간","modelId":null,"usedPercent":42.5,"resetAt":2000,"exhausted":false},
+                {"label":"주간","modelId":"opus","usedPercent":100.0,"resetAt":null,"exhausted":true}
+            ]
+        }])
+    );
+}

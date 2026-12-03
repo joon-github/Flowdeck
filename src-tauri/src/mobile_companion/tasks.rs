@@ -3,6 +3,7 @@ use crate::{
     context::{AgentProvider, redact},
     orchestration::{
         ActivityPhase, Approval, Launch, Manager, OutputKind, StoredOutput, Task, TaskStatus,
+        Usage, UsageState,
     },
     repository::Repository,
     state::Workspace,
@@ -29,6 +30,58 @@ pub struct Overview {
     requests: Vec<MobileRequest>,
     projects: Vec<ProjectSummary>,
     enabled_providers: Vec<AgentProvider>,
+    usage: Vec<UsageSummary>,
+}
+
+// Only the quota figures leave the Mac, not account identifiers or CLI messages.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageSummary {
+    provider: AgentProvider,
+    state: UsageState,
+    authenticated: Option<bool>,
+    updated_at: u64,
+    windows: Vec<WindowSummary>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowSummary {
+    label: String,
+    model_id: Option<String>,
+    used_percent: Option<f64>,
+    reset_at: Option<u64>,
+    exhausted: bool,
+}
+
+const MAX_USAGE_WINDOWS: usize = 12;
+
+fn usage_summary(usage: Vec<Usage>) -> Vec<UsageSummary> {
+    let short = |text: &str| redact(text).chars().take(80).collect::<String>();
+    usage
+        .into_iter()
+        .map(|status| UsageSummary {
+            provider: status.provider,
+            state: status.state,
+            authenticated: status.authenticated,
+            updated_at: status.updated_at,
+            windows: status
+                .windows
+                .iter()
+                .take(MAX_USAGE_WINDOWS)
+                .map(|window| WindowSummary {
+                    label: short(&window.label),
+                    model_id: window.model_id.as_deref().map(short),
+                    used_percent: window
+                        .used_percent
+                        .filter(|used| used.is_finite())
+                        .map(|used| used.clamp(0.0, 100.0)),
+                    reset_at: window.reset_at,
+                    exhausted: window.exhausted,
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -267,6 +320,7 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
         requests,
         projects,
         enabled_providers: settings.enabled_providers,
+        usage: usage_summary(manager.status()),
     }
 }
 

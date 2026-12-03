@@ -230,6 +230,22 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
 .task-section { margin-top: 26px; }
 .task-section > h2 { margin-bottom: 8px; }
 .task-section > .empty { padding: 12px 0; border-top: 1px solid var(--line); }
+.usage-list { display: grid; gap: 8px; }
+.usage-card { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.usage-card-title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.usage-card-title h3 { font-size: .95rem; }
+.usage-state { color: var(--muted); font-size: .8rem; }
+.usage-state[data-exhausted="true"] { color: var(--negative); }
+.usage-window { display: grid; gap: 5px; }
+.usage-window-title { display: flex; justify-content: space-between; gap: 10px; font-size: .84rem; }
+.usage-window-title span { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.usage-window-title strong { flex: none; font-variant-numeric: tabular-nums; }
+.usage-meter { height: 6px; overflow: hidden; border-radius: 3px; background: color-mix(in srgb, var(--line) 70%, transparent); }
+.usage-meter > div { height: 100%; max-width: 100%; border-radius: inherit; background: var(--accent); }
+.usage-window[data-level="near"] .usage-meter > div { background: var(--warning); }
+.usage-window[data-level="exhausted"] .usage-meter > div { background: var(--negative); }
+.usage-window[data-level="stale"] { opacity: .6; }
+.usage-reset { color: var(--muted); font-size: .76rem; }
 .task { border-top: 1px solid var(--line); }
 
 .task-top {

@@ -136,6 +136,31 @@ it('grants the same kind of request for the Agent session only after confirmatio
   }))
 })
 
+it('shows Agent usage on the home screen', async () => {
+  const now = Date.now()
+  open(async (url) => {
+    if (url === '/api/overview') {
+      return json({ tasks: [], requests: [], projects: [], usage: [
+        { provider: 'claude', state: 'available', authenticated: true, updatedAt: now, windows: [
+          { label: '5시간', modelId: null, usedPercent: 42.56, resetAt: now + 90 * 60_000, exhausted: false },
+          { label: '주간', modelId: 'opus', usedPercent: 100, resetAt: null, exhausted: true },
+        ] },
+        { provider: 'codex', state: 'authentication_required', authenticated: false, updatedAt: now, windows: [] },
+      ] })
+    }
+    throw new Error(url)
+  })
+
+  const claude = (await screen.findByRole('heading', { name: 'Claude Code' })).closest('article')
+  expect(within(claude).getByText('소진된 한도 있음')).toBeTruthy()
+  expect(within(claude).getByText('42.5%')).toBeTruthy()
+  expect(within(claude).getByText(/1시간 30분 후 초기화|1시간 29분 후 초기화/)).toBeTruthy()
+  expect(within(claude).getByRole('meter', { name: 'opus · 주간' }).getAttribute('aria-valuenow')).toBe('100')
+  const codex = screen.getByRole('heading', { name: 'Codex' }).closest('article')
+  expect(within(codex).getByText('구독 로그인 필요')).toBeTruthy()
+  expect(document.getElementById('usage-empty').hidden).toBe(true)
+})
+
 it('pairs with a normalized code and clears desktop data when disconnecting', async () => {
   const pair = vi.fn()
   let connected = false
