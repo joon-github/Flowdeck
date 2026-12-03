@@ -14,6 +14,21 @@
   const disconnectButton = byId('disconnect')
   const requestList = byId('requests')
   const lastUpdated = byId('last-updated')
+  const promptForm = byId('prompt-form')
+  const promptProject = byId('prompt-project')
+  const promptAgent = byId('prompt-agent')
+  const promptText = byId('prompt-text')
+  const promptSend = byId('prompt-send')
+  const promptError = byId('prompt-error')
+  const home = byId('home-view')
+  const agent = byId('agent-view')
+  const chatScroll = byId('chat-scroll')
+  const chatMessages = byId('chat-messages')
+  const chatLatest = byId('chat-latest')
+  const chatLive = byId('chat-live')
+  const chatRequests = byId('chat-requests')
+  const sheet = byId('task-sheet')
+  const promptDrafts = new Map()
   const connectionError = 'PC에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.'
   const taskRows = new Map()
   const requestRows = new Map()
@@ -43,6 +58,25 @@
   let overviewPromise
   let session = 0
   let questionNumber = 0
+  let promptTarget = null
+  let sendingPrompt = false
+  let promptOptionsKey = ''
+  let screen = 'home'
+  let chatFeed
+  let chatTask
+  let chatPhase
+  let chatEntries = []
+  let chatLoaded = false
+  let chatError = ''
+  let awaitingChatUpdate = false
+  let homeScroll = 0
+  const chatLocationKey = 'flowdeck-mobile-chat'
+  let linkedCode = null
+  if (location.hash.startsWith('#pair=')) {
+    const code = location.hash.slice(6).toUpperCase()
+    if (/^[0-9A-F]{4}-[0-9A-F]{4}$/.test(code)) linkedCode = code
+    history.replaceState(history.state, '', location.pathname + location.search)
+  }
 
   function element(tag, className, text) {
     const node = document.createElement(tag)
@@ -67,10 +101,11 @@
     if (connection.textContent !== label) connection.textContent = label
   }
 
-  async function api(path, body) {
+  async function api(path, body, signal) {
     const response = await fetch(path, {
       cache: 'no-store',
       credentials: 'same-origin',
+      signal,
       ...(body !== undefined && {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -98,9 +133,24 @@
     answered.clear()
     renderRequests(currentOverview)
     renderTasks(currentOverview.tasks)
+    stopChatFeed()
+    closeSheet()
+    screen = 'home'
+    saveChatLocation()
+    promptTarget = null
+    chatTask = undefined
+    resetChat()
+    setScreenStyle()
+    sendingPrompt = false
+    promptDrafts.clear()
+    promptForm.reset()
+    promptAgent.value = ''
+    setMessage(promptError, '')
+    renderComposer()
     dashboard.hidden = true
     pairing.hidden = false
-    pairCode.value = ''
+    pairCode.value = linkedCode ?? ''
+    linkedCode = null
     setMessage(pairError, '')
     setMessage(notice, message)
     setMessage(lastUpdated, '')
@@ -114,6 +164,245 @@
 
   function contextText(repository, provider) {
     return [repository, providers.get(provider)].filter(Boolean).join(' / ')
+  }
+
+  const promptKey = (target) => target ? taskKey(target.repositoryId, target.id) : 'new'
+
+  function renderComposer() {
+    const projects = currentOverview.projects ?? []
+    const enabledProviders = currentOverview.enabledProviders ?? []
+    const key = JSON.stringify([projects, enabledProviders])
+    if (promptOptionsKey !== key) {
+      const selectedProject = promptProject.value
+      const selectedAgent = promptAgent.value
+      promptProject.replaceChildren(...projects.map(({ id, name }) => new Option(name, id)))
+      if (projects.length > 1) promptProject.prepend(new Option('프로젝트 선택', ''))
+      promptProject.value = projects.some(({ id }) => id === selectedProject) ? selectedProject
+        : projects.length === 1 ? projects[0].id : ''
+      promptAgent.replaceChildren(new Option('Auto Agent', ''), ...enabledProviders.map((id) => new Option(providers.get(id), id)))
+      if (enabledProviders.includes(selectedAgent)) promptAgent.value = selectedAgent
+      promptOptionsKey = key
+    }
+    const task = selectedTask()
+    const available = promptTarget ? task?.canFollowup : projects.length > 0
+    byId('prompt-new').hidden = !promptTarget
+    byId('prompt-new').disabled = sendingPrompt
+    byId('prompt-settings').hidden = Boolean(promptTarget)
+    setMessage(byId('prompt-unavailable'), available ? '' : promptTarget
+      ? activeStatuses.has(task?.status) || task?.status === 'idle'
+        ? 'Agent 작업이 끝나면 이 대화를 이어갈 수 있습니다.'
+        : '이 대화는 지금 모바일에서 이어갈 수 없습니다.'
+      : 'PC에서 프로젝트를 추가하고 설정에서 Auto Agent 사용을 허용하세요.')
+    promptProject.required = !promptTarget
+    promptProject.disabled = Boolean(promptTarget) || !available || sendingPrompt
+    promptAgent.disabled = Boolean(promptTarget) || !available || sendingPrompt
+    promptText.disabled = !promptTarget && !available && !promptText.value
+    promptText.readOnly = sendingPrompt
+    promptText.placeholder = promptTarget && available ? '이 대화에 메시지 보내기' : 'Agent에게 메시지 보내기'
+    promptText.style.height = 'auto'
+    promptText.style.height = Math.max(44, Math.min(144, promptText.scrollHeight)) + 'px'
+    promptSend.disabled = !available || sendingPrompt || (!promptTarget && !promptProject.value) || !promptText.value.trim()
+    promptSend.setAttribute('aria-label', sendingPrompt ? '프롬프트 보내는 중' : '프롬프트 보내기')
+  }
+
+  function selectedTask() {
+    if (!promptTarget) return null
+    const task = currentOverview.tasks.find((item) => promptKey(item) === promptKey(promptTarget))
+    const latest = chatTask ?? promptTarget
+    if (awaitingChatUpdate) return latest
+    return task && task.updatedAt >= latest.updatedAt ? task : latest
+  }
+
+  function setScreenStyle() {
+    const inAgent = screen === 'agent'
+    home.hidden = inAgent
+    agent.hidden = !inAgent
+    document.body.classList.toggle('show-agent', inAgent && !dashboard.hidden)
+    for (const name of ['home', 'agent']) {
+      const tab = byId(`nav-${name}`)
+      if (name === screen) tab.setAttribute('aria-current', 'page')
+      else tab.removeAttribute('aria-current')
+    }
+  }
+
+  function showScreen(next, target = promptTarget) {
+    const changedTask = promptKey(target) !== promptKey(promptTarget)
+    const moved = screen !== next
+    if (moved && screen === 'home') homeScroll = window.scrollY
+    if (changedTask) {
+      stopChatFeed()
+      const key = promptKey(promptTarget)
+      if (promptText.value) promptDrafts.set(key, promptText.value)
+      else promptDrafts.delete(key)
+      promptTarget = target
+      chatTask = undefined
+      promptText.value = promptDrafts.get(promptKey(target)) ?? ''
+      setMessage(promptError, '')
+      resetChat()
+    }
+    screen = next
+    saveChatLocation()
+    setScreenStyle()
+    updateViewport()
+    renderRequests(currentOverview)
+    renderComposer()
+    renderChatHeader()
+    if (next === 'agent') {
+      byId('agent-title').focus({ preventScroll: true })
+      startChatFeed()
+    } else {
+      stopChatFeed()
+      byId('dashboard-title').focus({ preventScroll: true })
+      if (moved) document.scrollingElement?.scrollTo?.(0, homeScroll)
+    }
+  }
+
+  function openTask(task) {
+    if (sendingPrompt) return
+    closeSheet()
+    showScreen('agent', task)
+  }
+
+  function resetChat() {
+    chatEntries = []
+    chatLoaded = false
+    chatError = ''
+    chatPhase = undefined
+    awaitingChatUpdate = false
+    chatMessages.replaceChildren()
+    chatLatest.hidden = true
+    chatScroll.scrollTop = 0
+  }
+
+  const nearLatest = () => chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 80
+  function scrollLatest() {
+    chatScroll.scrollTop = chatScroll.scrollHeight
+    chatLatest.hidden = true
+  }
+
+  function renderChatHeader() {
+    const task = selectedTask()
+    setMessage(byId('agent-title'), task?.title || '새 작업')
+    setMessage(byId('agent-context'), task ? contextText(task.repositoryName, task.provider) || 'Auto Agent' : '')
+    const status = byId('agent-state')
+    const [label, tone] = taskStatuses.get(task?.status) ?? ['', 'neutral']
+    const activity = { thinking: '생각 중', responding: '응답 작성 중', tool: '도구 실행 중' }
+    setMessage(status, task?.status === 'running' ? activity[chatPhase] ?? label : label)
+    status.dataset.tone = tone
+    byId('chat-empty').hidden = chatEntries.length > 0
+    setMessage(byId('chat-hint'), !task ? '어떤 작업을 시작할까요?'
+      : chatLoaded ? '표시할 대화가 없습니다.' : '대화를 불러오는 중…')
+    setMessage(chatLive, chatError || (task && ['running', 'switching_agent', 'preparing_context'].includes(task.status)
+      ? 'Agent 응답을 기다리는 중…'
+      : ''))
+    chatLive.dataset.error = String(Boolean(chatError))
+  }
+
+  function renderChatEntries(entries) {
+    const stayAtEnd = nearLatest()
+    const scrollTop = chatScroll.scrollTop
+    const viewportTop = chatScroll.getBoundingClientRect().top
+    const anchor = stayAtEnd ? null : [...chatMessages.children].find((child) => child.getBoundingClientRect().bottom > viewportTop)
+    const anchorTop = anchor?.getBoundingClientRect().top
+    const equal = (a, b) => a && b && a.kind === b.kind && a.text === b.text
+    const offset = Math.max(0, chatEntries.findIndex((entry) => equal(entry, entries[0])))
+    let common = 0
+    while (equal(chatEntries[offset + common], entries[common])) common += 1
+    for (let index = 0; index < offset; index += 1) chatMessages.firstElementChild?.remove()
+    while (chatMessages.children.length > common) chatMessages.lastElementChild.remove()
+    const newEntries = entries.slice(common)
+    if (newEntries.length) chatMessages.append(...newEntries.map(window.flowdeckChatMessage))
+    chatEntries = entries
+    chatLoaded = true
+    renderChatHeader()
+    if (stayAtEnd) scrollLatest()
+    else {
+      chatScroll.scrollTop = anchor?.parentNode === chatMessages
+        ? scrollTop + (anchor.getBoundingClientRect().top - anchorTop)
+        : scrollTop
+      if (newEntries.length) chatLatest.hidden = false
+    }
+  }
+
+  function stopChatFeed() {
+    chatFeed?.abort()
+    chatFeed = undefined
+  }
+
+  async function startChatFeed() {
+    if (chatFeed || screen !== 'agent' || !promptTarget || document.visibilityState === 'hidden' || dashboard.hidden) return
+    const controller = new AbortController()
+    chatFeed = controller
+    const target = promptTarget
+    const params = new URLSearchParams({ repositoryId: target.repositoryId, taskId: target.id })
+    try {
+      while (!controller.signal.aborted) {
+        try {
+          const data = await api(`/api/output?${params}`, undefined, controller.signal)
+          if (controller.signal.aborted) return
+          chatError = ''
+          if (data.task) {
+            chatTask = data.task
+            chatPhase = data.phase
+            awaitingChatUpdate = false
+          }
+          if (Array.isArray(data.entries)) renderChatEntries(data.entries)
+          else renderChatHeader()
+          renderComposer()
+          if (data.revision) params.set('since', data.revision)
+          else await new Promise((resolve) => setTimeout(resolve, 1400))
+        } catch (reason) {
+          if (controller.signal.aborted) return
+          if (reason.status === 401) {
+            sessionExpired()
+            return
+          }
+          chatError = reason.message
+          renderChatHeader()
+          await new Promise((resolve) => setTimeout(resolve, 2200))
+        }
+      }
+    } finally {
+      if (chatFeed === controller) chatFeed = undefined
+    }
+  }
+
+  function closeSheet() {
+    if (!sheet.open) return
+    if (typeof sheet.close === 'function') sheet.close()
+    else sheet.open = false
+  }
+
+  function saveChatLocation() {
+    try {
+      if (screen === 'agent' && promptTarget) sessionStorage.setItem(chatLocationKey, promptKey(promptTarget))
+      else sessionStorage.removeItem(chatLocationKey)
+    } catch { /* The current tab can still navigate when storage is unavailable. */ }
+  }
+
+  function restoreChat() {
+    try {
+      const key = sessionStorage.getItem(chatLocationKey)
+      return key && currentOverview.tasks.find((task) => promptKey(task) === key)
+    } catch {
+      return null
+    }
+  }
+
+  function openSheet() {
+    const list = byId('sheet-tasks')
+    list.replaceChildren()
+    const tasks = [...currentOverview.tasks].sort((a, b) => b.updatedAt - a.updatedAt)
+    for (const task of tasks) {
+      const item = button('', 'sheet-task quiet')
+      item.append(element('strong', '', task.title), element('span', 'meta', contextText(task.repositoryName, task.provider)))
+      if (promptKey(task) === promptKey(promptTarget)) item.setAttribute('aria-current', 'true')
+      item.addEventListener('click', () => openTask(task))
+      list.append(item)
+    }
+    if (!tasks.length) list.append(element('p', 'empty', '아직 시작한 작업이 없습니다.'))
+    if (typeof sheet.showModal === 'function') sheet.showModal()
+    else sheet.open = true
   }
 
   function makeQuestion(question) {
@@ -277,61 +566,45 @@
         if (desktopOnly) card.append(element('p', 'desktop-only', '보안이 필요한 응답입니다. PC의 Flowdeck에서 확인하세요.'))
         else card.append(questions ? questionForm(request) : approvalControls(request))
         if (row) row.card.replaceWith(card)
-        else requestList.append(card)
         row = { card, meta, context, signature }
         requestRows.set(key, row)
       }
-      const task = tasks.get(taskKey(request.repositoryId, request.taskId))
+      const requestTaskKey = taskKey(request.repositoryId, request.taskId)
+      const destination = screen === 'agent' && requestTaskKey === promptKey(promptTarget) ? chatRequests : requestList
+      if (row.card.parentNode !== destination) {
+        const pin = destination === chatRequests && nearLatest()
+        destination.append(row.card)
+        if (pin) requestAnimationFrame(scrollLatest)
+      }
+      const task = tasks.get(requestTaskKey)
       setMessage(row.meta, contextText(task?.repositoryName, request.provider))
       setMessage(row.context, task?.title || '')
     }
     const count = requestRows.size
     byId('requests-empty').hidden = count > 0
     setMessage(byId('request-count'), count ? String(count) : '')
-  }
-
-  async function loadOutput(task, output, body) {
-    const before = session
-    const loading = element('p', 'empty', '출력을 불러오는 중입니다.')
-    body.replaceChildren(loading)
-    const params = new URLSearchParams({ repositoryId: task.repositoryId, taskId: task.id })
-    try {
-      const data = await api(`/api/output?${params}`)
-      if (before !== session || !output.open || loading.parentNode !== body) return
-      const entries = data.entries.map((entry) => {
-        const block = element('div')
-        block.append(element('span', 'output-label', entry.kind === 'assistant' ? 'Agent 응답' : '상태'), element('pre', 'output-text', entry.text))
-        return block
-      })
-      body.replaceChildren(...(entries.length ? entries : [element('p', 'empty', '표시할 출력이 없습니다.')]))
-    } catch (reason) {
-      if (before !== session) return
-      if (reason.status === 401) sessionExpired()
-      else if (output.open && loading.parentNode === body) body.replaceChildren(element('p', 'error', reason.message))
-    }
+    setMessage(byId('nav-pending'), count ? String(count) : '')
+    byId('chat-requests-panel').hidden = !chatRequests.childElementCount
   }
 
   function makeTaskRow(task) {
     const row = element('article', 'task')
-    const heading = element('div', 'task-top')
+    const heading = button('', 'task-top quiet')
     const info = element('div')
     const meta = element('div', 'task-meta meta')
     const project = element('span')
     const updated = element('time')
-    const title = element('h3', 'task-title')
+    const title = element('span', 'task-title')
     const status = element('span', 'task-state')
-    const output = element('details', 'output')
-    const body = element('div', 'output-body')
     meta.append(project, updated)
-    info.append(meta, title)
+    info.append(title, meta)
     heading.append(info, status)
-    output.append(element('summary', '', '최근 출력 보기'), body)
-    output.addEventListener('toggle', () => {
-      if (output.open) void loadOutput(task, output, body)
-      else body.replaceChildren()
+    heading.addEventListener('click', () => {
+      const current = currentOverview.tasks.find((item) => promptKey(item) === promptKey(task))
+      if (current) openTask(current)
     })
-    row.append(heading, output)
-    return { row, project, updated, title, status, output, body, timestamp: null }
+    row.append(heading)
+    return { row, heading, project, updated, title, status, timestamp: null }
   }
 
   function renderTaskList(tasks, listId, emptyId) {
@@ -347,6 +620,7 @@
       const [label, tone] = taskStatuses.get(task.status) ?? ['상태 확인 중', 'neutral']
       if (item.status.textContent !== label) item.status.textContent = label
       item.status.dataset.tone = tone
+      item.heading.setAttribute('aria-label', `대화 열기 ${task.title}`)
       setMessage(item.title, task.title)
       setMessage(item.project, contextText(task.repositoryName, task.provider))
       if (task.updatedAt !== item.timestamp) {
@@ -359,7 +633,6 @@
           item.updated.removeAttribute('datetime')
           setMessage(item.updated, '')
         }
-        if (item.output.open) void loadOutput(task, item.output, item.body)
       }
       if (item.row !== previous) {
         const focused = item.row.contains(document.activeElement) ? document.activeElement : null
@@ -391,11 +664,18 @@
       const overview = await api('/api/overview')
       if (before !== session || disconnectButton.disabled) return
       currentOverview = overview
+      const lastChat = dashboard.hidden ? restoreChat() : null
+      linkedCode = null
       renderRequests(overview)
       renderTasks(overview.tasks)
+      renderComposer()
+      renderChatHeader()
       setMessage(notice, '')
       pairing.hidden = true
       dashboard.hidden = false
+      if (lastChat) showScreen('agent', lastChat)
+      setScreenStyle()
+      startChatFeed()
       setConnection('connected', 'PC 연결됨')
       setMessage(lastUpdated, `${clockFormat.format(new Date())} 확인`)
     } catch (reason) {
@@ -417,6 +697,77 @@
     }
     return overviewPromise
   }
+
+  promptText.addEventListener('input', () => {
+    setMessage(promptError, '')
+    renderComposer()
+  })
+  promptProject.addEventListener('change', renderComposer)
+  byId('prompt-new').addEventListener('click', () => openTask(null))
+  byId('home-new').addEventListener('click', () => openTask(null))
+  byId('nav-home').addEventListener('click', () => showScreen('home'))
+  byId('nav-agent').addEventListener('click', () => showScreen('agent'))
+  byId('task-picker').addEventListener('click', openSheet)
+  byId('sheet-close').addEventListener('click', closeSheet)
+  byId('sheet-new').addEventListener('click', () => openTask(null))
+  sheet.addEventListener('click', (event) => { if (event.target === sheet) closeSheet() })
+  chatLatest.addEventListener('click', scrollLatest)
+  chatScroll.addEventListener('scroll', () => { if (nearLatest()) chatLatest.hidden = true })
+  promptForm.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    if (promptSend.disabled || disconnectButton.disabled) return
+    const prompt = promptText.value.trim()
+    if (new TextEncoder().encode(prompt).length > 12000) {
+      setMessage(promptError, '작업 요청을 12KB 이내로 입력하세요.')
+      return
+    }
+    const target = promptTarget
+    const request = target
+      ? { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt }
+      : { kind: 'new', repositoryId: promptProject.value, provider: promptAgent.value || null, prompt }
+    const before = session
+    sendingPrompt = true
+    setMessage(promptError, '')
+    renderComposer()
+    try {
+      const data = await api('/api/prompt', request)
+      if (before !== session) return
+      promptDrafts.delete(promptKey(target))
+      promptText.value = ''
+      const project = currentOverview.projects?.find(({ id }) => id === request.repositoryId)
+      const next = {
+        ...target,
+        id: data.taskId,
+        repositoryId: request.repositoryId,
+        repositoryName: target?.repositoryName ?? project?.name,
+        title: target?.title ?? prompt.split('\n')[0].slice(0, 80),
+        provider: target?.provider ?? request.provider,
+        status: 'switching_agent',
+        updatedAt: Date.now(),
+        canFollowup: false,
+      }
+      promptText.blur()
+      stopChatFeed()
+      showScreen('agent', next)
+      chatTask = next
+      awaitingChatUpdate = true
+      if (!target) renderChatEntries([{ kind: 'user', text: prompt }])
+      else {
+        scrollLatest()
+        renderChatEntries([...chatEntries, { kind: 'user', text: prompt }])
+      }
+      void refresh()
+    } catch (reason) {
+      if (before !== session) return
+      if (reason.status === 401) sessionExpired()
+      else setMessage(promptError, reason.message)
+    } finally {
+      if (before === session) {
+        sendingPrompt = false
+        renderComposer()
+      }
+    }
+  })
 
   pairForm.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -470,7 +821,27 @@
     if (document.visibilityState === 'visible' && !dashboard.hidden) return refresh()
   }
 
-  document.addEventListener('visibilitychange', refreshWhileVisible)
+  function updateViewport() {
+    const viewport = window.visualViewport
+    if (!viewport || screen !== 'agent') {
+      document.body.classList.remove('keyboard-open')
+      return
+    }
+    document.documentElement.style.setProperty('--mobile-viewport', `${viewport.height}px`)
+    document.body.classList.toggle('keyboard-open', document.documentElement.clientHeight - viewport.height > 130)
+    renderComposer()
+    if (nearLatest()) scrollLatest()
+  }
+
+  window.visualViewport?.addEventListener('resize', updateViewport)
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') stopChatFeed()
+    else {
+      void refreshWhileVisible()
+      startChatFeed()
+    }
+  })
   setInterval(refreshWhileVisible, 4500)
   void refresh()
 })()

@@ -107,6 +107,8 @@ pub fn run() {
             mobile_companion::mobile_companion_status,
             mobile_companion::mobile_companion_start,
             mobile_companion::mobile_companion_set_origin,
+            mobile_companion::mobile_companion_open_approval,
+            mobile_companion::mobile_companion_open_tailscale,
             mobile_companion::mobile_companion_pair,
             mobile_companion::mobile_companion_revoke,
             mobile_companion::mobile_companion_stop,
@@ -240,7 +242,9 @@ pub fn run() {
                 confirm_terminal_exit(handle);
             }
             RunEvent::Exit => {
-                handle.state::<mobile_companion::MobileCompanion>().close();
+                tauri::async_runtime::block_on(
+                    handle.state::<mobile_companion::MobileCompanion>().close(),
+                );
                 if let Some(manager) = managed {
                     manager.shutdown();
                 }

@@ -1,14 +1,26 @@
 use super::{
     access::{Access, Browser, PairError, SESSION_COOKIE, SESSION_TTL},
-    tasks::{self, OutputQuery, ResponseRequest},
+    tasks::{self, OutputQuery, PromptRequest, ResponseRequest},
 };
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::{HeaderMap, Method, Request, Response, StatusCode, body::{Bytes, Incoming}, header, server::conn::http1};
+use hyper::{
+    HeaderMap, Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    header,
+    server::conn::http1,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{convert::Infallible, sync::{Arc, Mutex}, time::Duration};
+use std::{
+    collections::hash_map::DefaultHasher,
+    convert::Infallible,
+    hash::{Hash, Hasher},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::{AppHandle, Url};
+use tokio::sync::watch;
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
 #[cfg(test)]
@@ -17,7 +29,9 @@ mod tests;
 const INDEX: &str = include_str!("../../../src/features/mobile-companion/web/index.html");
 const CSS: &str = include_str!("../../../src/features/mobile-companion/web/app.css");
 const JS: &str = include_str!("../../../src/features/mobile-companion/web/app.js");
-const MANIFEST: &str = include_str!("../../../src/features/mobile-companion/web/manifest.webmanifest");
+const CHAT: &str = include_str!("../../../src/features/mobile-companion/web/chat.js");
+const MANIFEST: &str =
+    include_str!("../../../src/features/mobile-companion/web/manifest.webmanifest");
 const ICON: &[u8] = include_bytes!("../../icons/icon.png");
 const MAX_REQUEST_BYTES: usize = 20 * 1024;
 const MAX_CONNECTIONS: usize = 16;
@@ -27,11 +41,17 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
 type WebResponse = Response<Full<Bytes>>;
 type WebResult<T> = Result<T, WebError>;
 
-struct WebError { status: StatusCode, message: String }
+struct WebError {
+    status: StatusCode,
+    message: String,
+}
 
 impl WebError {
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into() }
+        Self {
+            status,
+            message: message.into(),
+        }
     }
 
     fn response(self) -> WebResponse {
@@ -39,18 +59,28 @@ impl WebError {
     }
 
     fn forbidden() -> Self {
-        Self::new(StatusCode::FORBIDDEN, "Flowdeck에 등록한 비공개 HTTPS 주소로 접속하세요.")
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "Flowdeck에 등록한 비공개 HTTPS 주소로 접속하세요.",
+        )
     }
 
     fn unauthorized() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, "Flowdeck에 표시한 코드로 기기를 연결하세요.")
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "Flowdeck에 표시한 코드로 기기를 연결하세요.",
+        )
     }
 }
 
 pub trait Backend: Send + Sync + 'static {
     fn overview(&self) -> Result<Value, String>;
-    fn output(&self, query: OutputQuery) -> Result<Value, String>;
+    fn output(&self, query: &OutputQuery) -> Result<Value, String>;
+    fn chat_updates(&self) -> Option<watch::Receiver<u64>> {
+        None
+    }
     fn respond(&self, request: ResponseRequest) -> Result<(), String>;
+    fn submit_prompt(&self, request: PromptRequest) -> Result<String, String>;
 }
 
 impl Backend for AppHandle {
@@ -58,12 +88,24 @@ impl Backend for AppHandle {
         serializable(tasks::overview(self)?)
     }
 
-    fn output(&self, query: OutputQuery) -> Result<Value, String> {
+    fn output(&self, query: &OutputQuery) -> Result<Value, String> {
         serializable(tasks::output(self, query)?)
+    }
+
+    fn chat_updates(&self) -> Option<watch::Receiver<u64>> {
+        use tauri::Manager as _;
+        Some(
+            self.try_state::<crate::orchestration::Manager>()?
+                .chat_updates(),
+        )
     }
 
     fn respond(&self, request: ResponseRequest) -> Result<(), String> {
         tasks::respond(self, request)
+    }
+
+    fn submit_prompt(&self, request: PromptRequest) -> Result<String, String> {
+        tasks::submit_prompt(self, request)
     }
 }
 
@@ -103,132 +145,308 @@ pub async fn serve(listener: TcpListener, access: Arc<Mutex<Access>>, backend: i
     }
 }
 
-async fn route(request: Request<Incoming>, access: Arc<Mutex<Access>>, backend: &impl Backend) -> WebResult<WebResponse> {
+async fn route(
+    request: Request<Incoming>,
+    access: Arc<Mutex<Access>>,
+    backend: &impl Backend,
+) -> WebResult<WebResponse> {
     let (parts, body) = request.into_parts();
-    let browser = access.lock().unwrap().browser(&parts.headers).ok_or_else(WebError::forbidden)?;
+    let browser = access
+        .lock()
+        .unwrap()
+        .browser(&parts.headers)
+        .ok_or_else(WebError::forbidden)?;
     let path = parts.uri.path();
     if !path.starts_with("/api/") {
-        return if parts.method == Method::GET { asset(path) } else { Err(method_not_allowed()) };
+        return if parts.method == Method::GET {
+            asset(path)
+        } else {
+            Err(method_not_allowed())
+        };
     }
-    if parts.method != Method::GET && parts.method != Method::POST { return Err(method_not_allowed()); }
-    if !browser.accepts_api(&parts.headers, parts.method == Method::POST) { return Err(WebError::forbidden()); }
+    if parts.method != Method::GET && parts.method != Method::POST {
+        return Err(method_not_allowed());
+    }
+    if !browser.accepts_api(&parts.headers, parts.method == Method::POST) {
+        return Err(WebError::forbidden());
+    }
 
     if parts.method == Method::POST && path == "/api/pair" {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct PairRequest { code: String }
+        struct PairRequest {
+            code: String,
+        }
         let input: PairRequest = read_json(&parts.headers, body).await?;
         let token = {
             let mut state = access.lock().unwrap();
-            if state.browser(&parts.headers).as_ref() != Some(&browser) { return Err(WebError::forbidden()); }
-            state.pair(&browser, &input.code).map_err(|error| match error {
-                PairError::Expired => WebError::new(StatusCode::CONFLICT, "PC에서 새 연결 코드를 발급하세요."),
-                PairError::Invalid => WebError::new(StatusCode::BAD_REQUEST, "연결 코드를 확인하세요."),
-                PairError::RateLimited => WebError::new(StatusCode::TOO_MANY_REQUESTS, "입력 횟수를 초과했습니다. PC에서 새 코드를 발급하세요."),
-            })?
+            if state.browser(&parts.headers).as_ref() != Some(&browser) {
+                return Err(WebError::forbidden());
+            }
+            state
+                .pair(&browser, &input.code)
+                .map_err(|error| match error {
+                    PairError::Expired => {
+                        WebError::new(StatusCode::CONFLICT, "PC에서 새 연결 코드를 발급하세요.")
+                    }
+                    PairError::Invalid => {
+                        WebError::new(StatusCode::BAD_REQUEST, "연결 코드를 확인하세요.")
+                    }
+                    PairError::RateLimited => WebError::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "입력 횟수를 초과했습니다. PC에서 새 코드를 발급하세요.",
+                    ),
+                })?
         };
-        return Ok(with_cookie(json_response(StatusCode::OK, json!({"paired": true})), &browser, &token));
+        return Ok(with_cookie(
+            json_response(StatusCode::OK, json!({"paired": true})),
+            &browser,
+            &token,
+        ));
     }
 
     let token = token(&parts.headers).ok_or_else(WebError::unauthorized)?;
-    if !access.lock().unwrap().authenticated(&browser, token) { return Err(WebError::unauthorized()); }
+    if !access.lock().unwrap().authenticated(&browser, token) {
+        return Err(WebError::unauthorized());
+    }
     match (&parts.method, path) {
-        (&Method::GET, "/api/overview") => Ok(json_response(StatusCode::OK, backend.overview().map_err(agent_error)?)),
+        (&Method::GET, "/api/overview") => Ok(json_response(
+            StatusCode::OK,
+            backend.overview().map_err(agent_error)?,
+        )),
         (&Method::GET, "/api/output") => {
-            let query = output_query(parts.uri.query())?;
-            Ok(json_response(StatusCode::OK, backend.output(query).map_err(agent_error)?))
+            let (query, since) = output_query(parts.uri.query())?;
+            let mut updates = since.as_ref().and_then(|_| backend.chat_updates());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            loop {
+                if !access.lock().unwrap().authenticated(&browser, token) {
+                    return Err(WebError::unauthorized());
+                }
+                let mut data = backend.output(&query).map_err(agent_error)?;
+                let mut hash = DefaultHasher::new();
+                data.to_string().hash(&mut hash);
+                let revision = format!("{:016x}", hash.finish());
+                if since.as_deref() != Some(revision.as_str()) {
+                    data["revision"] = json!(revision);
+                    return Ok(json_response(StatusCode::OK, data));
+                }
+                let changed = if let Some(updates) = &mut updates {
+                    tokio::time::timeout_at(deadline, updates.changed())
+                        .await
+                        .is_ok_and(|update| update.is_ok())
+                } else {
+                    false
+                };
+                if !changed {
+                    if !access.lock().unwrap().authenticated(&browser, token) {
+                        return Err(WebError::unauthorized());
+                    }
+                    return Ok(json_response(
+                        StatusCode::OK,
+                        json!({ "revision": revision }),
+                    ));
+                }
+            }
         }
         (&Method::POST, "/api/respond") => {
             let input: ResponseRequest = read_json(&parts.headers, body).await?;
             let state = access.lock().unwrap();
-            if !state.authenticated(&browser, token) { return Err(WebError::unauthorized()); }
+            if !state.authenticated(&browser, token) {
+                return Err(WebError::unauthorized());
+            }
             backend.respond(input).map_err(agent_error)?;
             Ok(json_response(StatusCode::OK, json!({"ok": true})))
+        }
+        (&Method::POST, "/api/prompt") => {
+            let input = read_json(&parts.headers, body).await?;
+            let state = access.lock().unwrap();
+            if !state.authenticated(&browser, token) {
+                return Err(WebError::unauthorized());
+            }
+            let task_id = backend.submit_prompt(input).map_err(agent_error)?;
+            Ok(json_response(StatusCode::OK, json!({"taskId": task_id})))
         }
         (&Method::POST, "/api/disconnect") => {
             let input: Value = read_json(&parts.headers, body).await?;
             if input.as_object().is_none_or(|fields| !fields.is_empty()) {
-                return Err(WebError::new(StatusCode::BAD_REQUEST, "연결 해제 요청을 확인하세요."));
+                return Err(WebError::new(
+                    StatusCode::BAD_REQUEST,
+                    "연결 해제 요청을 확인하세요.",
+                ));
             }
             let mut state = access.lock().unwrap();
-            if !state.authenticated(&browser, token) { return Err(WebError::unauthorized()); }
+            if !state.authenticated(&browser, token) {
+                return Err(WebError::unauthorized());
+            }
             state.revoke();
-            Ok(with_cookie(json_response(StatusCode::OK, json!({"ok": true})), &browser, ""))
+            Ok(with_cookie(
+                json_response(StatusCode::OK, json!({"ok": true})),
+                &browser,
+                "",
+            ))
         }
-        _ => Err(WebError::new(StatusCode::NOT_FOUND, "요청한 페이지를 찾을 수 없습니다.")),
+        _ => Err(WebError::new(
+            StatusCode::NOT_FOUND,
+            "요청한 페이지를 찾을 수 없습니다.",
+        )),
     }
 }
 
 async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Incoming) -> WebResult<T> {
-    let content_type = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
-    if !content_type.is_some_and(|value| value.split(';').next().is_some_and(|kind| kind.trim() == "application/json")) {
-        return Err(WebError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "JSON 요청이 필요합니다."));
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    if !content_type.is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|kind| kind.trim() == "application/json")
+    }) {
+        return Err(WebError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "JSON 요청이 필요합니다.",
+        ));
     }
-    let bytes = timeout(BODY_TIMEOUT, Limited::new(body, MAX_REQUEST_BYTES).collect()).await
-        .map_err(|_| WebError::new(StatusCode::REQUEST_TIMEOUT, "요청 시간이 초과되었습니다."))?
-        .map_err(|_| WebError::new(StatusCode::PAYLOAD_TOO_LARGE, "요청이 너무 크거나 읽을 수 없습니다."))?
-        .to_bytes();
-    serde_json::from_slice(&bytes).map_err(|_| WebError::new(StatusCode::BAD_REQUEST, "요청 내용을 확인하세요."))
+    let bytes = timeout(
+        BODY_TIMEOUT,
+        Limited::new(body, MAX_REQUEST_BYTES).collect(),
+    )
+    .await
+    .map_err(|_| WebError::new(StatusCode::REQUEST_TIMEOUT, "요청 시간이 초과되었습니다."))?
+    .map_err(|_| {
+        WebError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "요청이 너무 크거나 읽을 수 없습니다.",
+        )
+    })?
+    .to_bytes();
+    serde_json::from_slice(&bytes)
+        .map_err(|_| WebError::new(StatusCode::BAD_REQUEST, "요청 내용을 확인하세요."))
 }
 
-fn output_query(raw: Option<&str>) -> WebResult<OutputQuery> {
-    let bad_query = || WebError::new(StatusCode::BAD_REQUEST, "프로젝트와 Agent 작업을 선택하세요.");
+fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, Option<String>)> {
+    let bad_query = || {
+        WebError::new(
+            StatusCode::BAD_REQUEST,
+            "프로젝트와 Agent 작업을 선택하세요.",
+        )
+    };
     let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
     url.set_query(raw);
-    let (mut repo, mut task) = (None, None);
+    let (mut repo, mut task, mut since) = (None, None, None);
     for (key, value) in url.query_pairs() {
-        if value.is_empty() || value.len() > 128 { return Err(bad_query()); }
+        if value.is_empty() || value.len() > 128 {
+            return Err(bad_query());
+        }
         match key.as_ref() {
             "repositoryId" if repo.is_none() => repo = Some(value.into_owned()),
             "taskId" if task.is_none() => task = Some(value.into_owned()),
+            "since"
+                if since.is_none()
+                    && value.len() == 16
+                    && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                since = Some(value.into_owned())
+            }
             _ => return Err(bad_query()),
         }
     }
-    Ok(OutputQuery { repository_id: repo.ok_or_else(bad_query)?, task_id: task.ok_or_else(bad_query)? })
+    Ok((
+        OutputQuery {
+            repository_id: repo.ok_or_else(bad_query)?,
+            task_id: task.ok_or_else(bad_query)?,
+        },
+        since,
+    ))
 }
 
 fn asset(path: &str) -> WebResult<WebResponse> {
     let (content_type, data) = match path {
-        "/" => ("text/html; charset=utf-8", Bytes::from_static(INDEX.as_bytes())),
-        "/app.css" => ("text/css; charset=utf-8", Bytes::from_static(CSS.as_bytes())),
-        "/app.js" => ("text/javascript; charset=utf-8", Bytes::from_static(JS.as_bytes())),
-        "/manifest.webmanifest" => ("application/manifest+json; charset=utf-8", Bytes::from_static(MANIFEST.as_bytes())),
+        "/" => (
+            "text/html; charset=utf-8",
+            Bytes::from_static(INDEX.as_bytes()),
+        ),
+        "/app.css" => (
+            "text/css; charset=utf-8",
+            Bytes::from_static(CSS.as_bytes()),
+        ),
+        "/app.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(JS.as_bytes()),
+        ),
+        "/chat.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(CHAT.as_bytes()),
+        ),
+        "/manifest.webmanifest" => (
+            "application/manifest+json; charset=utf-8",
+            Bytes::from_static(MANIFEST.as_bytes()),
+        ),
         "/icon.png" => ("image/png", Bytes::from_static(ICON)),
-        _ => return Err(WebError::new(StatusCode::NOT_FOUND, "요청한 페이지를 찾을 수 없습니다.")),
+        _ => {
+            return Err(WebError::new(
+                StatusCode::NOT_FOUND,
+                "요청한 페이지를 찾을 수 없습니다.",
+            ));
+        }
     };
     Ok(response(StatusCode::OK, content_type, data))
 }
 
 fn token(headers: &HeaderMap) -> Option<&str> {
-    let mut tokens = headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok())
-        .flat_map(|line| line.split(';')).filter_map(|pair| pair.trim().split_once('='))
+    let mut tokens = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
         .filter_map(|(key, value)| (key == SESSION_COOKIE).then_some(value));
     let token = tokens.next()?;
     (token.len() == 32 && tokens.next().is_none()).then_some(token)
 }
 
 fn with_cookie(mut response: WebResponse, browser: &Browser, token: &str) -> WebResponse {
-    let seconds = if token.is_empty() { 0 } else { SESSION_TTL.as_secs() };
+    let seconds = if token.is_empty() {
+        0
+    } else {
+        SESSION_TTL.as_secs()
+    };
     let security = if browser.secure() { "; Secure" } else { "" };
-    let cookie = format!("{SESSION_COOKIE}={token}; Path=/api; Max-Age={seconds}; HttpOnly; SameSite=Strict{security}");
-    response.headers_mut().insert(header::SET_COOKIE, cookie.parse().expect("valid session cookie"));
+    let cookie = format!(
+        "{SESSION_COOKIE}={token}; Path=/api; Max-Age={seconds}; HttpOnly; SameSite=Strict{security}"
+    );
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        cookie.parse().expect("valid session cookie"),
+    );
     response
 }
 
-fn method_not_allowed() -> WebError { WebError::new(StatusCode::METHOD_NOT_ALLOWED, "지원하지 않는 요청입니다.") }
-fn agent_error(message: String) -> WebError { WebError::new(StatusCode::CONFLICT, message) }
+fn method_not_allowed() -> WebError {
+    WebError::new(StatusCode::METHOD_NOT_ALLOWED, "지원하지 않는 요청입니다.")
+}
+fn agent_error(message: String) -> WebError {
+    WebError::new(StatusCode::CONFLICT, message)
+}
 
 fn json_response(status: StatusCode, payload: Value) -> WebResponse {
-    response(status, "application/json; charset=utf-8", Bytes::from(payload.to_string()))
+    response(
+        status,
+        "application/json; charset=utf-8",
+        Bytes::from(payload.to_string()),
+    )
 }
 
 fn response(status: StatusCode, content_type: &'static str, data: Bytes) -> WebResponse {
-    Response::builder().status(status).header(header::CONTENT_TYPE, content_type)
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::CONTENT_SECURITY_POLICY, CSP)
         .header("cross-origin-resource-policy", "same-origin")
         .header("referrer-policy", "no-referrer")
         .header("x-content-type-options", "nosniff")
         .header("x-frame-options", "DENY")
-        .body(Full::new(data)).expect("valid mobile response")
+        .body(Full::new(data))
+        .expect("valid mobile response")
 }

@@ -11,16 +11,20 @@ vi.mock('../source-control/clipboard', () => ({ copyText: native.copyText }))
 const localUrl = 'http://127.0.0.1:37652'
 const origin = 'https://macbook.tailnet.ts.net:8443'
 
-function serve(initial: MobileCompanionStatus) {
+function serve(initial: MobileCompanionStatus, started: MobileCompanionStatus = {
+  running: true, localUrl, paired: false, network: { state: 'error', message: 'Tailscale 연결을 확인하세요.' },
+}) {
   let status = initial
   native.invoke.mockImplementation(async (command: string, args?: { origin: string }) => {
     switch (command) {
       case 'mobile_companion_status': return status
-      case 'mobile_companion_start': return status = { running: true, localUrl, paired: false }
-      case 'mobile_companion_set_origin': return status = { ...status, origin: args?.origin }
+      case 'mobile_companion_start': return status = started
+      case 'mobile_companion_set_origin': return status = { ...status, origin: args?.origin, network: { state: 'manual' } }
       case 'mobile_companion_pair': return status = { ...status, pairing: { code: 'ABCD-1234', expiresAt: Date.now() + 300_000 } }
       case 'mobile_companion_revoke': return status = { ...status, paired: false, pairing: null }
       case 'mobile_companion_stop': return status = { running: false, paired: false }
+      case 'mobile_companion_open_approval':
+      case 'mobile_companion_open_tailscale': return undefined
       default: throw new Error(`Unexpected command ${command}`)
     }
   })
@@ -46,7 +50,8 @@ describe('모바일 연결', () => {
     const { user, dialog } = await openConnection()
 
     expect(dialog.queryByRole('button', { name: '연결 코드 생성' })).toBeNull()
-    await user.click(await dialog.findByRole('button', { name: '서버 시작' }))
+    await user.click(await dialog.findByRole('button', { name: '모바일 연결 시작' }))
+    await user.click(await dialog.findByText('수동 연결 설정'))
     await user.click(await dialog.findByRole('button', { name: '명령 복사' }))
     expect(native.copyText).toHaveBeenCalledWith('tailscale serve --https=8443 http://127.0.0.1:37652')
 
@@ -58,9 +63,35 @@ describe('모바일 연결', () => {
     await user.click(dialog.getByRole('button', { name: '연결 코드 생성' }))
     expect(await dialog.findByText('ABCD-1234')).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '서버 중지' }))
-    expect(await dialog.findByRole('button', { name: '서버 시작' })).toBeTruthy()
+    expect(await dialog.findByRole('button', { name: '모바일 연결 시작' })).toBeTruthy()
     expect(dialog.queryByText('ABCD-1234')).toBeNull()
-    expect(dialog.getByText(/Ctrl\+C/)).toBeTruthy()
+  })
+
+  it('shows the QR and shareable one-time link after a single start action', async () => {
+    serve({ running: false, paired: false }, {
+      running: true, localUrl, origin, paired: false, network: { state: 'connected' },
+      pairing: { code: 'ABCD-1234', expiresAt: Date.now() + 300_000 },
+    })
+    const { user, dialog } = await openConnection()
+
+    await user.click(await dialog.findByRole('button', { name: '모바일 연결 시작' }))
+    const qr = await dialog.findByRole('img', { name: '휴대폰 연결 QR 코드' })
+    expect(qr.getAttribute('src')).toMatch(/^data:image\/gif;base64,/)
+    expect(dialog.queryByText('수동 연결 설정')).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '연결 링크 복사' }))
+    expect(native.copyText).toHaveBeenCalledWith(`${origin}/#pair=ABCD-1234`)
+    expect(native.invoke).not.toHaveBeenCalledWith('mobile_companion_pair')
+    expect(native.invoke).not.toHaveBeenCalledWith('mobile_companion_set_origin', expect.anything())
+  })
+
+  it('opens the Tailscale approval flow and offers a retry after the CLI exits', async () => {
+    serve({ running: true, localUrl, paired: false, network: { state: 'approval' }, retryAvailable: true })
+    const { user, dialog } = await openConnection()
+
+    await user.click(await dialog.findByRole('button', { name: 'Tailscale에서 승인' }))
+    expect(native.invoke).toHaveBeenCalledWith('mobile_companion_open_approval')
+    expect(await dialog.findByRole('button', { name: '승인 후 다시 시도' })).toBeTruthy()
+    expect(dialog.queryByRole('img', { name: /QR/ })).toBeNull()
   })
 
   it('휴대폰이 연결되면 코드를 숨기고 기존 기기의 접근을 해제할 수 있다', async () => {

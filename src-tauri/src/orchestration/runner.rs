@@ -248,6 +248,7 @@ impl Manager {
                             }
                         }
                         if let Some(activity) = activity {
+                            manager.observe_chat_activity(&event_task.id, &event_id, activity.phase);
                             let _ = event_app.emit(
                                 "task:activity",
                                 ActivityEvent {
@@ -265,6 +266,7 @@ impl Manager {
                                     task_id: event_task.id.clone(),
                                     repository_id: event_task.repository_id.clone(),
                                     attempt_id: event_id.clone(),
+                                    mobile_prompt: false,
                                     block: block.clone(),
                                 },
                             );

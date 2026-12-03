@@ -354,6 +354,8 @@ pub struct Launch {
     pub manual: bool,
     #[serde(skip)]
     pub disable_automatic_failover: bool,
+    #[serde(skip)]
+    pub(crate) mobile_prompt: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -370,6 +372,8 @@ pub struct OutputEvent {
     pub repository_id: String,
     pub task_id: String,
     pub attempt_id: String,
+    #[serde(skip)]
+    pub mobile_prompt: bool,
     #[serde(flatten)]
     pub block: OutputBlock,
 }

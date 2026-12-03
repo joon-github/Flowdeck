@@ -19,7 +19,18 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     };
     workspace.repositories.write().unwrap().insert(
         repository.id.clone(),
-        Arc::new(crate::repository::RegisteredRepository::new(repository)),
+        Arc::new(crate::repository::RegisteredRepository::new(
+            repository.clone(),
+        )),
+    );
+    let empty_project = Repository {
+        id: "empty".into(),
+        name: "Empty worktree".into(),
+        ..repository.clone()
+    };
+    workspace.repositories.write().unwrap().insert(
+        empty_project.id.clone(),
+        Arc::new(crate::repository::RegisteredRepository::new(empty_project)),
     );
     let saved_task = |repository: &str| {
         json!({
@@ -32,8 +43,11 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     };
     fs::write(
         directory.path().join("tasks.json"),
-        serde_json::to_vec(&json!({"tasks":[saved_task("registered"), saved_task("removed")]}))
-            .unwrap(),
+        serde_json::to_vec(&json!({
+            "settings":{"enabled":true, "enabledProviders":["claude"]},
+            "tasks":[saved_task("registered"), saved_task("removed")]
+        }))
+        .unwrap(),
     )
     .unwrap();
     let manager = Manager::open(directory.path().to_owned()).unwrap();
@@ -44,8 +58,26 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     assert_eq!(tasks[0]["repositoryId"], "registered");
     assert_eq!(tasks[0]["title"], "Build [작업 경로]");
     assert_eq!(tasks[0]["provider"], "claude");
+    assert_eq!(tasks[0]["canFollowup"], true);
     assert!(tasks[0].get("message").is_none());
     assert!(tasks[0].get("worktreePath").is_none());
+    assert_eq!(
+        overview["projects"],
+        json!([
+            {"id":"empty", "name":"Empty worktree"}, {"id":"registered", "name":"Project"}
+        ])
+    );
+    assert_eq!(overview["enabledProviders"], json!(["claude"]));
+
+    let mut task = manager.tasks("registered").pop().unwrap();
+    task.status = TaskStatus::Running;
+    assert!(!permits_followup(&task, &repository));
+    task.status = TaskStatus::Paused;
+    task.context_requires_review = true;
+    assert!(!permits_followup(&task, &repository));
+    task.context_requires_review = false;
+    task.worktree_path = project.join("other-worktree");
+    assert!(!permits_followup(&task, &repository));
 }
 
 #[test]
@@ -64,9 +96,12 @@ fn overview_preserves_active_and_pending_work_beyond_recent_history() {
 }
 
 #[test]
-fn mobile_output_omits_user_entries_and_sanitizes_displayed_text() {
+fn mobile_output_includes_mobile_prompts_and_masks_private_content() {
+    let mut mobile_prompt = output_row("user", "폰에서 요청한 작업");
+    mobile_prompt.mobile_prompt = true;
     let history = vec![
         output_row("user", "private user input"),
+        mobile_prompt,
         output_row(
             "assistant",
             "explanation for /home/name/project/src/main.rs",
@@ -78,6 +113,7 @@ fn mobile_output_omits_user_entries_and_sanitizes_displayed_text() {
     assert_eq!(
         to_value(summarize_output(history, &paths)).unwrap(),
         json!({"entries":[
+            {"kind":"user", "text":"폰에서 요청한 작업"},
             {"kind":"assistant", "text":"explanation for [작업 경로]/src/main.rs"},
             {"kind":"status", "text":"[redacted]"}
         ]})
@@ -101,14 +137,14 @@ fn mobile_output_caps_recent_text_without_splitting_utf8() {
             .iter()
             .all(|entry| entry.text != "old activity")
     );
-    assert!(output.entries.len() <= 60);
+    assert!(output.entries.len() <= MAX_OUTPUT_ENTRIES);
     assert!(
         output
             .entries
             .iter()
             .map(|entry| entry.text.len())
             .sum::<usize>()
-            <= 32_000
+            <= MAX_OUTPUT_TEXT_BYTES
     );
 }
 
@@ -176,6 +212,7 @@ fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary 
         status,
         provider: None,
         updated_at,
+        can_followup: false,
     }
 }
 

@@ -1482,8 +1482,8 @@ fn conversation_output_survives_reopening_and_keeps_the_newest_blocks() {
     let task_id = Uuid::new_v4().to_string();
     let block = |kind, text: &str| OutputBlock { kind, text: text.into() };
     assert!(store::output(dir.path(), &task_id).unwrap().is_empty());
-    store::append_output(dir.path(), &task_id, &task_id, &block(OutputKind::User, "질문")).unwrap();
-    store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, "답변\n둘째 줄")).unwrap();
+    store::append_output(dir.path(), &task_id, &task_id, &block(OutputKind::User, "질문"), false).unwrap();
+    store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, "답변\n둘째 줄"), false).unwrap();
     let saved = store::output(dir.path(), &task_id).unwrap();
     assert_eq!(saved.len(), 2);
     assert_eq!(saved[0].block.kind, OutputKind::User);
@@ -1492,7 +1492,7 @@ fn conversation_output_survives_reopening_and_keeps_the_newest_blocks() {
 
     let long = "가".repeat(20_000);
     for index in 0..40 {
-        store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, &format!("{index}{long}"))).unwrap();
+        store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, &format!("{index}{long}")), false).unwrap();
     }
     let path = store::task_dir(dir.path(), &task_id).unwrap().join("output.jsonl");
     assert!(std::fs::metadata(path).unwrap().len() <= 512 * 1024);

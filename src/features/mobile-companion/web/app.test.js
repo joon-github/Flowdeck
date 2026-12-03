@@ -26,12 +26,15 @@ function open(fetch, interval = vi.fn()) {
   document.body.replaceChildren(...markup.body.childNodes)
   vi.stubGlobal('fetch', fetch)
   vi.stubGlobal('setInterval', interval)
+  window.eval(readFileSync(resolve(assets, 'chat.js'), 'utf8'))
   window.eval(readFileSync(resolve(assets, 'app.js'), 'utf8'))
 }
 
 afterEach(() => {
   vi.unstubAllGlobals()
   document.body.replaceChildren()
+  history.replaceState(null, '', location.pathname)
+  sessionStorage.clear()
 })
 
 it('keeps a focused question and its draft when the desktop changes the request order', async () => {
@@ -122,11 +125,154 @@ it('pairs with a normalized code and clears desktop data when disconnecting', as
   const code = await screen.findByLabelText('연결 코드')
   fireEvent.input(code, { target: { value: 'abcd-12ef' } })
   fireEvent.click(screen.getByRole('button', { name: '연결하기' }))
-  await screen.findByRole('heading', { name: '작업 검토' })
+  await screen.findByRole('button', { name: '대화 열기 작업 검토' })
   expect(pair).toHaveBeenCalledWith({ code: 'ABCD12EF' })
 
   fireEvent.click(screen.getByRole('button', { name: '연결 해제' }))
   expect((await screen.findByLabelText('연결 코드')).value).toBe('')
   expect(screen.queryByText('작업 검토')).toBeNull()
   expect(document.body.textContent).not.toContain('작업 검토')
+})
+
+it('moves a scanned one-time code out of the address and waits for confirmation', async () => {
+  history.replaceState(null, '', '/#pair=ABCD-1234')
+  const pair = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return pair.mock.calls.length
+      ? json({ tasks: [], requests: [] })
+      : json({ error: '연결 필요' }, 401)
+    if (url === '/api/pair') {
+      pair(JSON.parse(options.body))
+      return json({})
+    }
+    throw new Error(url)
+  })
+
+  expect((await screen.findByLabelText('연결 코드')).value).toBe('ABCD-1234')
+  expect(location.hash).toBe('')
+  expect(pair).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '연결하기' }))
+  await waitFor(() => expect(pair).toHaveBeenCalledWith({ code: 'ABCD1234' }))
+})
+
+it('starts a new agent task from a registered worktree with no existing tasks', async () => {
+  const submit = vi.fn()
+  let deliver
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({
+      tasks: [], requests: [], projects: [{ id: 'workspace', name: 'Flowdeck' }], enabledProviders: ['codex'],
+    })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: 'new-task' })
+    }
+    if (url.startsWith('/api/output?')) {
+      if (url.includes('since=')) return new Promise((resolve) => { deliver = resolve })
+      return json({
+        revision: 'a111111111111111',
+        task: { ...task, id: 'new-task', title: '테스트 확인', status: 'running' },
+        phase: 'responding',
+        entries: [{ kind: 'user', text: '실패한 테스트를 확인해줘' }],
+      })
+    }
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '새 작업' }))
+  const prompt = screen.getByRole('textbox', { name: '프롬프트' })
+  expect(screen.getByRole('combobox', { name: '프로젝트' }).value).toBe('workspace')
+  fireEvent.change(screen.getByRole('combobox', { name: 'Agent' }), { target: { value: 'codex' } })
+  fireEvent.input(prompt, { target: { value: '실패한 테스트를 확인해줘' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'new', repositoryId: 'workspace', provider: 'codex', prompt: '실패한 테스트를 확인해줘',
+  }))
+  await screen.findByRole('heading', { name: '테스트 확인' })
+  expect(screen.getByText('응답 작성 중')).toBeTruthy()
+  const firstMessage = document.querySelector('.message-user')
+  expect(firstMessage.textContent).toBe('실패한 테스트를 확인해줘')
+  await waitFor(() => expect(deliver).toBeTypeOf('function'))
+  deliver(json({
+    revision: 'b222222222222222',
+    task: { ...task, id: 'new-task', title: '테스트 확인', status: 'completed', canFollowup: true },
+    entries: [
+      { kind: 'user', text: '실패한 테스트를 확인해줘' },
+      { kind: 'assistant', text: '**테스트 완료**\n\n```sh\npnpm test\n```\n<img src=invalid>' },
+    ],
+  }))
+  const answer = await screen.findByText('테스트 완료')
+  expect(answer.tagName).toBe('STRONG')
+  expect(document.querySelector('.message-user')).toBe(firstMessage)
+  expect(document.querySelector('.message-assistant pre').textContent).toBe('pnpm test')
+  expect(document.querySelector('.message-assistant img')).toBeNull()
+  expect(prompt.value).toBe('')
+})
+
+it('preserves a question draft when opening the same task in Agent', async () => {
+  open(async (url) => url === '/api/overview'
+    ? json({ tasks: [task], requests: [request] })
+    : new Promise(() => {}))
+  const answer = await screen.findByRole('textbox', { name: '형식' })
+  fireEvent.input(answer, { target: { value: 'CSV 초안' } })
+  fireEvent.click(screen.getByRole('button', { name: '대화 열기 작업 검토' }))
+  const chat = screen.getByRole('region', { name: '이 대화의 응답 요청' })
+  expect(within(chat).getByRole('textbox', { name: '형식' })).toBe(answer)
+  expect(answer.value).toBe('CSV 초안')
+  fireEvent.click(screen.getByRole('button', { name: /홈/ }))
+  expect(screen.getByRole('textbox', { name: '형식' })).toBe(answer)
+})
+
+it('targets the selected task and keeps both drafts if follow-up fails', async () => {
+  const submit = vi.fn()
+  let canFollowup = true
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({
+      tasks: [{ ...task, status: 'completed', canFollowup }], requests: [],
+      projects: [{ id: 'workspace', name: 'Flowdeck' }], enabledProviders: ['codex'],
+    })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ error: '작업이 실행 중입니다.' }, 409)
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '새 작업' }))
+  const prompt = screen.getByRole('textbox', { name: '프롬프트' })
+  fireEvent.input(prompt, { target: { value: '새 작업 초안' } })
+  fireEvent.click(screen.getByRole('button', { name: '대화 목록' }))
+  fireEvent.click(screen.getByRole('button', { name: /작업 검토/ }))
+  fireEvent.input(prompt, { target: { value: '관련 테스트도 실행해줘' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await screen.findByText('작업이 실행 중입니다.')
+  expect(submit).toHaveBeenCalledWith({
+    kind: 'followup', repositoryId: 'workspace', taskId: 'review', prompt: '관련 테스트도 실행해줘',
+  })
+  expect(prompt.value).toBe('관련 테스트도 실행해줘')
+  canFollowup = false
+  fireEvent.click(screen.getByRole('button', { name: '홈' }))
+  fireEvent.click(screen.getByRole('button', { name: '새로고침' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Agent' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: '프롬프트 보내기' }).disabled).toBe(true))
+  expect(prompt.value).toBe('관련 테스트도 실행해줘')
+  fireEvent.click(screen.getByRole('button', { name: '새 작업으로' }))
+  expect(prompt.value).toBe('새 작업 초안')
+})
+
+it('requires an explicit worktree selection when more than one is available', async () => {
+  open(async () => json({
+    tasks: [], requests: [], enabledProviders: ['codex'],
+    projects: [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }],
+  }))
+
+  fireEvent.click(await screen.findByRole('button', { name: '새 작업' }))
+  const prompt = screen.getByRole('textbox', { name: '프롬프트' })
+  const project = screen.getByRole('combobox', { name: '프로젝트' })
+  const send = screen.getByRole('button', { name: '프롬프트 보내기' })
+  expect(project.value).toBe('')
+  fireEvent.input(prompt, { target: { value: '테스트 실행' } })
+  expect(send.disabled).toBe(true)
+  fireEvent.change(project, { target: { value: 'two' } })
+  expect(send.disabled).toBe(false)
 })

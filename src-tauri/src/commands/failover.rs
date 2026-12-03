@@ -58,21 +58,40 @@ pub async fn failover_create_task(
     provider: Option<AgentProvider>,
 ) -> Result<Task, String> {
     let _registration = state.registration.lock().await;
-    let repo = state.repository(&repository_id)?.snapshot();
+    create_registered_task(
+        &app,
+        &state,
+        &manager,
+        &repository_id,
+        prompt.as_deref(),
+        provider,
+        false,
+    )
+}
+
+pub(crate) fn create_registered_task(
+    app: &AppHandle,
+    state: &Workspace,
+    manager: &Manager,
+    repository_id: &str,
+    prompt: Option<&str>,
+    provider: Option<AgentProvider>,
+    mobile: bool,
+) -> Result<Task, String> {
+    let repo = state.repository(repository_id)?.snapshot();
     if prompt.is_some() && state.terminals.has_agent_in(&repo.root_path) {
         return Err("같은 Worktree에서 실행 중인 Agent 터미널을 먼저 닫으세요.".into());
     }
     if prompt.is_some() && manager.reserves(&repo.root_path) {
         return Err("이 Worktree에서 실행 중인 Auto Agent 작업을 먼저 일시 중지하세요.".into());
     }
-    let task =
-        manager.create_with_provider(&app, repo.id, repo.root_path, prompt.as_deref(), provider)?;
+    let task = manager.create_with_provider(app, repo.id, repo.root_path, prompt, provider)?;
     if prompt.is_some() {
         manager.start(
-            &app,
+            app,
             &task.repository_id,
             &task.id,
-            Launch::default(),
+            Launch { mobile_prompt: mobile, ..Launch::default() },
             None,
             Vec::new(),
         )

@@ -1,6 +1,9 @@
 use crate::{
+    commands::failover::create_registered_task,
     context::{AgentProvider, redact},
-    orchestration::{Approval, Manager, OutputKind, StoredOutput, Task, TaskStatus},
+    orchestration::{
+        ActivityPhase, Approval, Launch, Manager, OutputKind, StoredOutput, Task, TaskStatus,
+    },
     repository::Repository,
     state::Workspace,
 };
@@ -15,14 +18,23 @@ use tauri::{AppHandle, Manager as _};
 const MAX_TASKS: usize = 128;
 const MAX_RECENT_TASKS: usize = 15;
 const MAX_REQUESTS: usize = MAX_TASKS * 16;
-const MAX_OUTPUT_ENTRIES: usize = 60;
-const MAX_OUTPUT_ENTRY_BYTES: usize = 4_000;
-const MAX_OUTPUT_TEXT_BYTES: usize = 32_000;
+const MAX_OUTPUT_ENTRIES: usize = 120;
+const MAX_OUTPUT_ENTRY_BYTES: usize = 20_000;
+const MAX_OUTPUT_TEXT_BYTES: usize = 128_000;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Overview {
     tasks: Vec<TaskSummary>,
     requests: Vec<MobileRequest>,
+    projects: Vec<ProjectSummary>,
+    enabled_providers: Vec<AgentProvider>,
+}
+
+#[derive(Serialize)]
+struct ProjectSummary {
+    id: String,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -36,6 +48,7 @@ struct TaskSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<AgentProvider>,
     updated_at: u64,
+    can_followup: bool,
 }
 
 #[derive(Serialize)]
@@ -76,6 +89,26 @@ pub enum ResponseRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PromptRequest {
+    New {
+        repository_id: String,
+        provider: Option<AgentProvider>,
+        prompt: String,
+    },
+    Followup {
+        repository_id: String,
+        task_id: String,
+        prompt: String,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OutputQuery {
     pub repository_id: String,
@@ -85,6 +118,10 @@ pub struct OutputQuery {
 #[derive(Serialize)]
 pub struct Output {
     entries: Vec<OutputEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<TaskSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<ActivityPhase>,
 }
 
 #[derive(Serialize)]
@@ -96,6 +133,7 @@ struct OutputEntry {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 enum EntryKind {
+    User,
     Assistant,
     Status,
 }
@@ -118,7 +156,26 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
         .collect();
     let mut tasks = Vec::new();
     let mut requests = Vec::new();
+    let mut projects = Vec::new();
+    let settings = manager.settings();
     for repository in &repositories {
+        let enabled =
+            settings.enabled_for(&repository.id) && !settings.enabled_providers.is_empty();
+        if enabled {
+            projects.push(ProjectSummary {
+                id: repository.id.clone(),
+                name: visible_text(
+                    &repository.name,
+                    &private_paths(repository, &repository.root_path),
+                )
+                .chars()
+                .take(100)
+                .collect(),
+            });
+        }
+        let can_use_worktree = enabled
+            && !manager.reserves(&repository.root_path)
+            && !workspace.terminals.has_agent_in(&repository.root_path);
         let registered_tasks = manager.tasks(&repository.id);
         for approval in manager.pending_approvals(&repository.id).requests {
             if let Some(task) = registered_tasks
@@ -127,29 +184,12 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
             {
                 requests.push(MobileRequest::from_approval(
                     approval,
-                    &private_paths(repository, task),
+                    &private_paths(repository, &task.worktree_path),
                 ));
             }
         }
         for task in registered_tasks {
-            let paths = private_paths(repository, &task);
-            let repository_name = visible_text(&repository.name, &paths)
-                .chars()
-                .take(100)
-                .collect();
-            let title = visible_text(&task.title, &paths).chars().take(80).collect();
-            tasks.push(TaskSummary {
-                id: task.id,
-                repository_id: task.repository_id,
-                repository_name,
-                title,
-                status: task.status,
-                provider: task
-                    .active_agent
-                    .or_else(|| task.attempts.last().map(|attempt| attempt.provider))
-                    .or(task.initial_provider),
-                updated_at: task.updated_at,
-            });
+            tasks.push(summarize_task(&task, repository, can_use_worktree));
         }
     }
     let pending = requests
@@ -165,7 +205,97 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
     requests.retain(|request| positions.contains_key(request.approval.task_id.as_str()));
     requests.sort_by_key(|request| positions[request.approval.task_id.as_str()]);
     requests.truncate(MAX_REQUESTS);
-    Overview { tasks, requests }
+    projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    Overview {
+        tasks,
+        requests,
+        projects,
+        enabled_providers: settings.enabled_providers,
+    }
+}
+
+fn permits_followup(task: &Task, repository: &Repository) -> bool {
+    matches!(
+        task.status,
+        TaskStatus::Idle | TaskStatus::Paused | TaskStatus::Completed | TaskStatus::Failed
+    ) && task.worktree_path == repository.root_path
+        && !task.context_requires_review
+        && task.worktree_review.is_none()
+}
+
+fn summarize_task(task: &Task, repository: &Repository, can_use_worktree: bool) -> TaskSummary {
+    let paths = private_paths(repository, &task.worktree_path);
+    TaskSummary {
+        id: task.id.clone(),
+        repository_id: repository.id.clone(),
+        repository_name: visible_text(&repository.name, &paths)
+            .chars()
+            .take(100)
+            .collect(),
+        title: visible_text(&task.title, &paths).chars().take(80).collect(),
+        status: task.status,
+        provider: task
+            .active_agent
+            .or_else(|| task.attempts.last().map(|attempt| attempt.provider))
+            .or(task.initial_provider),
+        updated_at: task.updated_at,
+        can_followup: can_use_worktree && permits_followup(task, repository),
+    }
+}
+
+pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, String> {
+    let manager = app
+        .try_state::<Manager>()
+        .ok_or("Agent 작업을 열 수 없습니다.")?;
+    let workspace = app.state::<Workspace>();
+    let _registration = workspace
+        .registration
+        .try_lock()
+        .map_err(|_| "프로젝트 목록을 갱신 중입니다. 잠시 후 다시 시도하세요.")?;
+    let task = match request {
+        PromptRequest::New {
+            repository_id,
+            provider,
+            prompt,
+        } => create_registered_task(
+            app,
+            &workspace,
+            &manager,
+            &repository_id,
+            Some(&prompt),
+            provider,
+            true,
+        )?,
+        PromptRequest::Followup {
+            repository_id,
+            task_id,
+            prompt,
+        } => {
+            let repository = workspace.repository(&repository_id)?.snapshot();
+            let task = find_task(&manager, &repository_id, &task_id)?;
+            if !permits_followup(&task, &repository)
+                || workspace.terminals.has_agent_in(&repository.root_path)
+            {
+                return Err("지금은 이어서 요청할 수 없습니다. 작업이 끝난 뒤 다시 시도하거나 PC에서 확인하세요.".into());
+            }
+            if prompt.trim().is_empty() {
+                return Err("프롬프트를 입력하세요.".into());
+            }
+            manager.start(
+                app,
+                &repository_id,
+                &task_id,
+                Launch {
+                    manual: true,
+                    mobile_prompt: true,
+                    ..Launch::default()
+                },
+                Some(prompt),
+                Vec::new(),
+            )?
+        }
+    };
+    Ok(task.id)
 }
 
 fn select_tasks(mut tasks: Vec<TaskSummary>, pending: &HashSet<&str>) -> Vec<TaskSummary> {
@@ -291,15 +421,16 @@ fn validate_response(
                 && MobileRequest::matches_kind(request, kind)
         })
         .ok_or("이미 처리되었거나 올바르지 않은 Agent 요청입니다.")?;
-    if let Some(reason) =
-        MobileRequest::desktop_only_reason(&approval, &private_paths(&repository, &task))
-    {
+    if let Some(reason) = MobileRequest::desktop_only_reason(
+        &approval,
+        &private_paths(&repository, &task.worktree_path),
+    ) {
         return Err(reason.into());
     }
     Ok(())
 }
 
-pub fn output(app: &AppHandle, query: OutputQuery) -> Result<Output, String> {
+pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {
     let manager = app
         .try_state::<Manager>()
         .ok_or("Agent 작업을 열 수 없습니다.")?;
@@ -313,10 +444,15 @@ pub fn output(app: &AppHandle, query: OutputQuery) -> Result<Output, String> {
     let entries = manager
         .output(&query.repository_id, &query.task_id)
         .map_err(|_| "Agent 작업의 출력을 읽을 수 없습니다.")?;
-    Ok(summarize_output(
-        entries,
-        &private_paths(&repository, &task),
-    ))
+    let mut output = summarize_output(entries, &private_paths(&repository, &task.worktree_path));
+    let settings = manager.settings();
+    let available = settings.enabled_for(&repository.id)
+        && !settings.enabled_providers.is_empty()
+        && !manager.reserves(&repository.root_path)
+        && !workspace.terminals.has_agent_in(&repository.root_path);
+    output.task = Some(summarize_task(&task, &repository, available));
+    output.phase = manager.chat_phase(&task);
+    Ok(output)
 }
 
 fn find_task(manager: &Manager, repository_id: &str, task_id: &str) -> Result<Task, String> {
@@ -334,6 +470,7 @@ fn summarize_output(history: Vec<StoredOutput>, paths: &[&Path]) -> Output {
         let kind = match entry.block.kind {
             OutputKind::Assistant => EntryKind::Assistant,
             OutputKind::Status => EntryKind::Status,
+            OutputKind::User if entry.mobile_prompt => EntryKind::User,
             OutputKind::User => continue,
         };
         let mut text = visible_text(&entry.block.text, paths);
@@ -349,16 +486,20 @@ fn summarize_output(history: Vec<StoredOutput>, paths: &[&Path]) -> Output {
         }
     }
     entries.reverse();
-    Output { entries }
+    Output {
+        entries,
+        task: None,
+        phase: None,
+    }
 }
 
-fn private_paths<'a>(repository: &'a Repository, task: &'a Task) -> [&'a Path; 5] {
+fn private_paths<'a>(repository: &'a Repository, worktree: &'a Path) -> [&'a Path; 5] {
     let mut paths = [
         repository.root_path.as_path(),
         repository.path.as_path(),
         repository.git_dir.as_path(),
         repository.common_git_dir.as_path(),
-        task.worktree_path.as_path(),
+        worktree,
     ];
     paths.sort_unstable_by_key(|path| Reverse(path.as_os_str().len()));
     paths

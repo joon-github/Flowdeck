@@ -2,7 +2,7 @@
 <html lang="ko">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="dark light">
     <meta name="theme-color" content="#11171c" media="(prefers-color-scheme: dark)">
     <meta name="theme-color" content="#f5f7f6" media="(prefers-color-scheme: light)">
@@ -11,6 +11,7 @@
     <link rel="apple-touch-icon" href="./icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="stylesheet" href="./app.css">
+    <script src="./chat.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
@@ -38,34 +39,93 @@
         </form>
       </section>
       <div id="dashboard" hidden>
-        <div class="dashboard-heading">
-          <div>
-            <h1 id="dashboard-title" tabindex="-1">작업 모니터</h1>
-            <p class="intro" id="last-updated"></p>
+        <section id="home-view" class="home-view" aria-labelledby="dashboard-title">
+          <div class="dashboard-heading">
+            <div>
+              <h1 id="dashboard-title" tabindex="-1">홈</h1>
+              <p class="intro" id="last-updated"></p>
+            </div>
+            <button id="home-new" class="primary" type="button"><span aria-hidden="true">+</span> 새 작업</button>
           </div>
-          <button id="refresh" class="quiet" type="button">새로고침</button>
-        </div>
-        <section class="inbox" aria-labelledby="inbox-title">
-          <div class="section-heading">
-            <h2 id="inbox-title">응답 대기</h2>
-            <span id="request-count" class="request-count" hidden></span>
+          <section class="inbox" aria-labelledby="inbox-title">
+            <div class="section-heading">
+              <h2 id="inbox-title">응답 대기</h2>
+              <span id="request-count" class="request-count" hidden></span>
+            </div>
+            <p id="requests-empty" class="empty">대기 중인 질문이나 승인 요청이 없습니다.</p>
+            <div id="requests"></div>
+          </section>
+          <section class="task-section" aria-labelledby="active-title">
+            <h2 id="active-title">진행 중인 작업</h2>
+            <p id="active-empty" class="empty">진행 중인 작업이 없습니다.</p>
+            <div id="active-tasks"></div>
+          </section>
+          <section class="task-section" aria-labelledby="recent-title">
+            <h2 id="recent-title">최근 작업</h2>
+            <p id="recent-empty" class="empty">최근 작업이 없습니다.</p>
+            <div id="recent-tasks"></div>
+          </section>
+          <footer>
+            <button id="refresh" class="quiet" type="button">새로고침</button>
+            <button id="disconnect" class="quiet" type="button">연결 해제</button>
+          </footer>
+        </section>
+        <section id="agent-view" class="agent-view" aria-labelledby="agent-title" hidden>
+          <header class="agent-header">
+            <button id="task-picker" class="icon-action quiet" type="button" aria-label="대화 목록" aria-haspopup="dialog"><span aria-hidden="true">☰</span></button>
+            <div class="agent-heading">
+              <h1 id="agent-title" tabindex="-1">새 작업</h1>
+              <div class="agent-meta">
+                <span id="agent-context"></span>
+                <span id="agent-state" class="task-state" hidden></span>
+              </div>
+            </div>
+            <button id="prompt-new" class="icon-action quiet" type="button" aria-label="새 작업으로" hidden><span aria-hidden="true">+</span></button>
+          </header>
+          <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="대화 내용">
+            <div id="chat-empty" class="chat-empty">
+              <img src="./icon.png" width="44" height="44" alt="">
+              <p id="chat-hint">어떤 작업을 시작할까요?</p>
+            </div>
+            <div id="chat-messages" class="chat-messages"></div>
+            <section id="chat-requests-panel" class="chat-requests" aria-label="이 대화의 응답 요청" hidden>
+              <div id="chat-requests"></div>
+            </section>
+            <p id="chat-live" class="chat-live" role="status" hidden></p>
           </div>
-          <p id="requests-empty" class="empty">대기 중인 질문이나 승인 요청이 없습니다.</p>
-          <div id="requests"></div>
+          <button id="chat-latest" class="quiet chat-latest" type="button" hidden>↓ 최신 메시지</button>
+          <section id="composer" class="composer" aria-label="메시지 입력">
+            <form id="prompt-form">
+              <div id="prompt-settings" class="prompt-settings">
+                <label for="prompt-project">프로젝트<select id="prompt-project" required></select></label>
+                <label for="prompt-agent">Agent<select id="prompt-agent"></select></label>
+              </div>
+              <p id="prompt-unavailable" class="meta" hidden></p>
+              <div class="prompt-entry">
+                <textarea id="prompt-text" aria-label="프롬프트" placeholder="Agent에게 메시지 보내기"
+                  rows="1" maxlength="12000" required></textarea>
+                <button id="prompt-send" class="primary icon-action" type="submit" aria-label="프롬프트 보내기" disabled><span aria-hidden="true">↑</span></button>
+              </div>
+              <p id="prompt-error" class="error" role="alert" hidden></p>
+            </form>
+          </section>
         </section>
-        <section class="task-section" aria-labelledby="active-title">
-          <h2 id="active-title">진행 중인 작업</h2>
-          <p id="active-empty" class="empty">진행 중인 작업이 없습니다.</p>
-          <div id="active-tasks"></div>
-        </section>
-        <section class="task-section" aria-labelledby="recent-title">
-          <h2 id="recent-title">최근 작업</h2>
-          <p id="recent-empty" class="empty">최근 작업이 없습니다.</p>
-          <div id="recent-tasks"></div>
-        </section>
-        <footer>
-          <button id="disconnect" class="quiet" type="button">연결 해제</button>
-        </footer>
+        <nav class="bottom-nav" aria-label="모바일 메뉴">
+          <button id="nav-home" class="nav-tab" type="button" aria-current="page">
+            <span class="nav-icon nav-icon-home" aria-hidden="true"></span>홈<span id="nav-pending" class="nav-pending" hidden></span>
+          </button>
+          <button id="nav-agent" class="nav-tab" type="button">
+            <span class="nav-icon nav-icon-agent" aria-hidden="true"></span>Agent
+          </button>
+        </nav>
+        <dialog id="task-sheet" class="task-sheet" aria-labelledby="task-sheet-title">
+          <div class="sheet-heading">
+            <h2 id="task-sheet-title">대화 목록</h2>
+            <button id="sheet-close" class="icon-action quiet" type="button" aria-label="대화 목록 닫기">×</button>
+          </div>
+          <button id="sheet-new" class="primary" type="button">+ 새 작업</button>
+          <div id="sheet-tasks" class="sheet-tasks"></div>
+        </dialog>
       </div>
     </main>
   </body>

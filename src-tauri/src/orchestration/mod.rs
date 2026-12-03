@@ -21,7 +21,7 @@ use crate::{
 pub use approval::{Approval, ApprovalList};
 pub use images::ImageInput;
 use model::*;
-pub use model::{Launch, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState};
+pub use model::{ActivityPhase, Launch, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState};
 pub use store::StoredOutput;
 pub(crate) use monitor::notify;
 pub(crate) use store::{atomic_write, private_dir};
@@ -44,6 +44,7 @@ pub struct Manager {
     inner: Mutex<Inner>,
     usage_probe: AsyncMutex<()>,
     usage_refresh_due: Notify,
+    chat_updates: watch::Sender<u64>,
 }
 
 struct Inner {
@@ -54,6 +55,7 @@ struct Inner {
     approval_revision: u64,
     probes_at: u64,
     shutting_down: bool,
+    chat_activity: HashMap<String, (String, ActivityPhase)>,
 }
 
 impl Manager {
@@ -82,6 +84,7 @@ impl Manager {
             journal_lock: lock,
             usage_probe: AsyncMutex::new(()),
             usage_refresh_due: Notify::new(),
+            chat_updates: watch::channel(0).0,
             inner: Mutex::new(Inner {
                 journal,
                 jobs: HashMap::new(),
@@ -90,6 +93,7 @@ impl Manager {
                 approval_revision: 0,
                 probes_at: 0,
                 shutting_down: false,
+                chat_activity: HashMap::new(),
             }),
         };
         manager.sweep()?;
@@ -394,11 +398,36 @@ impl Manager {
         store::output(&self.directory, id)
     }
 
+    pub(crate) fn chat_updates(&self) -> watch::Receiver<u64> {
+        self.chat_updates.subscribe()
+    }
+
+    pub(crate) fn chat_phase(&self, task: &Task) -> Option<ActivityPhase> {
+        if task.status != TaskStatus::Running {
+            return None;
+        }
+        let attempt = task.attempts.last()?;
+        let inner = self.inner.lock().unwrap();
+        let (id, phase) = inner.chat_activity.get(&task.id)?;
+        (*id == attempt.id).then_some(*phase)
+    }
+
+    fn observe_chat_activity(&self, task_id: &str, attempt_id: &str, phase: ActivityPhase) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.chat_activity.get(task_id).is_some_and(|(id, previous)| id == attempt_id && *previous == phase) {
+            return;
+        }
+        inner.chat_activity.insert(task_id.to_owned(), (attempt_id.to_owned(), phase));
+        self.chat_updates.send_modify(|version| *version = version.wrapping_add(1));
+    }
+
     fn emit_output(&self, app: &AppHandle, event: OutputEvent) {
         if let Err(error) =
-            store::append_output(&self.directory, &event.task_id, &event.attempt_id, &event.block)
+            store::append_output(&self.directory, &event.task_id, &event.attempt_id, &event.block, event.mobile_prompt)
         {
             tracing::warn!(%error, "auto agent output");
+        } else {
+            self.chat_updates.send_modify(|version| *version = version.wrapping_add(1));
         }
         let _ = app.emit("task:output", event);
     }
@@ -598,6 +627,12 @@ impl Manager {
         }
         let has_request =
             task.has_prompt && !next_turn && store::request_path(&directory, task.turn).is_file();
+        let mobile_initial = if launch.mobile_prompt && input.is_none() && has_request {
+            Some(std::fs::read_to_string(store::request_path(&directory, task.turn))
+                .map_err(|_| "저장한 모바일 프롬프트를 읽을 수 없습니다.")?)
+        } else {
+            None
+        };
         if let Some(input) = input {
             store::requirements(&self.directory, id, task.turn, input, has_request)?;
             if task.turn == 0 && !has_request {
@@ -624,13 +659,16 @@ impl Manager {
         inner.jobs.insert(id.to_owned(), control);
         drop(inner);
         emit_task(app, &task);
-        if let Some(input) = input {
+        if let Some(input) = input.or_else(|| mobile_initial.as_deref().map(|text| {
+            text.strip_prefix("# 사용자 요구사항\n").unwrap_or(text).trim()
+        })) {
             self.emit_output(
                 app,
                 OutputEvent {
                     repository_id: task.repository_id.clone(),
                     task_id: task.id.clone(),
                     attempt_id: task.id.clone(),
+                    mobile_prompt: launch.mobile_prompt,
                     block: OutputBlock {
                         kind: OutputKind::User,
                         text: if added_images == 0 {
@@ -717,6 +755,7 @@ impl Manager {
             }
         }
         inner.jobs.remove(&task.id);
+        inner.chat_activity.remove(&task.id);
         let current = find(&inner.journal.tasks, &task.repository_id, &task.id).cloned();
         let notify = inner.journal.settings.notifications.completion && !inner.shutting_down;
         drop(inner);
@@ -1115,6 +1154,9 @@ fn completion_title(status: TaskStatus) -> Option<&'static str> {
 
 fn emit_task(app: &AppHandle, task: &Task) {
     let _ = app.emit("task:updated", task);
+    if let Some(manager) = app.try_state::<Manager>() {
+        manager.chat_updates.send_modify(|version| *version = version.wrapping_add(1));
+    }
     if let Some(scheduler) = app.try_state::<crate::scheduler::Scheduler>() {
         scheduler.observe(app, task);
     }

@@ -48,6 +48,11 @@
 .phone-connection-device h3 { display: flex; align-items: center; gap: 7px; }
 .phone-connection-device h3 svg { color: var(--positive); }
 
+.phone-connection-scan { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; }
+.phone-connection-scan button { margin-top: 8px; }
+.phone-connection-qr { display: block; border-radius: 6px; width: clamp(108px, 29vw, 148px); height: auto; image-rendering: pixelated; }
+.phone-connection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
 .phone-connection-value, .phone-connection-input, .phone-connection-pairing, .phone-connection-footer {
   display: flex;
   min-width: 0;

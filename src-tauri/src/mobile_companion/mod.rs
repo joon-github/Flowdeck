@@ -1,5 +1,6 @@
 mod access;
 mod http;
+mod tailscale;
 mod tasks;
 
 use access::{Access, PairingView, https_origin};
@@ -8,8 +9,11 @@ use std::{
     io::ErrorKind,
     net::{Ipv4Addr, TcpListener as LocalListener},
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tailscale::Network;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use tokio::{net::TcpListener, task::JoinHandle};
 
 const DEFAULT_PORT: u16 = 37645;
@@ -21,6 +25,18 @@ struct Running {
     port: u16,
     access: Arc<Mutex<Access>>,
     task: JoinHandle<()>,
+    network: Arc<Mutex<Network>>,
+    serve: Option<JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.access.lock().unwrap().shutdown();
+        self.task.abort();
+        if let Some(serve) = &self.serve {
+            serve.abort();
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -31,13 +47,20 @@ pub struct MobileStatus {
     origin: Option<String>,
     paired: bool,
     pairing: Option<PairingView>,
+    network: Option<Network>,
+    retry_available: bool,
 }
 
 impl MobileCompanion {
-    pub fn close(&self) {
-        if let Some(running) = self.0.lock().unwrap().take() {
-            running.access.lock().unwrap().shutdown();
-            running.task.abort();
+    pub async fn close(&self) {
+        let running = self.0.lock().unwrap().take();
+        if let Some(mut running) = running {
+            let serve = running.serve.take();
+            drop(running);
+            if let Some(serve) = serve {
+                serve.abort();
+                let _ = tokio::time::timeout(Duration::from_secs(2), serve).await;
+            }
         }
     }
 
@@ -47,7 +70,9 @@ impl MobileCompanion {
 
     fn update(&self, edit: impl FnOnce(&mut Access)) -> Result<MobileStatus, String> {
         let running = self.0.lock().unwrap();
-        let current = running.as_ref().filter(|current| !current.task.is_finished())
+        let current = running
+            .as_ref()
+            .filter(|current| !current.task.is_finished())
             .ok_or("먼저 모바일 연결 서버를 시작하세요.")?;
         edit(&mut current.access.lock().unwrap());
         Ok(status(Some(current)))
@@ -64,9 +89,19 @@ fn status(current: Option<&Running>) -> MobileStatus {
                 origin: access.origin().map(str::to_owned),
                 paired: access.paired(),
                 pairing: access.pairing().cloned(),
+                network: Some(current.network.lock().unwrap().clone()),
+                retry_available: current.serve.as_ref().is_none_or(JoinHandle::is_finished),
             }
         }
-        None => MobileStatus { running: false, local_url: None, origin: None, paired: false, pairing: None },
+        None => MobileStatus {
+            running: false,
+            local_url: None,
+            origin: None,
+            paired: false,
+            pairing: None,
+            network: None,
+            retry_available: false,
+        },
     }
 }
 
@@ -76,43 +111,147 @@ pub fn mobile_companion_status(companion: State<'_, MobileCompanion>) -> MobileS
 }
 
 #[tauri::command]
-pub async fn mobile_companion_start(app: AppHandle, companion: State<'_, MobileCompanion>) -> Result<MobileStatus, String> {
-    app.try_state::<crate::orchestration::Manager>().ok_or("Auto Agent 작업 저장소를 열 수 없습니다.")?;
+pub async fn mobile_companion_start(
+    app: AppHandle,
+    companion: State<'_, MobileCompanion>,
+) -> Result<MobileStatus, String> {
+    app.try_state::<crate::orchestration::Manager>()
+        .ok_or("Auto Agent 작업 저장소를 열 수 없습니다.")?;
     let mut current = companion.0.lock().unwrap();
-    if current.as_ref().is_some_and(|service| !service.task.is_finished()) {
-        return Ok(status(current.as_ref()));
+    if current
+        .as_ref()
+        .is_none_or(|service| service.task.is_finished())
+    {
+        *current = Some(start_listener(&app)?);
     }
-    let address = Ipv4Addr::LOCALHOST;
-    let listener = LocalListener::bind((address, DEFAULT_PORT)).or_else(|error| {
-        if error.kind() == ErrorKind::AddrInUse { LocalListener::bind((address, 0)) } else { Err(error) }
-    }).map_err(|error| format!("모바일 연결을 시작할 수 없습니다. {error}"))?;
-    let port = listener.local_addr().map_err(|error| error.to_string())?.port();
-    listener.set_nonblocking(true).map_err(|error| error.to_string())?;
-    let listener = TcpListener::from_std(listener).map_err(|error| error.to_string())?;
-    let access = Arc::new(Mutex::new(Access::new(port)));
-    let task = tokio::spawn(http::serve(listener, access.clone(), app));
-    *current = Some(Running { port, access, task });
+    let service = current.as_mut().unwrap();
+    if service.access.lock().unwrap().origin().is_none()
+        && service.serve.as_ref().is_none_or(JoinHandle::is_finished)
+    {
+        *service.network.lock().unwrap() = Network::Connecting;
+        let path = app.state::<crate::state::Workspace>().path_env().to_owned();
+        service.serve = Some(tokio::spawn(tailscale::run(
+            service.port,
+            path,
+            service.access.clone(),
+            service.network.clone(),
+        )));
+    }
     Ok(status(current.as_ref()))
 }
 
+fn start_listener(app: &AppHandle) -> Result<Running, String> {
+    let address = Ipv4Addr::LOCALHOST;
+    let listener = LocalListener::bind((address, DEFAULT_PORT))
+        .or_else(|error| {
+            if error.kind() == ErrorKind::AddrInUse {
+                LocalListener::bind((address, 0))
+            } else {
+                Err(error)
+            }
+        })
+        .map_err(|error| format!("모바일 연결을 시작할 수 없습니다. {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| error.to_string())?
+        .port();
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let listener = TcpListener::from_std(listener).map_err(|error| error.to_string())?;
+    let access = Arc::new(Mutex::new(Access::new(port)));
+    let task = tokio::spawn(http::serve(listener, access.clone(), app.clone()));
+    Ok(Running {
+        port,
+        access,
+        task,
+        network: Arc::new(Mutex::new(Network::Connecting)),
+        serve: None,
+    })
+}
+
 #[tauri::command]
-pub fn mobile_companion_set_origin(companion: State<'_, MobileCompanion>, origin: String) -> Result<MobileStatus, String> {
+pub fn mobile_companion_set_origin(
+    companion: State<'_, MobileCompanion>,
+    origin: String,
+) -> Result<MobileStatus, String> {
     let origin = https_origin(&origin)?;
-    companion.update(|access| access.set_origin(Some(origin)))
+    let running = companion.0.lock().unwrap();
+    let current = running
+        .as_ref()
+        .filter(|current| !current.task.is_finished())
+        .ok_or("먼저 모바일 연결 서버를 시작하세요.")?;
+    if current
+        .serve
+        .as_ref()
+        .is_some_and(|serve| !serve.is_finished())
+    {
+        return Err("Tailscale 자동 연결이 끝난 뒤 수동 주소를 설정하세요.".into());
+    }
+    {
+        let mut access = current.access.lock().unwrap();
+        access.set_origin(Some(origin));
+        if !access.paired() && access.pairing().is_none() {
+            access.rotate();
+        }
+    }
+    *current.network.lock().unwrap() = Network::Manual;
+    Ok(status(Some(current)))
 }
 
 #[tauri::command]
-pub fn mobile_companion_pair(companion: State<'_, MobileCompanion>) -> Result<MobileStatus, String> {
-    companion.update(|access| { access.rotate(); })
+pub fn mobile_companion_open_approval(
+    app: AppHandle,
+    companion: State<'_, MobileCompanion>,
+) -> Result<(), String> {
+    let url = {
+        let running = companion.0.lock().unwrap();
+        let current = running
+            .as_ref()
+            .ok_or("먼저 모바일 연결 서버를 시작하세요.")?;
+        let network = current.network.lock().unwrap();
+        match &*network {
+            Network::Approval { url } => url.clone(),
+            _ => return Err("현재 승인할 Tailscale 요청이 없습니다.".into()),
+        }
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn mobile_companion_revoke(companion: State<'_, MobileCompanion>) -> Result<MobileStatus, String> {
+pub fn mobile_companion_open_tailscale(app: AppHandle) -> Result<(), String> {
+    let client = std::path::Path::new("/Applications/Tailscale.app");
+    let opener = app.opener();
+    if client.is_dir() {
+        opener.open_path(client.to_string_lossy(), None::<&str>)
+    } else {
+        opener.open_url("https://tailscale.com/download", None::<&str>)
+    }
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn mobile_companion_pair(
+    companion: State<'_, MobileCompanion>,
+) -> Result<MobileStatus, String> {
+    companion.update(|access| {
+        access.rotate();
+    })
+}
+
+#[tauri::command]
+pub fn mobile_companion_revoke(
+    companion: State<'_, MobileCompanion>,
+) -> Result<MobileStatus, String> {
     companion.update(Access::revoke)
 }
 
 #[tauri::command]
-pub fn mobile_companion_stop(companion: State<'_, MobileCompanion>) -> MobileStatus {
-    companion.close();
-    companion.status()
+pub async fn mobile_companion_stop(
+    companion: State<'_, MobileCompanion>,
+) -> Result<MobileStatus, String> {
+    companion.close().await;
+    Ok(companion.status())
 }

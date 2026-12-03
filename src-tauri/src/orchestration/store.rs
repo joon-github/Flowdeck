@@ -164,17 +164,20 @@ const OUTPUT_READ_ENTRIES: usize = 200;
 #[serde(rename_all = "camelCase")]
 pub struct StoredOutput {
     pub attempt_id: String,
+    #[serde(default)]
+    pub mobile_prompt: bool,
     #[serde(flatten)]
     pub block: OutputBlock,
 }
 
 /// Appends one conversation block so the task pane can show it again after a restart.
-pub fn append_output(directory: &Path, id: &str, attempt_id: &str, block: &OutputBlock) -> Result<(), String> {
+pub fn append_output(directory: &Path, id: &str, attempt_id: &str, block: &OutputBlock, mobile_prompt: bool) -> Result<(), String> {
     let dir = task_dir(directory, id)?;
     private_dir(&dir)?;
     let path = dir.join(OUTPUT_FILE);
     let mut line = serde_json::to_vec(&StoredOutput {
         attempt_id: attempt_id.into(),
+        mobile_prompt,
         block: block.clone(),
     })
     .map_err(|error| error.to_string())?;

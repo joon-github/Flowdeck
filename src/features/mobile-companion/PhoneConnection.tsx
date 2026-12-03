@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { Copy, ShieldCheck, Smartphone, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Copy, ExternalLink, ShieldCheck, Smartphone, X } from 'lucide-react'
+import qrcode from 'qrcode-generator'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IconButton } from '../../components/ui/IconButton'
 import { errorMessage, nativeAvailable } from '../../services/tauri/client'
 import { mobileCompanionApi } from '../../services/tauri/mobile-companion'
@@ -43,17 +44,22 @@ function TailscaleSetup({ localUrl, origin, paired, pending, onCopy, onSave }: {
       </form>
     </>
   )
-  return origin ? (
+  return (
     <details className="phone-connection-setup">
-      <summary>비공개 주소 설정</summary>
+      <summary>수동 연결 설정</summary>
       {setup}
     </details>
-  ) : (
-    <section className="phone-connection-setup" aria-labelledby="phone-connection-network-heading">
-      <h3 id="phone-connection-network-heading">비공개 주소 설정</h3>
-      {setup}
-    </section>
   )
+}
+
+function PairingQr({ link }: { link: string }) {
+  const src = useMemo(() => {
+    const qr = qrcode(0, 'M')
+    qr.addData(link)
+    qr.make()
+    return qr.createDataURL(4, 16)
+  }, [link])
+  return <img className="phone-connection-qr" src={src} alt="휴대폰 연결 QR 코드" width={148} height={148} />
 }
 
 function PhoneConnectionPanel() {
@@ -124,33 +130,71 @@ function PhoneConnectionPanel() {
   }
 
   const status = view?.status
-  const { running, localUrl, origin, paired, pairing } = status ?? {}
+  const { running, localUrl, origin, paired, pairing, network, retryAvailable } = status ?? {}
   const remaining = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000)) : 0
   const validCode = pairing && remaining > 0 ? pairing.code : null
+  const pairingLink = validCode && origin ? new URL(`/#pair=${validCode}`, origin).href : null
   const expired = view?.lastPairingExpiresAt !== undefined && view.lastPairingExpiresAt <= now
   const reason = feedback?.error ? feedback.message : refreshError
+  const connecting = network?.state === 'connecting'
+  const needsApproval = network?.state === 'approval'
+  const canSetManually = running && localUrl && (network?.state === 'manual' || network?.state === 'error' || !network)
+  const openSetup = (open: () => Promise<void>) => void change(async () => {
+    await open()
+    return mobileCompanionApi.status()
+  })
 
   return (
     <>
       <div className="phone-connection-status" data-running={Boolean(running)} role="status">
-        <span aria-hidden="true" />{!status ? '연결 상태 확인 중' : running ? '서버 실행 중' : '서버 꺼짐'}
+        <span aria-hidden="true" />{!status ? '연결 상태 확인 중' : connecting ? 'Tailscale 연결 설정 중' : origin ? '비공개 주소 준비됨' : running ? '서버 실행 중' : '서버 꺼짐'}
       </div>
       {status && !running && (
-        <p className="muted">Mac에서 서버를 시작한 뒤 Tailscale Serve로 휴대폰에서 열 주소를 만들 수 있습니다.</p>
+        <p className="muted">Mac과 휴대폰을 같은 Tailscale 네트워크에 연결하세요. 시작하면 이 앱이 주소와 연결 코드를 준비합니다.</p>
+      )}
+      {running && !origin && !connecting && (
+        <section className="phone-connection-setup">
+          {needsApproval ? (
+            <>
+              <p>이 네트워크에서 처음 연결하려면 Tailscale의 HTTPS 사용을 승인하세요.</p>
+              <button type="button" className="primary-button" disabled={pending} onClick={() => openSetup(mobileCompanionApi.openApproval)}>
+                <ExternalLink size={14} aria-hidden="true" /> Tailscale에서 승인
+              </button>
+              {retryAvailable && <button type="button" className="normal-button" disabled={pending} onClick={() => void change(mobileCompanionApi.start)}>승인 후 다시 시도</button>}
+            </>
+          ) : (
+            <>
+              <p className="muted">{network?.message ?? 'Tailscale 연결을 확인한 뒤 다시 시도하세요.'}</p>
+              <div className="phone-connection-actions">
+                <button type="button" className="normal-button" disabled={pending} onClick={() => openSetup(mobileCompanionApi.openTailscale)}>Tailscale 열기</button>
+                <button type="button" className="primary-button" disabled={pending || retryAvailable === false} onClick={() => void change(mobileCompanionApi.start)}>다시 시도</button>
+              </div>
+            </>
+          )}
+        </section>
       )}
       {running && (origin || paired) && (
         <section className="phone-connection-device" aria-labelledby="phone-connection-device-heading">
           <h3 id="phone-connection-device-heading">
             {paired && <ShieldCheck size={17} aria-hidden="true" />}{paired ? '휴대폰 연결됨' : '휴대폰 연결하기'}
           </h3>
-          {!paired && <p className="muted">휴대폰 브라우저에서 이 주소를 열고 아래의 일회용 코드를 입력하세요.</p>}
+          {!paired && pairingLink && (
+            <div className="phone-connection-scan">
+              <PairingQr link={pairingLink} />
+              <div>
+                <p>휴대폰 카메라로 QR을 스캔하고 열린 화면에서 <strong>연결하기</strong>를 누르세요.</p>
+                <button type="button" className="normal-button" onClick={() => void copy(pairingLink, '일회용 연결 링크를 복사했습니다.')}>
+                  <Copy size={14} aria-hidden="true" />연결 링크 복사
+                </button>
+              </div>
+            </div>
+          )}
           {origin && <div className="phone-connection-value">
             <code>{origin}</code>
             <button type="button" className="normal-button" onClick={() => void copy(origin, '주소를 복사했습니다.')}><Copy size={14} aria-hidden="true" />주소 복사</button>
           </div>}
           {paired ? (
             <>
-              <p className="muted">기기 연결을 해제하면 기존 휴대폰에서 다시 연결해야 합니다.</p>
               <button type="button" className="normal-button" onClick={() => void change(mobileCompanionApi.revoke)} disabled={pending}>기기 연결 해제</button>
             </>
           ) : (
@@ -169,16 +213,15 @@ function PhoneConnectionPanel() {
           {origin && <p className="muted">iPhone에서는 Safari의 공유 메뉴에서 ‘홈 화면에 추가’를 선택하면 바로 열 수 있습니다.</p>}
         </section>
       )}
-      {running && localUrl && <TailscaleSetup key={origin} localUrl={localUrl} origin={origin} paired={Boolean(paired)} pending={pending}
+      {canSetManually && <TailscaleSetup key={origin} localUrl={localUrl} origin={origin} paired={Boolean(paired)} pending={pending}
         onCopy={copy} onSave={(value) => void change(() => mobileCompanionApi.setOrigin(value))} />}
       {reason && <p role="alert" className="negative">{reason}</p>}
       <footer className="phone-connection-footer">
         {feedback && !feedback.error && <span role="status" className="positive">{feedback.message}</span>}
         {status && (running ? (
-          <button type="button" className="normal-button" disabled={pending} onClick={() => void change(mobileCompanionApi.stop,
-            'Tailscale Serve를 실행했다면 해당 터미널에서 Ctrl+C를 눌러 종료하세요.')}>서버 중지</button>
+          <button type="button" className="normal-button" disabled={pending} onClick={() => void change(mobileCompanionApi.stop)}>서버 중지</button>
         ) : (
-          <button type="button" className="primary-button" disabled={pending} onClick={() => void change(mobileCompanionApi.start)}>서버 시작</button>
+          <button type="button" className="primary-button" disabled={pending} onClick={() => void change(mobileCompanionApi.start)}>모바일 연결 시작</button>
         ))}
       </footer>
     </>
@@ -197,7 +240,7 @@ export function PhoneConnection() {
               <Dialog.Title>모바일 연결</Dialog.Title>
               <Dialog.Close asChild><IconButton label="모바일 연결 닫기"><X size={19} aria-hidden="true" /></IconButton></Dialog.Close>
             </div>
-            <Dialog.Description className="muted">휴대폰 브라우저로 이 Mac의 Flowdeck에 연결합니다.</Dialog.Description>
+            <Dialog.Description className="muted">휴대폰에서 Agent 작업을 시작하고 질문이나 권한 요청에 응답할 수 있습니다.</Dialog.Description>
           </header>
           {nativeAvailable ? <PhoneConnectionPanel /> : <p className="muted">macOS의 Flowdeck 앱에서 모바일 연결을 설정할 수 있습니다.</p>}
         </Dialog.Content>
