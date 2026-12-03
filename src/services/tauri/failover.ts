@@ -27,6 +27,8 @@ export interface AgentNotifications {
   question: boolean
   approval: boolean
   completion: boolean
+  usage: boolean
+  schedule: boolean
 }
 
 export interface AgentUsage {
@@ -155,6 +157,7 @@ export interface ImageInput {
 export const failoverApi = {
   settings: () => invoke<FailoverSettings>('failover_get_settings'),
   saveSettings: (settings: FailoverSettings, confirmed: boolean) => invoke<void>('failover_update_settings', { settings, confirmed }),
+  testNotification: (delaySeconds: number) => invoke<void>('notification_test', { delaySeconds }),
   status: () => invoke<AgentUsage[]>('failover_get_agent_status'),
   refresh: (repositoryId?: string) => invoke<AgentUsage[]>('failover_refresh_agent_status', { repositoryId }),
   list: (repositoryId: string) => invoke<ManagedTask[]>('failover_list_tasks', { repositoryId }),

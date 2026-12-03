@@ -1601,9 +1601,10 @@ fn conversation_output_survives_reopening_and_keeps_the_newest_blocks() {
 #[test]
 fn notifications_default_on_for_saved_settings_and_only_end_states_alert() {
     let saved: Settings = serde_json::from_value(json!({ "enabled": true, "retentionDays": 30 })).unwrap();
-    assert_eq!(saved.notifications, Notifications { question: true, approval: true, completion: true });
+    assert_eq!(saved.notifications, Notifications { question: true, approval: true, completion: true, usage: true, schedule: true });
     let quiet: Settings = serde_json::from_value(json!({ "notifications": { "approval": false } })).unwrap();
     assert!(quiet.notifications.question && !quiet.notifications.approval && quiet.notifications.completion);
+    assert!(quiet.notifications.usage && quiet.notifications.schedule);
     assert_eq!(completion_title(TaskStatus::Completed), Some("Agent 작업 완료"));
     assert_eq!(completion_title(TaskStatus::Failed), Some("Agent 작업 실패"));
     assert_eq!(completion_title(TaskStatus::AwaitingUser), Some("Agent 작업 확인 필요"));

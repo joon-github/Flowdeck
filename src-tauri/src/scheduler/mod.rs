@@ -302,7 +302,7 @@ async fn tick(app: &AppHandle) {
         let _ = app.emit("schedule:updated", list);
     }
 
-    if manager.settings().notifications.completion {
+    if manager.settings().notifications.schedule {
         for (title, body) in alerts {
             notify(app, &title, &body);
         }

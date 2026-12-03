@@ -44,7 +44,7 @@ const settings: Settings = {
   allowUnknown: true,
   projects: {},
   retentionDays: 30,
-  notifications: { question: true, approval: true, completion: true },
+  notifications: { question: true, approval: true, completion: true, usage: true, schedule: true },
 }
 
 const task: ManagedTask = {

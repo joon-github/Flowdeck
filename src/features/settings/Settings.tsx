@@ -2,6 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useId, useState } from 'react';
 import { FailoverSettings } from '../agent-failover/FailoverSettings';
 import { CommitAiSettings } from './CommitAiSettings';
+import { NotificationSettings } from './NotificationSettings';
 import { Settings2, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/IconButton';
 import { useWorkspace } from '../../stores/workspace';
@@ -137,6 +138,7 @@ export function Settings({ repository }: { repository?: Repository }) {
                 </label>
               </div>
             </section>
+            <NotificationSettings />
             <AgentSettings key={projectScope ? projectScope.id : 'global'}
               initial={projectScope ? projectAgentCommands[projectScope.rootPath] ?? {} : agentCommands}
               projectScope={Boolean(projectScope)}

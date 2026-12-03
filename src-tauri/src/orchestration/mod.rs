@@ -23,7 +23,7 @@ pub use images::ImageInput;
 use model::*;
 pub use model::{ActivityPhase, Launch, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState};
 pub use store::StoredOutput;
-pub(crate) use monitor::notify;
+pub(crate) use monitor::{notify, show as show_notification};
 pub(crate) use store::{atomic_write, private_dir};
 use std::{
     collections::HashMap,

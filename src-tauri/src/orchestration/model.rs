@@ -35,18 +35,20 @@ pub struct Settings {
     pub notifications: Notifications,
 }
 
-/// Which Auto Agent events raise an OS notification while Flowdeck is in the background.
+/// Which events raise an OS notification while Flowdeck is in the background.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Notifications {
     pub question: bool,
     pub approval: bool,
     pub completion: bool,
+    pub usage: bool,
+    pub schedule: bool,
 }
 
 impl Default for Notifications {
     fn default() -> Self {
-        Self { question: true, approval: true, completion: true }
+        Self { question: true, approval: true, completion: true, usage: true, schedule: true }
     }
 }
 

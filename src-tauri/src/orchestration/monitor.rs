@@ -38,7 +38,9 @@ pub(super) fn start(app: AppHandle) {
                 if manager.inner.lock().unwrap().shutting_down {
                     break;
                 }
-                for alert in tracker.update(&manager.status(), timestamp()) {
+                let alerts = tracker.update(&manager.status(), timestamp());
+                let enabled = manager.settings().notifications.usage;
+                for alert in alerts {
                     let (title, body) = match alert {
                         Alert::Exhausted(label) => {
                             ("Agent 사용량 소진", format!("{label}을 모두 사용했습니다."))
@@ -51,8 +53,10 @@ pub(super) fn start(app: AppHandle) {
                             )
                         }
                     };
-                    if let Err(error) = app.notification().builder().title(title).body(body).show()
-                    {
+                    if !enabled {
+                        continue;
+                    }
+                    if let Err(error) = show(&app, title, &body) {
                         tracing::warn!(%error, "agent usage notification");
                     }
                 }
@@ -72,9 +76,18 @@ pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
         return;
     }
     let body: String = crate::context::redact(body).chars().take(180).collect();
-    if let Err(error) = app.notification().builder().title(title).body(body).show() {
+    if let Err(error) = show(app, title, &body) {
         tracing::warn!(%error, "agent notification");
     }
+}
+
+pub(crate) fn show(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, PartialEq, Eq)]

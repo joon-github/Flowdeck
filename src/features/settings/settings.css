@@ -201,6 +201,7 @@
   gap: 7px 12px;
   margin-top: 9px;
 }
+.settings-dialog p.settings-note { margin: 8px 0 0; }
 .settings-actions [role="status"] { margin-inline-end: auto; overflow-wrap: anywhere; }
 .settings-actions .primary-button { min-height: 35px; }
 

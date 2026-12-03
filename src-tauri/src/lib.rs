@@ -170,6 +170,7 @@ pub fn run() {
             settings::settings_save,
             failover_commands::failover_get_settings,
             failover_commands::failover_update_settings,
+            failover_commands::notification_test,
             failover_commands::failover_get_agent_status,
             failover_commands::failover_refresh_agent_status,
             failover_commands::failover_list_tasks,

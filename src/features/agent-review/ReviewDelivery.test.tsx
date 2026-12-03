@@ -21,7 +21,7 @@ vi.mock('../terminal/terminal-runtime', () => ({
 const settings: FailoverSettings = {
   enabled: true, priority: ['claude', 'codex', 'cursor'], enabledProviders: ['claude', 'codex', 'cursor'],
   mode: 'confirm', allowUnknown: true, transfers: [], projects: {}, retentionDays: 30,
-  notifications: { question: true, approval: true, completion: true },
+  notifications: { question: true, approval: true, completion: true, usage: true, schedule: true },
 }
 const repositoryId = 'repo'
 const worktreePath = '/fixture'

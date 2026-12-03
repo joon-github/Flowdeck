@@ -2,16 +2,10 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { IconButton } from '../../components/ui/IconButton'
 import { failoverApi } from '../../services/tauri/failover'
-import type { AgentNotifications, FailoverSettings as Settings, Provider } from '../../services/tauri/failover'
+import type { FailoverSettings as Settings, Provider } from '../../services/tauri/failover'
 import { providerLabel } from './model'
 import { ProviderLabel } from './ProviderIcon'
 import { saveFailoverSettings } from './useManagedTasks'
-
-const notificationOptions: [keyof AgentNotifications, string][] = [
-  ['question', 'Agent가 질문할 때'],
-  ['approval', '권한 요청이 왔을 때'],
-  ['completion', '작업이 끝나거나 확인이 필요할 때'],
-]
 
 export function FailoverSettings({ repositoryId }: { repositoryId?: string }) {
   const [draft, setDraft] = useState<Settings>()
@@ -50,7 +44,7 @@ export function FailoverSettings({ repositoryId }: { repositoryId?: string }) {
     try {
       const before = await failoverApi.settings()
       const updates = repositoryId ? { ...before, projects: { ...before.projects, [repositoryId]: draft.projects[repositoryId] ?? true } }
-        : { ...draft, projects: before.projects }
+        : { ...draft, projects: before.projects, notifications: before.notifications }
       if (!await saveFailoverSettings(before, updates)) return
       setDraft(updates)
       setStatus('Auto Agent 설정을 저장했습니다.')
@@ -125,16 +119,6 @@ export function FailoverSettings({ repositoryId }: { repositoryId?: string }) {
                   <span><ProviderLabel provider={rule.source} /> → <ProviderLabel provider={rule.target} /></span>
                   <input type="checkbox" checked={rule.allowed} onChange={(event) => setDraft({
                     ...draft, transfers: draft.transfers.map((entry, position) => position === index ? { ...entry, allowed: event.target.checked } : entry),
-                  })} />
-                </label>
-              ))}
-            </fieldset>
-            <fieldset className="settings-subgroup">
-              <legend>OS 알림 (Flowdeck이 백그라운드일 때)</legend>
-              {notificationOptions.map(([key, label]) => (
-                <label className="setting-line" key={key}>{label}
-                  <input type="checkbox" checked={draft.notifications[key]} onChange={(event) => setDraft({
-                    ...draft, notifications: { ...draft.notifications, [key]: event.target.checked },
                   })} />
                 </label>
               ))}

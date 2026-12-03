@@ -1,6 +1,8 @@
 use crate::{
     context::AgentProvider,
-    orchestration::{ImageInput, Launch, Manager, Settings, Stop, StoredOutput, Task, Usage},
+    orchestration::{
+        ImageInput, Launch, Manager, Settings, Stop, StoredOutput, Task, Usage, show_notification,
+    },
     state::Workspace,
 };
 use tauri::{AppHandle, State};
@@ -18,6 +20,21 @@ pub fn failover_update_settings(
     confirmed: bool,
 ) -> Result<(), String> {
     manager.update_settings(settings, confirmed)
+}
+
+/// Waits before showing the notification so the user can bring another app to the front;
+/// macOS keeps banners from the frontmost app out of view.
+#[tauri::command]
+pub async fn notification_test(app: AppHandle, delay_seconds: u64) -> Result<(), String> {
+    if delay_seconds > 10 {
+        return Err("알림 대기 시간은 10초 이하여야 합니다.".into());
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(delay_seconds)).await;
+    show_notification(
+        &app,
+        "Flowdeck 알림 테스트",
+        "이 알림이 보이면 OS 알림이 정상적으로 동작합니다.",
+    )
 }
 
 #[tauri::command]
