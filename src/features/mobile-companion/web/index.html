@@ -145,7 +145,12 @@
                 </label>
               </div>
               <p id="prompt-unavailable" class="meta" hidden></p>
+              <ul id="prompt-images" class="prompt-images" aria-label="첨부 이미지" hidden></ul>
               <div class="prompt-entry">
+                <input id="prompt-file" type="file" accept="image/*" multiple hidden>
+                <button id="prompt-attach" class="icon-action quiet prompt-attach" type="button" aria-label="이미지 첨부">
+                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.4 11.1-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg>
+                </button>
                 <textarea id="prompt-text" aria-label="프롬프트" placeholder="Agent에게 메시지 보내기"
                   rows="1" maxlength="12000" required></textarea>
                 <button id="prompt-send" class="primary icon-action" type="submit" aria-label="프롬프트 보내기" disabled><span aria-hidden="true">↑</span></button>
@@ -255,6 +260,11 @@
               <button id="delete-submit" class="danger-button" type="submit">삭제</button>
             </div>
           </form>
+        </dialog>
+        <dialog id="image-viewer" class="image-viewer" aria-label="이미지 보기">
+          <button id="image-viewer-close" class="image-viewer-close" type="button" aria-label="이미지 닫기">×</button>
+          <img id="image-viewer-image" alt="">
+          <p id="image-viewer-name" class="image-viewer-name"></p>
         </dialog>
         <dialog id="message-sheet" class="action-sheet" aria-labelledby="message-sheet-title">
           <h2 id="message-sheet-title" class="action-sheet-title">메시지</h2>

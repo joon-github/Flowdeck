@@ -48,6 +48,14 @@ impl Backend for Fixture {
         Ok(())
     }
 
+    fn attachment(&self, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
+        assert_eq!((query.repository_id.as_str(), query.task_id.as_str()), ("repo", "task"));
+        match query.id.as_str() {
+            "photo" => Ok(("image/png".into(), b"fixture-image".to_vec())),
+            _ => Err("첨부 파일을 찾을 수 없습니다.".into()),
+        }
+    }
+
     fn models<'a>(
         &'a self,
         provider: crate::context::AgentProvider,
@@ -79,6 +87,7 @@ impl Backend for Fixture {
                 provider,
                 prompt,
                 model,
+                images: _,
             } => {
                 assert_eq!(model.as_deref(), Some("gpt-6.2-sol"));
                 assert_eq!(repository_id, "repo");
@@ -92,7 +101,9 @@ impl Backend for Fixture {
                 prompt,
                 provider,
                 model: _,
+                images,
             } => {
+                assert!(images.len() <= 1);
                 assert_eq!(repository_id, "repo");
                 assert_eq!(task_id, "task");
                 assert_eq!(provider, None);
@@ -106,6 +117,7 @@ impl Backend for Fixture {
                 prompt,
                 provider: _,
                 model: _,
+                images: _,
             } => {
                 assert_eq!(repository_id, "repo");
                 assert!(confirm_worktree);
@@ -302,6 +314,23 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
     let headers = format!("{phone}Cookie: {}\r\n", cookie(&pair));
     let overview = service.request("GET", "/api/overview", &headers, "").await;
     assert!(overview.contains("Mobile smoke test"));
+    let photo = service
+        .request("GET", "/api/attachment?repositoryId=repo&taskId=task&id=photo", &headers, "")
+        .await;
+    assert!(photo.starts_with("HTTP/1.1 200"), "{photo}");
+    assert!(photo.contains("content-type: image/png") && photo.contains("private, max-age=86400"));
+    for (path, status) in [
+        ("/api/attachment?repositoryId=repo&taskId=task&id=missing", "404"),
+        ("/api/attachment?repositoryId=repo&taskId=task", "400"),
+    ] {
+        assert!(service.request("GET", path, &headers, "").await.starts_with(&format!("HTTP/1.1 {status}")));
+    }
+    assert!(
+        service
+            .request("GET", "/api/attachment?repositoryId=repo&taskId=task&id=photo", &phone, "")
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
     let models = service.request("GET", "/api/models?provider=codex", &headers, "").await;
     assert!(models.starts_with("HTTP/1.1 200") && models.contains("GPT-6.2-Sol"), "{models}");
     assert!(
@@ -418,6 +447,21 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
         .request("POST", "/api/prompt", &headers, followup)
         .await;
     assert!(continued.contains(r#""taskId":"task""#), "{continued}");
+    let photo = json!({
+        "kind":"followup", "repositoryId":"repo", "taskId":"task", "prompt":"결과 설명",
+        "images":[{"mimeType":"image/jpeg", "data":"A".repeat(300 * 1024)}]
+    })
+    .to_string();
+    let attached = service.request("POST", "/api/prompt", &headers, &photo).await;
+    assert!(attached.contains(r#""taskId":"task""#), "an attached photo fits the prompt limit: {attached}");
+    let oversized = json!({"repositoryId":"repo", "taskId":"task", "confirmed":true, "pad":"A".repeat(30 * 1024)});
+    assert!(
+        service
+            .request("POST", "/api/task/delete", &headers, &oversized.to_string())
+            .await
+            .starts_with("HTTP/1.1 413"),
+        "other requests keep the small limit"
+    );
     let resume = r#"{"kind":"resume","repositoryId":"repo","taskId":"task","confirmWorktree":true}"#;
     assert!(
         service

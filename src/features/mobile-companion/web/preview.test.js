@@ -32,6 +32,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.body.replaceChildren()
   sessionStorage.clear()
+  localStorage.clear()
 })
 
 it('explains how to allow previews on the Mac until it is turned on', async () => {
@@ -83,4 +84,35 @@ it('tells the phone to use the Tailscale address when previews cannot run here',
   fireEvent.click(await screen.findByRole('button', { name: '미리보기' }))
   expect(await screen.findByRole('heading', { name: 'Tailscale 주소에서 사용할 수 있습니다' })).toBeTruthy()
   expect(document.getElementById('preview-blocked').hidden).toBe(true)
+})
+
+it('opens a running preview on the path typed for it and remembers that path', async () => {
+  let version = 0
+  open(() => ({
+    available: true,
+    allowed: true,
+    servers: [{ port: 5173, name: 'git-workspace', command: 'node', url: 'https://mac.example.ts.net:15173',
+      entry: `https://mac.example.ts.net:15173/__flowdeck/enter?code=c${version}` }],
+  }))
+  fireEvent.click(await screen.findByRole('button', { name: '미리보기' }))
+  const field = await screen.findByRole('textbox', { name: 'git-workspace 열 경로' })
+  const link = () => screen.getByRole('link', { name: 'git-workspace 미리보기 열기' })
+  expect(within(field.closest('label')).getByText('mac.example.ts.net:15173')).toBeTruthy()
+
+  fireEvent.input(field, { target: { value: 'admin/users?tab=2' } })
+  expect(link().getAttribute('href')).toBe('https://mac.example.ts.net:15173/__flowdeck/enter?code=c0&next=%2Fadmin%2Fusers%3Ftab%3D2')
+  fireEvent.input(field, { target: { value: 'http://localhost:5173/설정#top' } })
+  expect(link().getAttribute('href')).toContain(`&next=${encodeURIComponent('/%EC%84%A4%EC%A0%95#top')}`)
+  fireEvent.input(field, { target: { value: '/' } })
+  expect(link().getAttribute('href')).toBe('https://mac.example.ts.net:15173/__flowdeck/enter?code=c0')
+
+  fireEvent.input(field, { target: { value: '/docs' } })
+  field.focus()
+  version = 1
+  fireEvent.click(screen.getByRole('button', { name: '새로고침' }))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.getByRole('textbox', { name: 'git-workspace 열 경로' }), 'typing is not interrupted by a refresh').toBe(field)
+  field.blur()
+  await waitFor(() => expect(link().getAttribute('href')).toBe('https://mac.example.ts.net:15173/__flowdeck/enter?code=c1&next=%2Fdocs'))
+  expect(JSON.parse(localStorage.getItem('flowdeck-preview-paths'))).toEqual({ 5173: '/docs' })
 })

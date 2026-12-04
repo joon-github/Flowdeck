@@ -7,9 +7,9 @@ const mb = 1024 * 1024
 
 export function imageDraftError(files: File[]) {
   if (files.some((file) => !imageTypes.includes(file.type))) return 'PNG, JPEG, WebP 이미지를 첨부하세요.'
-  if (files.length > 4) return '이미지를 최대 4개 첨부할 수 있습니다.'
+  if (files.length > 100) return '이미지를 최대 100장 첨부할 수 있습니다.'
   if (files.some((file) => file.size > 5 * mb)) return '이미지 한 장은 5MB 이내여야 합니다.'
-  if (files.reduce((size, file) => size + file.size, 0) > 10 * mb) return '첨부 이미지는 합계 10MB 이내여야 합니다.'
+  if (files.reduce((size, file) => size + file.size, 0) > 23 * mb) return '첨부 이미지는 합계 23MB 이내여야 합니다.'
   return ''
 }
 

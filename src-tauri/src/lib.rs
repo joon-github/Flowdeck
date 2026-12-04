@@ -186,6 +186,7 @@ pub fn run() {
             failover_commands::failover_cancel,
             failover_commands::failover_switch_agent,
             failover_commands::failover_list_models,
+            failover_commands::failover_read_attachment,
             failover_commands::failover_read_context,
             failover_commands::failover_read_output,
             failover_commands::failover_delete_task,

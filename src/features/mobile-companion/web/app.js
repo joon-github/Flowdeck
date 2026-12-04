@@ -25,6 +25,16 @@
   const promptModel = byId('prompt-model')
   const promptNewModel = byId('prompt-new-model')
   const modelLists = new Map()
+  const promptImages = byId('prompt-images')
+  const promptFile = byId('prompt-file')
+  const imageDrafts = new Map()
+  const imageTypes = ['image/png', 'image/jpeg', 'image/webp']
+  const mb = 1024 * 1024
+  // The Agent APIs' own limits; photos are shrunk on the phone, so the size rarely matters.
+  const imageLimit = { count: 100, file: 5 * mb, total: 23 * mb }
+  const imagePrompt = '첨부한 이미지를 확인해 주세요.'
+  let attachments = []
+  let addingImages = false
   const promptError = byId('prompt-error')
   const home = byId('home-view')
   const agent = byId('agent-view')
@@ -47,6 +57,8 @@
   const messageEdit = byId('message-edit')
   const messageStatus = byId('message-sheet-status')
   const messageEntries = new WeakMap()
+  const viewer = byId('image-viewer')
+  const viewerImage = byId('image-viewer-image')
   const terminal = window.FlowdeckTerminal?.create({ api, onUnauthorized: () => sessionExpired() })
   const push = window.FlowdeckPush?.create({ api, onUnauthorized: () => sessionExpired() })
   const preview = window.FlowdeckPreview?.create({ api, onUnauthorized: () => sessionExpired() })
@@ -180,6 +192,7 @@
     preview?.reset()
     closeSheet()
     closeMessageSheet()
+    hideViewer()
     resetAgentSwitch()
     modelLists.clear()
     sheetTasks.replaceChildren()
@@ -192,6 +205,10 @@
     setScreenStyle()
     sendingPrompt = false
     promptDrafts.clear()
+    for (const list of [attachments, ...imageDrafts.values()]) for (const image of list) URL.revokeObjectURL(image.url)
+    attachments = []
+    imageDrafts.clear()
+    renderAttachments()
     promptForm.reset()
     promptAgent.value = ''
     setMessage(promptError, '')
@@ -266,7 +283,10 @@
       : !task?.canFollowup && task?.canResume ? '메시지를 덧붙여 재개하기' : '이 대화에 메시지 보내기'
     promptText.style.height = 'auto'
     promptText.style.height = Math.max(44, Math.min(144, promptText.scrollHeight)) + 'px'
-    promptSend.disabled = !available || sendingPrompt || (!promptTarget && !promptProject.value) || !promptText.value.trim()
+    promptText.required = !attachments.length
+    byId('prompt-attach').disabled = !available || sendingPrompt || addingImages || attachments.length >= imageLimit.count
+    promptSend.disabled = !available || sendingPrompt || addingImages || (!promptTarget && !promptProject.value)
+      || (!promptText.value.trim() && !attachments.length)
     promptSend.setAttribute('aria-label', sendingPrompt ? '프롬프트 보내는 중' : '프롬프트 보내기')
   }
 
@@ -385,6 +405,10 @@
       const key = promptKey(promptTarget)
       if (promptText.value) promptDrafts.set(key, promptText.value)
       else promptDrafts.delete(key)
+      if (attachments.length) imageDrafts.set(key, attachments)
+      else imageDrafts.delete(key)
+      attachments = imageDrafts.get(promptKey(target)) ?? []
+      renderAttachments()
       promptTarget = target
       chatTask = undefined
       resetAgentSwitch()
@@ -487,7 +511,8 @@
     const anchor = stayAtEnd ? null : [...chatMessages.children, ...(previewText ? [chatPreview] : [])]
       .find((child) => child.getBoundingClientRect().bottom > viewportTop)
     const anchorTop = anchor?.getBoundingClientRect().top
-    const equal = (a, b) => a && b && a.kind === b.kind && a.text === b.text
+    const files = (entry) => JSON.stringify(entry.attachments?.map((file) => file.id ?? file.url) ?? [])
+    const equal = (a, b) => a && b && a.kind === b.kind && a.text === b.text && files(a) === files(b)
     const offset = Math.max(0, chatEntries.findIndex((entry) => equal(entry, entries[0])))
     let common = 0
     while (equal(chatEntries[offset + common], entries[common])) common += 1
@@ -495,7 +520,7 @@
     while (chatMessages.children.length > common) chatMessages.lastElementChild.remove()
     const newEntries = entries.slice(common)
     if (newEntries.length) chatMessages.append(...newEntries.map((entry) => {
-      const node = window.flowdeckChatMessage(entry)
+      const node = window.flowdeckChatMessage(withAttachmentUrls(entry))
       messageEntries.set(node, entry)
       return node
     }))
@@ -510,6 +535,16 @@
         ? scrollTop + (anchor.getBoundingClientRect().top - anchorTop)
         : scrollTop
       if (newEntries.length || (grew && preview)) chatLatest.hidden = false
+    }
+  }
+
+  function withAttachmentUrls(entry) {
+    if (!entry.attachments?.length || !promptTarget) return entry
+    const { repositoryId, id: taskId } = promptTarget
+    return {
+      ...entry,
+      attachments: entry.attachments.map((file) => file.url || typeof file.id !== 'string' ? file
+        : { ...file, url: `/api/attachment?${new URLSearchParams({ repositoryId, taskId, id: file.id })}` }),
     }
   }
 
@@ -1236,7 +1271,8 @@
   function openMessageSheet(entry) {
     messageTarget = entry
     byId('message-sheet-title').textContent = entry.kind === 'user' ? '내 메시지' : 'Agent 응답'
-    setMessage(byId('message-sheet-preview'), entry.text)
+    setMessage(byId('message-sheet-preview'), entry.text || `첨부 ${entry.attachments?.length ?? 0}개`)
+    byId('message-copy').disabled = !entry.text
     messageEdit.hidden = entry.kind !== 'user'
     messageEdit.disabled = !canEditMessage()
     setMessage(messageStatus, entry.kind === 'user' && messageEdit.disabled
@@ -1293,6 +1329,61 @@
   messageSheet.addEventListener('click', (event) => { if (tappedBackdrop(messageSheet, event)) closeMessageSheet() })
   messageSheet.addEventListener('close', () => { messageTarget = undefined })
 
+  // Images open over the chat instead of a new page, which a home-screen app could not leave.
+  // The viewer takes a history entry so the back gesture closes it too.
+  function openViewer(src, name) {
+    viewerImage.src = src
+    viewerImage.alt = name
+    setMessage(byId('image-viewer-name'), name)
+    viewerImage.style.removeProperty('--swipe')
+    if (!viewer.open) {
+      openDialog(viewer)
+      history.pushState({ ...history.state, imageViewer: true }, '')
+    }
+  }
+
+  function hideViewer() {
+    if (!viewer.open) return
+    closeDialog(viewer)
+    viewerImage.removeAttribute('src')
+  }
+
+  function closeViewer() {
+    if (!viewer.open) return
+    if (history.state?.imageViewer) history.back()
+    else hideViewer()
+  }
+
+  window.addEventListener('popstate', hideViewer)
+  chatMessages.addEventListener('click', (event) => {
+    const link = event.target.closest?.('.message-image')
+    if (!link) return
+    event.preventDefault()
+    if (press?.fired) return
+    openViewer(link.href, link.querySelector('img')?.alt ?? '')
+  })
+  byId('image-viewer-close').addEventListener('click', closeViewer)
+  viewer.addEventListener('click', (event) => { if (event.target !== byId('image-viewer-close')) closeViewer() })
+  viewer.addEventListener('cancel', (event) => {
+    event.preventDefault()
+    closeViewer()
+  })
+  let viewerSwipe
+  viewer.addEventListener('touchstart', (event) => {
+    viewerSwipe = event.touches.length === 1 ? { y: event.touches[0].clientY, dy: 0 } : undefined
+  }, { passive: true })
+  viewer.addEventListener('touchmove', (event) => {
+    if (!viewerSwipe) return
+    viewerSwipe.dy = Math.max(0, event.touches[0].clientY - viewerSwipe.y)
+    viewerImage.style.setProperty('--swipe', `${viewerSwipe.dy}px`)
+  }, { passive: true })
+  viewer.addEventListener('touchend', () => {
+    const dy = viewerSwipe?.dy ?? 0
+    viewerSwipe = undefined
+    if (dy > 90) closeViewer()
+    else viewerImage.style.removeProperty('--swipe')
+  })
+
   chatLatest.addEventListener('click', scrollLatest)
   chatScroll.addEventListener('scroll', () => {
     if (!press?.fired) cancelPress()
@@ -1304,6 +1395,115 @@
     event.preventDefault()
     if (promptSend.disabled || disconnectButton.disabled) return
     void sendPrompt(promptText.value.trim())
+  })
+
+  function renderAttachments() {
+    promptImages.hidden = !attachments.length
+    promptImages.replaceChildren(...attachments.map((image, index) => {
+      const item = element('li')
+      const preview = element('img')
+      preview.src = image.url
+      preview.alt = `첨부 이미지 ${index + 1}`
+      const remove = button('×')
+      remove.setAttribute('aria-label', `첨부 이미지 ${index + 1} 삭제`)
+      remove.disabled = sendingPrompt
+      remove.addEventListener('click', () => {
+        URL.revokeObjectURL(image.url)
+        attachments = attachments.filter((other) => other !== image)
+        renderAttachments()
+        renderComposer()
+      })
+      item.append(preview, remove)
+      return item
+    }))
+  }
+
+  function openImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file)
+      const image = new Image()
+      image.onload = () => {
+        URL.revokeObjectURL(url)
+        resolve(image)
+      }
+      image.onerror = () => {
+        URL.revokeObjectURL(url)
+        reject(new Error('이미지를 열 수 없습니다. PNG, JPEG, WebP 이미지를 첨부하세요.'))
+      }
+      image.src = url
+    })
+  }
+
+  // Phone photos are often large or HEIC, which the PC refuses; those are redrawn as JPEG of at most 2048px.
+  async function normalizeImage(file) {
+    if (imageTypes.includes(file.type) && file.size <= 1.5 * mb) return file
+    const image = await openImage(file)
+    const scale = Math.min(1, 2048 / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = element('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('이미지를 줄일 수 없습니다.')
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+    if (!blob) throw new Error('이미지를 줄일 수 없습니다.')
+    return blob
+  }
+
+  async function addImages(files) {
+    if (addingImages || sendingPrompt) return
+    const key = promptKey(promptTarget)
+    addingImages = true
+    setMessage(promptError, '')
+    renderComposer()
+    try {
+      for (const file of files) {
+        if (attachments.length >= imageLimit.count) {
+          setMessage(promptError, '이미지를 최대 100장 첨부할 수 있습니다.')
+          break
+        }
+        let image
+        try {
+          image = await normalizeImage(file)
+        } catch (reason) {
+          setMessage(promptError, reason.message)
+          continue
+        }
+        if (key !== promptKey(promptTarget)) return
+        const total = attachments.reduce((size, other) => size + other.blob.size, 0)
+        if (image.size > imageLimit.file) setMessage(promptError, '이미지 한 장은 5MB 이내여야 합니다.')
+        else if (total + image.size > imageLimit.total) setMessage(promptError, '첨부 이미지는 합계 23MB 이내여야 합니다.')
+        else {
+          const name = image === file ? file.name : file.name.replace(/\.[^.]*$/, '') + '.jpg'
+          attachments = [...attachments, { blob: image, name, url: URL.createObjectURL(image) }]
+          renderAttachments()
+        }
+      }
+    } finally {
+      addingImages = false
+      renderComposer()
+    }
+  }
+
+  function readImage({ blob, name }) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        const url = String(reader.result)
+        resolve({ mimeType: blob.type, data: url.slice(url.indexOf(',') + 1), ...(name && { name }) })
+      }
+      reader.onerror = () => reject(new Error('첨부 이미지를 읽을 수 없습니다.'))
+      reader.readAsDataURL(blob)
+    })
+  }
+
+  byId('prompt-attach').addEventListener('click', () => promptFile.click())
+  promptFile.addEventListener('change', () => {
+    const files = [...promptFile.files ?? []]
+    promptFile.value = ''
+    if (files.length) void addImages(files)
   })
 
   // A stopped task is resumed, with the typed message if there is one; a finished one gets a follow-up.
@@ -1335,16 +1535,29 @@
     }
     const target = promptTarget
     const request = promptRequest(prompt, resume)
+    const sent = attachments
     const before = session
     sendingPrompt = true
     setMessage(promptError, '')
     renderComposer()
+    renderAttachments()
     try {
+      if (sent.length) request.images = await Promise.all(sent.map(readImage))
       const data = await api('/api/prompt', request)
       if (before !== session) return
       if (prompt) {
         promptDrafts.delete(promptKey(target))
         promptText.value = ''
+      }
+      if (sent.length) {
+        attachments = attachments.filter((image) => !sent.includes(image))
+        imageDrafts.delete(promptKey(target))
+        // The bubble shows these previews until the PC's copies arrive.
+        setTimeout(() => { for (const image of sent) URL.revokeObjectURL(image.url) }, 60_000)
+      }
+      const shown = {
+        kind: 'user', text: prompt,
+        ...(sent.length && { attachments: sent.map(({ blob, name, url }) => ({ url, name, mimeType: blob.type })) }),
       }
       const project = currentOverview.projects?.find(({ id }) => id === request.repositoryId)
       const next = {
@@ -1352,7 +1565,7 @@
         id: data.taskId,
         repositoryId: typeof data.repositoryId === 'string' ? data.repositoryId : request.repositoryId,
         repositoryName: target?.repositoryName ?? project?.name,
-        title: target?.title ?? prompt.split('\n')[0].slice(0, 80),
+        title: target?.title ?? (prompt || imagePrompt).split('\n')[0].slice(0, 80),
         provider: request.provider ?? target?.provider,
         model: request.model ?? (request.provider ? undefined : target?.model),
         status: 'switching_agent',
@@ -1368,10 +1581,10 @@
       showScreen('agent', next)
       chatTask = next
       awaitingChatUpdate = true
-      if (!target) renderChatEntries([{ kind: 'user', text: prompt }])
-      else if (prompt) {
+      if (!target) renderChatEntries([shown])
+      else if (prompt || sent.length) {
         scrollLatest()
-        renderChatEntries([...chatEntries, { kind: 'user', text: prompt }])
+        renderChatEntries([...chatEntries, shown])
       } else renderChatHeader()
       void refresh()
     } catch (reason) {
@@ -1381,6 +1594,7 @@
     } finally {
       if (before === session) {
         sendingPrompt = false
+        renderAttachments()
         renderComposer()
         renderChatHeader()
       }

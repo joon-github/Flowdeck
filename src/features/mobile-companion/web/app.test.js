@@ -881,3 +881,104 @@ it('sends the chosen model with a follow-up', async () => {
     kind: 'followup', repositoryId: done.repositoryId, taskId: done.id, prompt: 'Opus로', model: 'opus',
   }))
 })
+
+it('attaches photos to a follow-up and sends them with the prompt', async () => {
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: () => 'blob:preview', revokeObjectURL: vi.fn() }))
+  const done = { ...task, title: '완료한 작업', status: 'completed', canFollowup: true }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: done.id, repositoryId: done.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  const picker = document.getElementById('prompt-file')
+  const photo = (name) => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], name, { type: 'image/png' })
+  const send = screen.getByRole('button', { name: '프롬프트 보내기' })
+  expect(send.disabled).toBe(true)
+
+  fireEvent.change(picker, { target: { files: [photo('a.png'), photo('b.png')] } })
+  const images = await screen.findByRole('list', { name: '첨부 이미지' })
+  await waitFor(() => expect(within(images).getAllByRole('img')).toHaveLength(2))
+  fireEvent.click(within(images).getByRole('button', { name: '첨부 이미지 2 삭제' }))
+  expect(within(images).getAllByRole('img')).toHaveLength(1)
+  expect(send.disabled, 'a photo alone can be sent').toBe(false)
+
+  fireEvent.click(send)
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'followup', repositoryId: done.repositoryId, taskId: done.id, prompt: '',
+    images: [{ mimeType: 'image/png', data: 'iVBORw==', name: 'a.png' }],
+  }))
+  const bubble = await screen.findByRole('img', { name: 'a.png' })
+  expect(bubble.closest('.message-user')).toBeTruthy()
+  expect(bubble.getAttribute('src')).toBe('blob:preview')
+  expect(document.querySelector('.message-user .message-body'), 'a photo alone has no text bubble').toBeNull()
+  await waitFor(() => expect(images.hidden).toBe(true))
+})
+
+it('keeps as many photos as the Agent APIs accept', async () => {
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: () => 'blob:preview', revokeObjectURL: vi.fn() }))
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [], requests: [], projects: [{ id: 'workspace', name: 'Flowdeck' }], enabledProviders: ['codex'] })
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '새 작업' }))
+  const photos = Array.from({ length: 101 }, (_, index) => new File([new Uint8Array([1])], `${index}.jpg`, { type: 'image/jpeg' }))
+  fireEvent.change(document.getElementById('prompt-file'), { target: { files: photos } })
+  expect(await screen.findByText('이미지를 최대 100장 첨부할 수 있습니다.')).toBeTruthy()
+  expect(within(screen.getByRole('list', { name: '첨부 이미지' })).getAllByRole('img')).toHaveLength(100)
+  expect(screen.getByRole('button', { name: '이미지 첨부' }).disabled).toBe(true)
+})
+
+it('shows the photos of earlier messages above their bubble and names those that do not load', async () => {
+  const done = { ...task, title: '완료한 작업', status: 'completed', canFollowup: true }
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url.startsWith('/api/output?')) {
+      if (url.includes('since=')) return new Promise(() => {})
+      return json({
+        revision: 'a111111111111111', task: done,
+        entries: [{ kind: 'user', text: '이 화면 고쳐줘', attachments: [
+          { id: 'one', mimeType: 'image/jpeg', name: 'IMG_0001.jpg' },
+          { id: 'two', mimeType: 'image/png', name: 'design.png' },
+        ] }],
+      })
+    }
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  const first = await screen.findByRole('img', { name: 'IMG_0001.jpg' })
+  const message = first.closest('.message-user')
+  expect(message.firstElementChild.className, 'files sit above the bubble').toBe('message-attachments')
+  expect(message.querySelector('.message-body').textContent).toBe('이 화면 고쳐줘')
+  expect(first.getAttribute('src')).toBe('/api/attachment?repositoryId=workspace&taskId=review&id=one')
+  expect(screen.getByRole('link', { name: 'IMG_0001.jpg 원본 보기' }).getAttribute('target')).toBe('_blank')
+
+  const viewer = document.getElementById('image-viewer')
+  fireEvent.click(first)
+  expect(viewer.open, 'the photo opens over the chat').toBe(true)
+  expect(document.getElementById('image-viewer-image').getAttribute('src')).toContain('/api/attachment?')
+  fireEvent.click(within(viewer).getByRole('button', { name: '이미지 닫기' }))
+  await waitFor(() => expect(viewer.open).toBe(false))
+  expect(screen.getByRole('heading', { name: '완료한 작업' })).toBeTruthy()
+
+  fireEvent.click(first)
+  expect(viewer.open).toBe(true)
+  history.back()
+  await waitFor(() => expect(viewer.open, 'the back gesture closes it').toBe(false))
+
+  fireEvent.click(first)
+  const swipe = (type, y) => viewer.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 0, clientY: y }] }))
+  swipe('touchstart', 100)
+  swipe('touchmove', 260)
+  swipe('touchend', 260)
+  await waitFor(() => expect(viewer.open, 'a swipe down closes it').toBe(false))
+
+  fireEvent.error(screen.getByRole('img', { name: 'design.png' }))
+  expect(screen.queryByRole('img', { name: 'design.png' })).toBeNull()
+  expect(within(message).getByText('design.png').closest('.message-file')).toBeTruthy()
+})

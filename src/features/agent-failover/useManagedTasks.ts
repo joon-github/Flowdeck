@@ -6,7 +6,7 @@ import { failoverApi } from '../../services/tauri/failover'
 import { currentActivity, runningTask } from './model'
 import type { AgentUsage, ApprovalList, FailoverSettings, ManagedTask, StoredOutput, TaskActivity, TaskOutput } from '../../services/tauri/failover'
 
-type OutputEntry = Pick<TaskOutput, 'kind' | 'text'> & { id: number }
+type OutputEntry = Pick<TaskOutput, 'kind' | 'text' | 'attachments'> & { id: number }
 const outputLimit = 24_000
 const maxOutputEntries = 200
 const noImages: File[] = []
@@ -43,8 +43,8 @@ interface ManagedState {
 
 const runningObservers = new Map<string, (id: string, running: boolean) => void>()
 
-function appendOutput(entries: OutputEntry[], { kind, text }: Pick<TaskOutput, 'kind' | 'text'>) {
-  const entry = { id: (entries.at(-1)?.id ?? 0) + 1, kind, text }
+function appendOutput(entries: OutputEntry[], { kind, text, attachments }: Pick<TaskOutput, 'kind' | 'text' | 'attachments'>) {
+  const entry = { id: (entries.at(-1)?.id ?? 0) + 1, kind, text, ...(attachments?.length && { attachments }) }
   const oldest = Math.max(0, entries.length - maxOutputEntries + 1)
   let retainedLength = text.length
   let start = entries.length

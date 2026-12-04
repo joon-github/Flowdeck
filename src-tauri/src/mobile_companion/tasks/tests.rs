@@ -485,3 +485,25 @@ fn the_phone_can_continue_a_conversation_on_another_agent_only_where_transfers_a
     .unwrap();
     assert!(matches!(request, PromptRequest::Followup { provider: Some(AgentProvider::Codex), .. }));
 }
+
+#[test]
+fn mobile_messages_carry_their_attachments_instead_of_the_count_line() {
+    let row = |text: &str, count: usize| -> StoredOutput {
+        let attachments: Vec<_> = (0..count)
+            .map(|index| json!({"id":format!("upload-{index}"), "mimeType":"image/jpeg", "name":"IMG_0001.jpg"}))
+            .collect();
+        serde_json::from_value(json!({"attemptId":"fixture", "kind":"user", "text":text,
+            "mobilePrompt":true, "attachments":attachments})).unwrap()
+    };
+    let history = vec![
+        row("화면 확인해줘\n\n이미지 2개 첨부", 2),
+        row(&format!("{IMAGE_PROMPT}\n\n이미지 1개 첨부"), 1),
+        row("이미지 없는 요청", 0),
+    ];
+    let entries = to_value(summarize_output(history, &[])).unwrap()["entries"].clone();
+    assert_eq!(entries[0]["text"], "화면 확인해줘");
+    assert_eq!(entries[0]["attachments"].as_array().unwrap().len(), 2);
+    assert_eq!(entries[0]["attachments"][0], json!({"id":"upload-0", "mimeType":"image/jpeg", "name":"IMG_0001.jpg"}));
+    assert_eq!(entries[1]["text"], "", "a photo alone needs no bubble text");
+    assert!(entries[2].get("attachments").is_none());
+}

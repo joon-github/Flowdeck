@@ -273,6 +273,7 @@ impl Manager {
                                     attempt_id: event_id.clone(),
                                     mobile_prompt: false,
                                     block: block.clone(),
+                                    attachments: Vec::new(),
                                 },
                             );
                         }

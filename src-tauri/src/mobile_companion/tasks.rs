@@ -1,8 +1,8 @@
 use crate::{
-    commands::failover::create_registered_task,
+    commands::failover::{TaskStart, create_registered_task},
     context::{AgentProvider, redact},
     orchestration::{
-        ActivityPhase, Approval, Launch, Manager, ModelOption, OutputKind, Settings, StoredOutput, Task,
+        ActivityPhase, Approval, Attachment, ImageInput, Launch, Manager, ModelOption, OutputKind, Settings, StoredOutput, Task,
         TaskStatus, Usage, UsageState,
     },
     repository::Repository,
@@ -17,6 +17,7 @@ use std::{
 use tauri::{AppHandle, Manager as _};
 
 const MAX_TASKS: usize = 128;
+const IMAGE_PROMPT: &str = "첨부한 이미지를 확인해 주세요.";
 const MAX_RECENT_TASKS: usize = 15;
 const MAX_REQUESTS: usize = MAX_TASKS * 16;
 const MAX_OUTPUT_ENTRIES: usize = 120;
@@ -181,6 +182,8 @@ pub enum PromptRequest {
         prompt: String,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        images: Vec<ImageInput>,
     },
     Followup {
         repository_id: String,
@@ -190,6 +193,8 @@ pub enum PromptRequest {
         provider: Option<AgentProvider>,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        images: Vec<ImageInput>,
     },
     /// Continues a task that stopped for the user, as the desktop's resume button does.
     Resume {
@@ -203,6 +208,8 @@ pub enum PromptRequest {
         provider: Option<AgentProvider>,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        images: Vec<ImageInput>,
     },
 }
 
@@ -236,9 +243,19 @@ pub struct Output {
 struct OutputEntry {
     kind: EntryKind,
     text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<Attachment>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentQuery {
+    pub repository_id: String,
+    pub task_id: String,
+    pub id: String,
+}
+
+#[derive(Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum EntryKind {
     User,
@@ -593,22 +610,34 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             provider,
             prompt,
             model,
-        } => create_registered_task(
-            app,
-            &workspace,
-            &manager,
-            &repository_id,
-            Some(&prompt),
-            provider,
-            model,
-            true,
-        )?,
+            images,
+        } => {
+            let prompt = if prompt.trim().is_empty() && !images.is_empty() {
+                IMAGE_PROMPT.to_owned()
+            } else {
+                prompt
+            };
+            create_registered_task(
+                app,
+                &workspace,
+                &manager,
+                &repository_id,
+                Some(&prompt),
+                provider,
+                TaskStart {
+                    model,
+                    images,
+                    mobile: true,
+                },
+            )?
+        }
         PromptRequest::Followup {
             repository_id,
             task_id,
             prompt,
             provider,
             model,
+            images,
         } => {
             let repository = workspace.repository(&repository_id)?.snapshot();
             let task = find_task(&manager, &repository_id, &task_id)?;
@@ -617,7 +646,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             {
                 return Err("지금은 이어서 요청할 수 없습니다. 작업이 끝난 뒤 다시 시도하거나 PC에서 확인하세요.".into());
             }
-            if prompt.trim().is_empty() {
+            if prompt.trim().is_empty() && images.is_empty() {
                 return Err("프롬프트를 입력하세요.".into());
             }
             check_agent(&task, &manager.settings(), provider)?;
@@ -633,7 +662,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                     ..Launch::default()
                 },
                 Some(prompt),
-                Vec::new(),
+                images,
             )?
         }
         PromptRequest::Resume {
@@ -643,6 +672,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             prompt,
             provider,
             model,
+            images,
         } => {
             let repository = workspace.repository(&repository_id)?.snapshot();
             let task = find_task(&manager, &repository_id, &task_id)?;
@@ -663,11 +693,11 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                     model,
                     manual: true,
                     confirm_worktree,
-                    mobile_prompt: prompt.is_some(),
+                    mobile_prompt: prompt.is_some() || !images.is_empty(),
                     ..Launch::default()
                 },
                 prompt,
-                Vec::new(),
+                images,
             )?
         }
     };
@@ -828,6 +858,15 @@ struct Validated {
     session_grantable: bool,
 }
 
+pub fn attachment(app: &AppHandle, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
+    let manager = app
+        .try_state::<Manager>()
+        .ok_or("Agent 작업을 열 수 없습니다.")?;
+    let workspace = app.state::<Workspace>();
+    workspace.repository(&query.repository_id)?;
+    manager.upload(&query.repository_id, &query.task_id, &query.id)
+}
+
 pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {
     let manager = app
         .try_state::<Manager>()
@@ -879,14 +918,26 @@ fn summarize_output(history: Vec<StoredOutput>, paths: &[&Path]) -> Output {
             OutputKind::User if entry.mobile_prompt => EntryKind::User,
             OutputKind::User => continue,
         };
+        let attachments = if kind == EntryKind::User { entry.attachments } else { Vec::new() };
         let mut text = visible_text(&entry.block.text, paths);
+        // The phone shows the files themselves, so the desktop's count line and default prompt go.
+        if !attachments.is_empty() {
+            let count = format!("\n\n이미지 {}개 첨부", attachments.len());
+            if let Some(rest) = text.strip_suffix(&count) {
+                text = if rest == IMAGE_PROMPT { String::new() } else { rest.to_owned() };
+            }
+        }
         let limit = remaining.min(MAX_OUTPUT_ENTRY_BYTES);
         if text.len() > limit {
             text.truncate(text.floor_char_boundary(limit - '…'.len_utf8()));
             text.push('…');
         }
         remaining -= text.len();
-        entries.push(OutputEntry { kind, text });
+        entries.push(OutputEntry {
+            kind,
+            text,
+            attachments,
+        });
         if entries.len() == MAX_OUTPUT_ENTRIES || remaining < 4 {
             break;
         }

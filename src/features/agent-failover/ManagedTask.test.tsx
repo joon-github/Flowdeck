@@ -641,3 +641,34 @@ it('offers the model choice of an Auto Agent task once it ran on an Agent', asyn
     launch: expect.objectContaining({ model: 'gpt-6.2-astra' }),
   })))
 })
+
+it('shows the photos sent with a message above it and names those that cannot be read', async () => {
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [{ ...task, status: 'completed', activeAgent: null }]
+    if (command === 'failover_read_output') return [{
+      attemptId: task.id, kind: 'user', text: '이 화면 고쳐줘\n\n이미지 2개 첨부',
+      attachments: [{ id: 'one', mimeType: 'image/png', name: 'screen.png' }, { id: 'gone', mimeType: 'image/jpeg', name: 'old.jpg' }],
+    }]
+    if (command === 'failover_read_attachment') {
+      if (args.id === 'one') return 'data:image/png;base64,iVBORw0KGgo='
+      throw new Error('첨부 파일을 찾을 수 없습니다.')
+    }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  const image = await panel.findByRole('img', { name: 'screen.png' })
+  expect(image.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+  expect(panel.getByText('이 화면 고쳐줘').getAttribute('data-kind')).toBe('user')
+  expect(panel.queryByText(/이미지 2개 첨부/)).toBeNull()
+  expect((await panel.findByText('old.jpg')).closest('.gw-terminal-message-file')).toBeTruthy()
+
+  await user.click(panel.getByRole('button', { name: 'screen.png 크게 보기' }))
+  const viewer = await screen.findByRole('dialog')
+  expect(within(viewer).getByRole('img', { name: 'screen.png' })).toBeTruthy()
+  await user.click(within(viewer).getByRole('button', { name: '이미지 닫기' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})

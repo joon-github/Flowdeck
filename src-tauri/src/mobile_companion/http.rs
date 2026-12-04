@@ -3,7 +3,7 @@ use super::{
     deliver,
     preview::Previews,
     push::{Message, Sender, Subscription},
-    tasks::{self, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest},
+    tasks::{self, AttachmentQuery, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest},
     terminal::{
         CloseRequest, InputRequest, MobileTerminals, OpenRequest, Place, PlaceSummary,
         ResizeRequest,
@@ -48,11 +48,14 @@ const MANIFEST: &str =
     include_str!("../../../src/features/mobile-companion/web/manifest.webmanifest");
 const ICON: &[u8] = include_bytes!("../../icons/icon.png");
 const MAX_REQUEST_BYTES: usize = 20 * 1024;
+// Attached images in base64 up to the Agent request limit, plus the prompt.
+const MAX_PROMPT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 const BODY_TIMEOUT: Duration = Duration::from_secs(5);
+const PROMPT_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 const LONG_POLL: Duration = Duration::from_secs(12);
 // xterm.js injects its own <style> elements for the terminal theme; scripts stay 'self' only.
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 type WebResponse = Response<Full<Bytes>>;
 type WebResult<T> = Result<T, WebError>;
@@ -106,6 +109,9 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err("저장소를 추가할 수 없습니다.".to_owned()) })
     }
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String>;
+    fn attachment(&self, _query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
+        Err("첨부 파일을 찾을 수 없습니다.".into())
+    }
     fn models<'a>(
         &'a self,
         _provider: crate::context::AgentProvider,
@@ -165,6 +171,10 @@ impl Backend for AppHandle {
 
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String> {
         tasks::delete_task(self, request)
+    }
+
+    fn attachment(&self, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
+        tasks::attachment(self, query)
     }
 
     fn models<'a>(
@@ -368,6 +378,39 @@ async fn route(
                 }
             }
         }
+        (&Method::GET, "/api/attachment") => {
+            let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
+            url.set_query(parts.uri.query());
+            let field = |name: &str| {
+                url.query_pairs()
+                    .find(|(key, value)| key == name && !value.is_empty() && value.len() <= 128)
+                    .map(|(_, value)| value.into_owned())
+            };
+            let query = (|| {
+                Some(AttachmentQuery {
+                    repository_id: field("repositoryId")?,
+                    task_id: field("taskId")?,
+                    id: field("id")?,
+                })
+            })()
+            .ok_or_else(|| WebError::new(StatusCode::BAD_REQUEST, "첨부 파일을 확인하세요."))?;
+            let (mime, bytes) = backend
+                .attachment(&query)
+                .map_err(|message| WebError::new(StatusCode::NOT_FOUND, message))?;
+            let content_type = match mime.as_str() {
+                "image/png" => "image/png",
+                "image/jpeg" => "image/jpeg",
+                "image/webp" => "image/webp",
+                _ => return Err(not_found()),
+            };
+            let mut image = response(StatusCode::OK, content_type, Bytes::from(bytes));
+            // Uploads never change under their id.
+            image.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("private, max-age=86400, immutable"),
+            );
+            Ok(image)
+        }
         (&Method::GET, "/api/models") => {
             let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
             url.set_query(parts.uri.query());
@@ -392,7 +435,8 @@ async fn route(
             Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
         (&Method::POST, "/api/prompt") => {
-            let mut input = read_json(&parts.headers, body).await?;
+            let mut input =
+                read_json_within(&parts.headers, body, MAX_PROMPT_BYTES, PROMPT_BODY_TIMEOUT).await?;
             if let PromptRequest::New { repository_id, .. } = &mut input
                 && tasks::is_folder_project(repository_id)
             {
@@ -733,6 +777,15 @@ fn not_found() -> WebError {
 }
 
 async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Incoming) -> WebResult<T> {
+    read_json_within(headers, body, MAX_REQUEST_BYTES, BODY_TIMEOUT).await
+}
+
+async fn read_json_within<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: Incoming,
+    limit: usize,
+    wait: Duration,
+) -> WebResult<T> {
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
@@ -747,10 +800,7 @@ async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Incoming) -> 
             "JSON 요청이 필요합니다.",
         ));
     }
-    let bytes = timeout(
-        BODY_TIMEOUT,
-        Limited::new(body, MAX_REQUEST_BYTES).collect(),
-    )
+    let bytes = timeout(wait, Limited::new(body, limit).collect())
     .await
     .map_err(|_| WebError::new(StatusCode::REQUEST_TIMEOUT, "요청 시간이 초과되었습니다."))?
     .map_err(|_| {

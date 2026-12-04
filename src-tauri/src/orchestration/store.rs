@@ -1,4 +1,4 @@
-use super::model::{OutputBlock, Settings, Task, Usage};
+use super::model::{Attachment, OutputBlock, Settings, Task, Usage};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -168,10 +168,19 @@ pub struct StoredOutput {
     pub mobile_prompt: bool,
     #[serde(flatten)]
     pub block: OutputBlock,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 /// Appends one conversation block so the task pane can show it again after a restart.
-pub fn append_output(directory: &Path, id: &str, attempt_id: &str, block: &OutputBlock, mobile_prompt: bool) -> Result<(), String> {
+pub fn append_output(
+    directory: &Path,
+    id: &str,
+    attempt_id: &str,
+    block: &OutputBlock,
+    mobile_prompt: bool,
+    attachments: &[Attachment],
+) -> Result<(), String> {
     let dir = task_dir(directory, id)?;
     private_dir(&dir)?;
     let path = dir.join(OUTPUT_FILE);
@@ -179,6 +188,7 @@ pub fn append_output(directory: &Path, id: &str, attempt_id: &str, block: &Outpu
         attempt_id: attempt_id.into(),
         mobile_prompt,
         block: block.clone(),
+        attachments: attachments.to_vec(),
     })
     .map_err(|error| error.to_string())?;
     line.push(b'\n');

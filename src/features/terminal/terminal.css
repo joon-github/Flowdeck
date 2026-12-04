@@ -899,6 +899,55 @@ button.gw-terminal-dock-handle:active { cursor: grabbing; }
   font-size: inherit;
 }
 
+.gw-terminal-user-message { display: grid; justify-items: end; gap: 6px; justify-self: end; max-width: min(100%, 640px); }
+.gw-terminal-message-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.gw-terminal-message-image {
+  width: 120px;
+  height: 120px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--gw-terminal-border);
+  border-radius: 8px;
+  background: var(--gw-terminal-bg);
+  cursor: zoom-in;
+}
+.gw-terminal-message-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gw-terminal-message-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 7px 10px;
+  border: 1px solid var(--gw-terminal-border);
+  border-radius: 6px;
+  background: var(--gw-terminal-bg);
+  color: var(--gw-terminal-fg);
+}
+.gw-terminal-message-file svg { flex: none; color: var(--gw-terminal-muted); }
+.gw-terminal-message-file span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gw-terminal-image-viewer {
+  position: fixed;
+  inset: 4vh 4vw;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+}
+.gw-terminal-image-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+.gw-terminal-image-viewer-close {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #0009;
+  color: #fff;
+}
+
 @container managed-terminal (max-height: 200px) {
   .gw-terminal-managed-header { padding-block: 4px; }
   .gw-terminal-managed-heading { display: flex; align-items: center; gap: 8px; }

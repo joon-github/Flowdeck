@@ -106,15 +106,22 @@ export interface ModelOption {
   description?: string
 }
 
+export interface OutputAttachment {
+  id: string
+  mimeType: string
+  name?: string
+}
+
 export interface TaskOutput {
   taskId: string
   repositoryId: string
   attemptId: string
   text: string
   kind: 'assistant' | 'user' | 'status'
+  attachments?: OutputAttachment[]
 }
 
-export type StoredOutput = Pick<TaskOutput, 'attemptId' | 'kind' | 'text'>
+export type StoredOutput = Pick<TaskOutput, 'attemptId' | 'kind' | 'text' | 'attachments'>
 
 export type ActivityPhase = 'running' | 'thinking' | 'responding' | 'tool'
 
@@ -191,6 +198,8 @@ export const failoverApi = {
   create: (repositoryId: string, prompt: string | null = null, provider?: Provider, model?: string) =>
     invoke<ManagedTask>('failover_create_task', { repositoryId, prompt, ...(provider && { provider }), ...(provider && model && { model }) }),
   models: (provider: Provider) => invoke<ModelOption[]>('failover_list_models', { provider }),
+  readAttachment: (repositoryId: string, taskId: string, id: string) =>
+    invoke<string>('failover_read_attachment', { repositoryId, taskId, id }),
   resume: (repositoryId: string, taskId: string, launch: Launch, followup: string, images?: ImageInput[]) =>
     invoke<ManagedTask>('failover_resume', { repositoryId, taskId, launch, followup, ...(images?.length ? { images } : {}) }),
   setAutomation: (repositoryId: string, taskId: string, enabled: boolean) => invoke<void>('failover_set_task_automation', { repositoryId, taskId, enabled }),

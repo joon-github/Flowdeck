@@ -400,10 +400,40 @@ fn forward_headers(headers: &mut HeaderMap, port: u16) {
     for name in names {
         headers.remove(name);
     }
-    headers.insert(
-        header::HOST,
-        HeaderValue::from_str(&format!("localhost:{port}")).expect("valid host"),
-    );
+    // The app sees the phone as a visit to its local address, so a request from the preview's own
+    // page names that address as its origin. Dev servers such as Next.js refuse their HMR socket
+    // and server actions to any other origin, which leaves the page blank. Other origins pass as is.
+    let local = format!("http://localhost:{port}");
+    let preview = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .map(|host| format!("https://{host}"));
+    if let Some(preview) = preview {
+        if headers.get(header::ORIGIN).is_some_and(|origin| origin.as_bytes() == preview.as_bytes()) {
+            headers.insert(header::ORIGIN, HeaderValue::from_str(&local).expect("valid origin"));
+        }
+        let referer = headers
+            .get(header::REFERER)
+            .and_then(|referer| referer.to_str().ok())
+            .and_then(|referer| referer.strip_prefix(preview.as_str()))
+            .filter(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+            .and_then(|rest| HeaderValue::from_str(&format!("{local}{rest}")).ok());
+        if let Some(referer) = referer {
+            headers.insert(header::REFERER, referer);
+        }
+    }
+    let local_host = HeaderValue::from_str(&format!("localhost:{port}")).expect("valid host");
+    headers.insert(header::HOST, local_host.clone());
+    // Next.js checks X-Forwarded-Host before Host when validating a Server Action's origin.
+    headers.insert("x-forwarded-host", local_host);
+}
+
+/// The page the phone asked to land on; only paths of the previewed app, never another site.
+fn landing_path(path: &str) -> bool {
+    path.len() <= 2048
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && path.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'\\')
 }
 
 /// Redirects the app makes to its own local address are kept on the preview.
@@ -467,11 +497,12 @@ async fn handle(
     }
     let headers = request.headers();
     if request.uri().path() == ENTER_PATH {
-        let code = request
-            .uri()
-            .query()
-            .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("code=")))
-            .unwrap_or_default();
+        let mut url = tauri::Url::parse("http://localhost/").expect("localhost URL");
+        url.set_query(request.uri().query());
+        let field = |name: &str| url.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+        let code = field("code").unwrap_or_default();
+        let next = field("next").and_then(|next| landing_path(&next).then_some(next));
+        let code = code.as_str();
         let issued = {
             let mut access = previews.access.lock().unwrap();
             if access.preview_allows(login(headers), cookie(headers)) {
@@ -487,7 +518,10 @@ async fn handle(
         };
         let mut response = Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed());
         *response.status_mut() = StatusCode::SEE_OTHER;
-        response.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/"));
+        let location = next
+            .and_then(|next| HeaderValue::from_str(&next).ok())
+            .unwrap_or(HeaderValue::from_static("/"));
+        response.headers_mut().insert(header::LOCATION, location);
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if let Some(token) = issued {
             let value = format!("{COOKIE}={token}; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=Lax");

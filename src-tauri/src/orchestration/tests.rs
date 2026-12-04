@@ -224,6 +224,7 @@ fn managed_prompt_sends_image_in_the_provider_input_format() {
     let input = [ImageInput {
         mime_type: "image/png".into(),
         data: "iVBORw0KGgo=".into(),
+        name: None,
     }];
 
     for provider in PROVIDERS {
@@ -293,13 +294,14 @@ fn attachment_checkpoint_validates_input_and_removes_uncommitted_sets() {
     let image = ImageInput {
         mime_type: "image/png".into(),
         data: "iVBORw0KGgo=".into(),
+        name: Some("../screen\u{7}shot.png".into()),
     };
     let forged = ImageInput {
         mime_type: "image/jpeg".into(),
         ..image.clone()
     };
     assert!(images::Staged::save(directory.path(), &[forged]).is_err());
-    assert!(images::Staged::save(directory.path(), &vec![image.clone(); 5]).is_err());
+    assert!(images::Staged::save(directory.path(), &vec![image.clone(); 101]).is_err());
 
     let staged = images::Staged::save(directory.path(), &[image]).unwrap();
     let id = staged.id;
@@ -1675,8 +1677,8 @@ fn conversation_output_survives_reopening_and_keeps_the_newest_blocks() {
     let task_id = Uuid::new_v4().to_string();
     let block = |kind, text: &str| OutputBlock { kind, text: text.into() };
     assert!(store::output(dir.path(), &task_id).unwrap().is_empty());
-    store::append_output(dir.path(), &task_id, &task_id, &block(OutputKind::User, "질문"), false).unwrap();
-    store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, "답변\n둘째 줄"), false).unwrap();
+    store::append_output(dir.path(), &task_id, &task_id, &block(OutputKind::User, "질문"), false, &[]).unwrap();
+    store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, "답변\n둘째 줄"), false, &[]).unwrap();
     let saved = store::output(dir.path(), &task_id).unwrap();
     assert_eq!(saved.len(), 2);
     assert_eq!(saved[0].block.kind, OutputKind::User);
@@ -1685,7 +1687,7 @@ fn conversation_output_survives_reopening_and_keeps_the_newest_blocks() {
 
     let long = "가".repeat(20_000);
     for index in 0..40 {
-        store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, &format!("{index}{long}")), false).unwrap();
+        store::append_output(dir.path(), &task_id, "attempt", &block(OutputKind::Assistant, &format!("{index}{long}")), false, &[]).unwrap();
     }
     let path = store::task_dir(dir.path(), &task_id).unwrap().join("output.jsonl");
     assert!(std::fs::metadata(path).unwrap().len() <= 512 * 1024);
@@ -1855,4 +1857,33 @@ fn an_auto_agent_task_takes_its_model_for_the_agent_that_ran() {
     .unwrap();
     super::choose_model(&mut task, None, "gpt-6.2-astra").unwrap();
     assert_eq!(task.models.get(&Provider::Codex).map(String::as_str), Some("gpt-6.2-astra"));
+}
+
+#[test]
+fn sent_images_are_kept_per_message_with_a_safe_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let image: ImageInput = serde_json::from_value(json!({
+        "mimeType":"image/png", "data":"iVBORw0KGgo=", "name":"../photos/screen\u{7}shot.png"
+    }))
+    .unwrap();
+    let kept = images::keep(directory.path(), &[image]).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].name.as_deref(), Some("screenshot.png"));
+    assert_eq!(kept[0].mime_type, "image/png");
+    let (mime, bytes) = images::read_upload(directory.path(), &kept[0].id).unwrap();
+    assert_eq!(mime, "image/png");
+    assert!(bytes.starts_with(b"\x89PNG"));
+    assert!(images::read_upload(directory.path(), "../tasks.json").is_err());
+    assert!(images::read_upload(directory.path(), &uuid::Uuid::new_v4().to_string()).is_err());
+
+    let forged: ImageInput = serde_json::from_value(json!({"mimeType":"image/jpeg", "data":"iVBORw0KGgo="})).unwrap();
+    assert!(images::keep(directory.path(), &[forged]).is_err(), "kept images pass the same checks");
+}
+
+#[test]
+fn images_sent_with_a_new_task_keep_its_saved_prompt() {
+    assert_eq!(super::run_input(None, 1, true), None, "the saved prompt is shown, not the stand-in");
+    assert_eq!(super::run_input(None, 1, false), Some("첨부한 이미지를 확인해 주세요."));
+    assert_eq!(super::run_input(Some("  화면 고쳐줘 "), 1, false), Some("화면 고쳐줘"));
+    assert_eq!(super::run_input(Some(" "), 0, true), None);
 }

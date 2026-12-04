@@ -129,6 +129,45 @@
     flush()
   }
 
+  const fileIcon = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>'
+
+  function fileChip(name) {
+    const chip = node('span')
+    chip.className = 'message-file'
+    chip.innerHTML = fileIcon
+    chip.append(node('span', name))
+    return chip
+  }
+
+  // Images show as fixed-size tiles that open the original; anything else, or an image that
+  // no longer loads, shows its file name.
+  function attachmentList(attachments) {
+    const list = node('div')
+    list.className = 'message-attachments'
+    for (const [index, file] of attachments.entries()) {
+      const name = file.name || `첨부 파일 ${index + 1}`
+      if (!file.url || !String(file.mimeType).startsWith('image/')) {
+        list.append(fileChip(name))
+        continue
+      }
+      const link = node('a')
+      link.className = 'message-image'
+      link.href = file.url
+      link.target = '_blank'
+      link.rel = 'noopener'
+      link.setAttribute('aria-label', `${name} 원본 보기`)
+      const image = node('img')
+      image.src = file.url
+      image.alt = name
+      image.loading = 'lazy'
+      image.decoding = 'async'
+      image.addEventListener('error', () => link.replaceWith(fileChip(name)), { once: true })
+      link.append(image)
+      list.append(link)
+    }
+    return list
+  }
+
   window.flowdeckChatMessage = (entry) => {
     const item = node('article')
     item.className = `message message-${entry.kind}`
@@ -144,6 +183,8 @@
     } else {
       body.textContent = entry.text
       item.setAttribute('aria-label', '내 메시지')
+      if (entry.attachments?.length) item.append(attachmentList(entry.attachments))
+      if (!entry.text) return item
     }
     item.append(body)
     return item

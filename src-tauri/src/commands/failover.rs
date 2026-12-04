@@ -57,6 +57,19 @@ pub fn failover_get_agent_status(manager: State<'_, Manager>) -> Vec<Usage> {
     manager.status()
 }
 
+/// A file sent with a message, as a data URL the task pane can show.
+#[tauri::command]
+pub fn failover_read_attachment(
+    manager: State<'_, Manager>,
+    repository_id: String,
+    task_id: String,
+    id: String,
+) -> Result<String, String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let (mime, bytes) = manager.upload(&repository_id, &task_id, &id)?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
 #[tauri::command]
 pub async fn failover_list_models(
     state: State<'_, Workspace>,
@@ -107,12 +120,21 @@ pub async fn failover_create_task(
         &repository_id,
         prompt.as_deref(),
         provider,
-        model,
-        false,
+        TaskStart {
+            model,
+            ..TaskStart::default()
+        },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What the first run of a new task starts with besides its prompt.
+#[derive(Default)]
+pub(crate) struct TaskStart {
+    pub model: Option<String>,
+    pub images: Vec<ImageInput>,
+    pub mobile: bool,
+}
+
 pub(crate) fn create_registered_task(
     app: &AppHandle,
     state: &Workspace,
@@ -120,10 +142,9 @@ pub(crate) fn create_registered_task(
     repository_id: &str,
     prompt: Option<&str>,
     provider: Option<AgentProvider>,
-    model: Option<String>,
-    mobile: bool,
+    start: TaskStart,
 ) -> Result<Task, String> {
-    if model.is_some() && provider.is_none() {
+    if start.model.is_some() && provider.is_none() {
         return Err("모델을 고르려면 먼저 Agent를 선택하세요.".into());
     }
     let repo = state.repository(repository_id)?.snapshot();
@@ -140,12 +161,12 @@ pub(crate) fn create_registered_task(
             &task.repository_id,
             &task.id,
             Launch {
-                model,
-                mobile_prompt: mobile,
+                model: start.model,
+                mobile_prompt: start.mobile,
                 ..Launch::default()
             },
             None,
-            Vec::new(),
+            start.images,
         )
     } else {
         Ok(task)

@@ -23,7 +23,7 @@ pub use approval::{Approval, ApprovalList};
 pub use images::ImageInput;
 use model::*;
 pub use model::{
-    ActivityPhase, Launch, ModelOption, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState,
+    ActivityPhase, Attachment, Launch, ModelOption, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState,
 };
 pub use store::StoredOutput;
 pub(crate) use monitor::{notify, show as show_notification};
@@ -425,6 +425,12 @@ impl Manager {
         store::context(&self.directory, &self.get(repository, id)?, handoff)
     }
 
+    /// A file sent with one of the task's messages, as its type and bytes.
+    pub fn upload(&self, repository: &str, id: &str, upload: &str) -> Result<(String, Vec<u8>), String> {
+        self.get(repository, id)?;
+        images::read_upload(&store::task_dir(&self.directory, id)?, upload)
+    }
+
     pub fn output(&self, repository: &str, id: &str) -> Result<Vec<StoredOutput>, String> {
         self.get(repository, id)?;
         store::output(&self.directory, id)
@@ -490,6 +496,7 @@ impl Manager {
             &event.attempt_id,
             &event.block,
             event.mobile_prompt,
+            &event.attachments,
         );
         drop(live);
         if let Err(error) = saved {
@@ -685,12 +692,11 @@ impl Manager {
             );
         }
         let added_images = new_images.len();
-        let input = followup
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .or_else(|| (added_images > 0).then_some("첨부한 이미지를 확인해 주세요."));
         let next_turn = task.status == TaskStatus::Completed;
+        let directory = store::task_dir(&self.directory, id)?;
+        let has_request =
+            task.has_prompt && !next_turn && store::request_path(&directory, task.turn).is_file();
+        let input = run_input(followup.as_deref(), added_images, has_request);
         if next_turn && input.is_none() {
             return Err("이어갈 프롬프트를 입력하세요.".into());
         }
@@ -703,13 +709,14 @@ impl Manager {
         if let Some(model) = launch.model.as_deref() {
             choose_model(task, launch.provider, model)?;
         }
-        let directory = store::task_dir(&self.directory, id)?;
         let previous_attachments = task.attachment_set;
         if next_turn || launch.omit_saved_images {
             task.attachment_set = None;
         }
+        let mut uploads = Vec::new();
         let staged = if added_images > 0 {
             let mut combined = images::load(&directory, task.attachment_set)?;
+            uploads = images::keep(&directory, &new_images)?;
             combined.extend(new_images);
             let staged = images::Staged::save(&directory, &combined)?;
             task.attachment_set = Some(staged.id);
@@ -724,8 +731,6 @@ impl Manager {
                 .ok_or("이 작업에 프롬프트를 더 저장할 수 없습니다.")?;
             task.failover_count = 0;
         }
-        let has_request =
-            task.has_prompt && !next_turn && store::request_path(&directory, task.turn).is_file();
         let mobile_initial = if launch.mobile_prompt && input.is_none() && has_request {
             Some(std::fs::read_to_string(store::request_path(&directory, task.turn))
                 .map_err(|_| "저장한 모바일 프롬프트를 읽을 수 없습니다.")?)
@@ -776,6 +781,7 @@ impl Manager {
                             format!("{input}\n\n이미지 {added_images}개 첨부")
                         },
                     },
+                    attachments: uploads,
                 },
             );
         }
@@ -1236,6 +1242,15 @@ fn find_mut<'a>(tasks: &'a mut [Task], repository: &str, id: &str) -> Result<&'a
         .iter_mut()
         .find(|task| task.id == id && task.repository_id == repository)
         .ok_or_else(|| "이 프로젝트에서 해당 작업을 찾을 수 없습니다.".into())
+}
+
+/// The text this run adds to the request. A new task's first run already has its prompt saved,
+/// so the stand-in text is only for images sent without one.
+fn run_input(followup: Option<&str>, added_images: usize, has_request: bool) -> Option<&str> {
+    followup
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .or_else(|| (added_images > 0 && !has_request).then_some("첨부한 이미지를 확인해 주세요."))
 }
 
 fn choose_model(task: &mut Task, provider: Option<Provider>, model: &str) -> Result<(), String> {

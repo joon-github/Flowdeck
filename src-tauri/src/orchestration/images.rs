@@ -1,4 +1,4 @@
-use super::store;
+use super::{model::Attachment, store};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -7,9 +7,11 @@ use std::{
 };
 use uuid::Uuid;
 
-const COUNT_LIMIT: usize = 4;
+// The limits follow the strictest Agent API: Claude takes at most 100 images of 5MB each in a
+// request of 32MB, and the images travel in base64 with the prompt and handoff context.
+const COUNT_LIMIT: usize = 100;
 const FILE_LIMIT: usize = 5 * 1024 * 1024;
-const TOTAL_LIMIT: usize = 10 * 1024 * 1024;
+const TOTAL_LIMIT: usize = 23 * 1024 * 1024;
 const STORAGE_LIMIT: u64 = (4 * TOTAL_LIMIT.div_ceil(3) + 1024) as u64;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -17,11 +19,14 @@ const STORAGE_LIMIT: u64 = (4 * TOTAL_LIMIT.div_ceil(3) + 1024) as u64;
 pub struct ImageInput {
     pub(super) mime_type: String,
     pub(super) data: String,
+    /// The name the file had on the sender's device, shown beside the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) name: Option<String>,
 }
 
 fn validate(images: &[ImageInput]) -> Result<(), String> {
     if images.len() > COUNT_LIMIT {
-        return Err("작업 요청에 이미지를 최대 4개 첨부할 수 있습니다.".into());
+        return Err("작업 요청에 이미지를 최대 100장 첨부할 수 있습니다.".into());
     }
     let mut total = 0;
     for image in images {
@@ -36,7 +41,7 @@ fn validate(images: &[ImageInput]) -> Result<(), String> {
         }
         total += bytes.len();
         if total > TOTAL_LIMIT {
-            return Err("첨부 이미지는 합계 10MB 이내여야 합니다.".into());
+            return Err("첨부 이미지는 합계 23MB 이내여야 합니다.".into());
         }
         let valid = match image.mime_type.as_str() {
             "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
@@ -49,6 +54,58 @@ fn validate(images: &[ImageInput]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn upload_path(directory: &Path, id: Uuid) -> PathBuf {
+    directory.join(format!("upload-{id}.bin"))
+}
+
+fn display_name(name: Option<&str>) -> Option<String> {
+    let name = name?.rsplit(['/', '\\']).next()?;
+    let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Keeps each image of a message as its own file so the conversation can show it later.
+pub(super) fn keep(directory: &Path, images: &[ImageInput]) -> Result<Vec<Attachment>, String> {
+    validate(images)?;
+    store::private_dir(directory)?;
+    images
+        .iter()
+        .map(|image| {
+            let bytes = STANDARD
+                .decode(&image.data)
+                .map_err(|_| "이미지 데이터를 읽을 수 없습니다.")?;
+            let id = Uuid::new_v4();
+            store::atomic_write(&upload_path(directory, id), &bytes)?;
+            Ok(Attachment {
+                id: id.to_string(),
+                mime_type: image.mime_type.clone(),
+                name: display_name(image.name.as_deref()),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn read_upload(directory: &Path, id: &str) -> Result<(String, Vec<u8>), String> {
+    let missing = || "첨부 파일을 찾을 수 없습니다.".to_owned();
+    let id = Uuid::parse_str(id).map_err(|_| missing())?;
+    let file = upload_path(directory, id);
+    if fs::metadata(&file).map_err(|_| missing())?.len() > FILE_LIMIT as u64 {
+        return Err(missing());
+    }
+    let bytes = fs::read(file).map_err(|_| missing())?;
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        return Err(missing());
+    };
+    Ok((mime.into(), bytes))
 }
 
 fn path(directory: &Path, id: Uuid) -> PathBuf {

@@ -33,6 +33,24 @@ fn forwards_as_localhost_without_flowdecks_cookie_or_tailscale_identity() {
     assert!(headers.get("tailscale-user-login").is_none() && headers.get("tailscale-user-name").is_none());
     assert_eq!(headers["x-forwarded-proto"], "https");
 
+    let mut same_page = HeaderMap::new();
+    same_page.insert(header::HOST, "mac.example.ts.net:15173".parse().unwrap());
+    same_page.insert("x-forwarded-host", "mac.example.ts.net:15173".parse().unwrap());
+    same_page.insert(header::ORIGIN, "https://mac.example.ts.net:15173".parse().unwrap());
+    same_page.insert(header::REFERER, "https://mac.example.ts.net:15173/ok/tosslab?tab=1".parse().unwrap());
+    forward_headers(&mut same_page, 4100);
+    assert_eq!(same_page[header::ORIGIN], "http://localhost:4100", "the preview's own page counts as the app's");
+    assert_eq!(same_page["x-forwarded-host"], "localhost:4100");
+    assert_eq!(same_page[header::REFERER], "http://localhost:4100/ok/tosslab?tab=1");
+
+    let mut other_site = HeaderMap::new();
+    other_site.insert(header::HOST, "mac.example.ts.net:15173".parse().unwrap());
+    other_site.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    other_site.insert(header::REFERER, "https://mac.example.ts.net:15173.evil.example/".parse().unwrap());
+    forward_headers(&mut other_site, 4100);
+    assert_eq!(other_site[header::ORIGIN], "https://evil.example", "another site keeps its own origin");
+    assert_eq!(other_site[header::REFERER], "https://mac.example.ts.net:15173.evil.example/");
+
     let mut only_ours = HeaderMap::new();
     only_ours.insert(header::COOKIE, format!("{COOKIE}=secret").parse().unwrap());
     forward_headers(&mut only_ours, 5173);
@@ -173,6 +191,20 @@ async fn proxies_the_paired_phone_to_the_dev_server_including_websockets() {
         .to_owned();
     assert!(cookie.starts_with(&format!("{COOKIE}=")));
     assert!(entered.contains("HttpOnly; Secure"));
+    assert!(entered.contains("location: /\r\n"), "{entered}");
+
+    // A signed-in phone lands on the path it asked for, and only on a path of this preview.
+    for (next, landing) in [
+        ("%2Fadmin%2Fusers%3Ftab%3D2", "/admin/users?tab=2"),
+        ("%2F%2Fevil.example%2F", "/"),
+        ("https%3A%2F%2Fevil.example%2F", "/"),
+        ("%2F%5Cevil.example", "/"),
+    ] {
+        let entry = previews.entry(port, "https://mac.example.ts.net:15173");
+        let path = &entry["https://mac.example.ts.net:15173".len()..];
+        let landed = request(proxy_port, format!("GET {path}&next={next} HTTP/1.1\r\n{identity}Cookie: {cookie}\r\nConnection: close\r\n\r\n")).await;
+        assert!(landed.contains(&format!("location: {landing}\r\n")), "{next}: {landed}");
+    }
 
     let page = request(proxy_port, format!("GET /app HTTP/1.1\r\n{identity}Cookie: theme=dark; {cookie}\r\nConnection: close\r\n\r\n")).await;
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");

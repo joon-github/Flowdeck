@@ -8,6 +8,7 @@ import type { AgentUsage, FailoverSettings, ManagedTask, Provider, TaskActivity,
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { AgentRequest } from './AgentRequest'
 import { ModelSelect } from './ModelSelect'
+import { UserMessage } from './UserMessage'
 import { activityLabel, interactiveResume, providerLabel, runningTask, taskLabel, usageLabel } from './model'
 import { ProviderLabel } from './ProviderIcon'
 import { imageDraftError, imageTypes, PromptImage, readImage } from './PromptImages'
@@ -250,9 +251,11 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
       }}>
         {output?.length ? (
           <div className="gw-terminal-managed-output gw-terminal-managed-lane">
-            {output.map(({ id, kind, text }) => kind === 'assistant'
-              ? <AssistantMarkdown key={id} text={text} />
-              : <p key={id} className="gw-terminal-output-line" data-kind={kind}>{text}</p>)}
+            {output.map(({ id: entry, kind, text, attachments }) => kind === 'assistant'
+              ? <AssistantMarkdown key={entry} text={text} />
+              : kind === 'user'
+                ? <UserMessage key={entry} repositoryId={repositoryId} taskId={id} text={text} attachments={attachments} />
+                : <p key={entry} className="gw-terminal-output-line" data-kind={kind}>{text}</p>)}
           </div>
         ) : (
           <div className="gw-terminal-managed-empty gw-terminal-managed-lane">
