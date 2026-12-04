@@ -44,6 +44,8 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+/* Pinch and double-tap zoom stay off; the layout already fits the phone. */
+html { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 [hidden] { display: none !important; }
 
 body {
@@ -75,6 +77,12 @@ button {
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { cursor: default; opacity: .57; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* Touch screens get no focus ring or tap flash; a hardware keyboard still shows the ring. */
+* { -webkit-tap-highlight-color: transparent; }
+@media (hover: none), (pointer: coarse) {
+  :is(button, a, select, summary, [role="tab"], [tabindex]):focus,
+  :is(button, a, select, summary, [role="tab"], [tabindex]):focus-visible { outline: none; }
+}
 h1[tabindex="-1"]:focus { outline: none; }
 
 .primary { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
@@ -480,6 +488,9 @@ body.show-agent {
 .chat-messages { display: grid; gap: 22px; }
 .chat-messages:not(:empty) + .chat-preview { margin-top: 22px; }
 .message { min-width: 0; font-size: .97rem; }
+/* Long press opens the message actions instead of the system text menu. */
+.message-user, .message-assistant { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; transition: opacity .15s; }
+.message[data-pressed] { opacity: .6; transition-delay: .12s; }
 .message-user { justify-self: end; max-width: min(88%, 545px); padding: 10px 14px; border-radius: 15px 15px 4px 15px; background: var(--raised); white-space: pre-wrap; }
 .message-assistant > h2 { margin-bottom: 7px; color: var(--accent); font-size: .73rem; font-weight: 700; }
 .message-assistant .message-body { min-width: 0; line-height: 1.68; }
@@ -527,8 +538,12 @@ body.show-agent {
 .keyboard-open .composer { padding-bottom: 8px; }
 #prompt-form { display: grid; min-width: 0; gap: 8px; }
 .prompt-settings { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; }
+.prompt-settings .prompt-model { grid-column: 1 / -1; }
+.prompt-run { display: flex; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
 .prompt-settings label { display: grid; gap: 3px; min-width: 0; color: var(--muted); font-size: .77rem; }
 .prompt-settings select { padding-inline: 8px; color: var(--text); }
+.prompt-switch { display: flex; align-items: center; gap: 8px; justify-self: start; max-width: 100%; color: var(--muted); font-size: .77rem; }
+.prompt-switch select { min-width: 0; max-width: 62vw; text-overflow: ellipsis; min-height: 34px; padding: 4px 28px 4px 12px; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); color: var(--text); font-size: 1rem; font-weight: 600; }
 .prompt-entry { display: flex; align-items: flex-end; gap: 6px; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .prompt-entry:focus-within { border-color: var(--accent); }
 #prompt-text { width: 100%; min-width: 0; min-height: 44px; max-height: 144px; padding: 10px 3px; border: 0; outline: none; resize: none; background: transparent; font-size: 1rem; }
@@ -654,3 +669,30 @@ body.show-agent {
   :root { --gutter: 12px; }
   .agent-meta .task-state { font-size: .67rem; }
 }
+
+.action-sheet {
+  position: fixed;
+  inset: auto 0 0;
+  width: min(100%, 520px);
+  max-width: none;
+  margin: 0 auto;
+  padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 18px 18px 0 0;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 -8px 32px #0005;
+}
+.action-sheet::backdrop { background: #070b0f8c; }
+@media (prefers-reduced-motion: no-preference) {
+  .action-sheet[open] { animation: sheet-up .22s cubic-bezier(.2, .8, .2, 1); }
+  .action-sheet[open]::backdrop { animation: backdrop-in .22s ease-out; }
+}
+@keyframes sheet-up { from { transform: translateY(100%); } }
+.action-sheet-title { color: var(--muted); font-size: .78rem; font-weight: 650; }
+.action-sheet-preview { display: -webkit-box; margin: 6px 0 14px; overflow: hidden; color: var(--muted); font-size: .86rem; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; white-space: pre-line; }
+.action-sheet-actions { display: grid; gap: 8px; }
+.action-sheet-actions button, .action-sheet-cancel { width: 100%; min-height: 50px; border-radius: 12px; font-size: .95rem; }
+.action-sheet .meta { margin-top: 10px; text-align: center; }
+.action-sheet-cancel { margin-top: 8px; border-color: transparent; color: var(--muted); }

@@ -1,7 +1,7 @@
 use crate::{
     context::AgentProvider,
     orchestration::{
-        ImageInput, Launch, Manager, Settings, Stop, StoredOutput, Task, Usage, WebhookTarget,
+        ImageInput, Launch, Manager, ModelOption, Settings, Stop, StoredOutput, Task, Usage, WebhookTarget,
         send_webhook, show_notification,
     },
     state::Workspace,
@@ -58,6 +58,15 @@ pub fn failover_get_agent_status(manager: State<'_, Manager>) -> Vec<Usage> {
 }
 
 #[tauri::command]
+pub async fn failover_list_models(
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    provider: AgentProvider,
+) -> Result<Vec<ModelOption>, String> {
+    manager.models(provider, state.path_env()).await
+}
+
+#[tauri::command]
 pub async fn failover_refresh_agent_status(
     app: AppHandle,
     state: State<'_, Workspace>,
@@ -88,6 +97,7 @@ pub async fn failover_create_task(
     repository_id: String,
     prompt: Option<String>,
     provider: Option<AgentProvider>,
+    model: Option<String>,
 ) -> Result<Task, String> {
     let _registration = state.registration.lock().await;
     create_registered_task(
@@ -97,10 +107,12 @@ pub async fn failover_create_task(
         &repository_id,
         prompt.as_deref(),
         provider,
+        model,
         false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn create_registered_task(
     app: &AppHandle,
     state: &Workspace,
@@ -108,8 +120,12 @@ pub(crate) fn create_registered_task(
     repository_id: &str,
     prompt: Option<&str>,
     provider: Option<AgentProvider>,
+    model: Option<String>,
     mobile: bool,
 ) -> Result<Task, String> {
+    if model.is_some() && provider.is_none() {
+        return Err("모델을 고르려면 먼저 Agent를 선택하세요.".into());
+    }
     let repo = state.repository(repository_id)?.snapshot();
     if prompt.is_some() && state.terminals.has_agent_in(&repo.root_path) {
         return Err("같은 Worktree에서 실행 중인 Agent 터미널을 먼저 닫으세요.".into());
@@ -123,7 +139,11 @@ pub(crate) fn create_registered_task(
             app,
             &task.repository_id,
             &task.id,
-            Launch { mobile_prompt: mobile, ..Launch::default() },
+            Launch {
+                model,
+                mobile_prompt: mobile,
+                ..Launch::default()
+            },
             None,
             Vec::new(),
         )

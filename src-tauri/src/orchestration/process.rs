@@ -46,6 +46,7 @@ pub struct Run<'a> {
     pub prompt: &'a Path,
     pub session: Option<&'a str>,
     pub images: &'a [super::images::ImageInput],
+    pub model: Option<&'a str>,
 }
 
 impl Run<'_> {
@@ -94,7 +95,8 @@ impl Run<'_> {
             let prompt = std::fs::read_to_string(self.prompt).map_err(|error| error.to_string())?;
             Some(
                 Protocol::new(self.provider, self.root, prompt, self.session)
-                    .with_images(self.images),
+                    .with_images(self.images)
+                    .with_model(self.model),
             )
         } else {
             None
@@ -128,23 +130,41 @@ impl Run<'_> {
                 if let Some(id) = session {
                     command.args(["--resume", id]);
                 }
+                if let Some(model) = self.model {
+                    command.args(["--model", model]);
+                }
             }
+            // The app server takes the model with the thread request instead.
             (Provider::Codex, _, true) => {
                 command.args(["app-server", "--listen", "stdio://"]);
             }
-            (Provider::Codex, Some(id), false) => {
-                command.args(["exec", "resume", "--json", id, "-"]);
-            }
-            (Provider::Codex, None, false) => {
-                command.args(["exec", "--json", "--color", "never", "-"]);
+            (Provider::Codex, session, false) => {
+                command.arg("exec");
+                if session.is_some() {
+                    command.arg("resume");
+                }
+                if let Some(model) = self.model {
+                    command.args(["--model", model]);
+                }
+                command.arg("--json");
+                match session {
+                    Some(id) => command.args([id, "-"]),
+                    None => command.args(["--color", "never", "-"]),
+                };
             }
             (Provider::Cursor, _, true) => {
+                if let Some(model) = self.model {
+                    command.args(["--model", model]);
+                }
                 command.arg("acp");
             }
             (Provider::Cursor, session, false) => {
                 command.args(["-p", "--output-format", "stream-json"]);
                 if let Some(id) = session {
                     command.args(["--resume", id]);
+                }
+                if let Some(model) = self.model {
+                    command.args(["--model", model]);
                 }
             }
         }

@@ -48,6 +48,17 @@ impl Backend for Fixture {
         Ok(())
     }
 
+    fn models<'a>(
+        &'a self,
+        provider: crate::context::AgentProvider,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            assert_eq!(provider, crate::context::AgentProvider::Codex);
+            Ok(json!([{"id":"gpt-6.2-sol","label":"GPT-6.2-Sol"}]))
+        })
+    }
+
     fn register_project<'a>(
         &'a self,
         id: &'a str,
@@ -67,7 +78,9 @@ impl Backend for Fixture {
                 repository_id,
                 provider,
                 prompt,
+                model,
             } => {
+                assert_eq!(model.as_deref(), Some("gpt-6.2-sol"));
                 assert_eq!(repository_id, "repo");
                 assert_eq!(provider, Some(crate::context::AgentProvider::Codex));
                 assert_eq!(prompt, "테스트 실행");
@@ -77,9 +90,12 @@ impl Backend for Fixture {
                 repository_id,
                 task_id,
                 prompt,
+                provider,
+                model: _,
             } => {
                 assert_eq!(repository_id, "repo");
                 assert_eq!(task_id, "task");
+                assert_eq!(provider, None);
                 assert_eq!(prompt, "결과 설명");
                 Ok(task_id)
             }
@@ -88,6 +104,8 @@ impl Backend for Fixture {
                 task_id,
                 confirm_worktree,
                 prompt,
+                provider: _,
+                model: _,
             } => {
                 assert_eq!(repository_id, "repo");
                 assert!(confirm_worktree);
@@ -284,6 +302,20 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
     let headers = format!("{phone}Cookie: {}\r\n", cookie(&pair));
     let overview = service.request("GET", "/api/overview", &headers, "").await;
     assert!(overview.contains("Mobile smoke test"));
+    let models = service.request("GET", "/api/models?provider=codex", &headers, "").await;
+    assert!(models.starts_with("HTTP/1.1 200") && models.contains("GPT-6.2-Sol"), "{models}");
+    assert!(
+        service
+            .request("GET", "/api/models?provider=other", &headers, "")
+            .await
+            .starts_with("HTTP/1.1 400")
+    );
+    assert!(
+        service
+            .request("GET", "/api/models?provider=codex", &phone, "")
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
     assert!(overview.contains("cache-control: no-store"));
 
     let output = service
@@ -330,7 +362,7 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
     assert_eq!(service.backend.0.load(Ordering::SeqCst), 1);
 
     let new_prompt =
-        r#"{"kind":"new","repositoryId":"repo","provider":"codex","prompt":"테스트 실행"}"#;
+        r#"{"kind":"new","repositoryId":"repo","provider":"codex","prompt":"테스트 실행","model":"gpt-6.2-sol"}"#;
     for (headers, status) in [
         (&phone, "401"),
         (&other_user, "401"),
@@ -356,7 +388,7 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
         .await;
     assert!(created.contains(r#""taskId":"new-task""#), "{created}");
     let in_folder =
-        r#"{"kind":"new","repositoryId":"folder-0123","provider":"codex","prompt":"테스트 실행"}"#;
+        r#"{"kind":"new","repositoryId":"folder-0123","provider":"codex","prompt":"테스트 실행","model":"gpt-6.2-sol"}"#;
     assert!(
         service
             .request("POST", "/api/prompt", &phone, in_folder)

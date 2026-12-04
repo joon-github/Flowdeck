@@ -410,6 +410,177 @@ async fn codex_probe(program: &OsStr, root: &Path, path: &OsStr) -> Option<Usage
     reading
 }
 
+/// Lists models the way each CLI reports them; `None` when the CLI could not be asked.
+pub async fn models(provider: Provider, root: &Path, path: &OsStr) -> Option<Vec<ModelOption>> {
+    let program = executable(provider, root, path)?;
+    let listing = async {
+        match provider {
+            Provider::Claude => claude_model_probe(&program, root, path).await,
+            Provider::Codex => codex_model_probe(&program, root, path).await,
+            Provider::Cursor => {
+                let output = command(&program, root, path)
+                    .arg("models")
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                    .ok()?;
+                (output.status.success() && output.stdout.len() < 65_536)
+                    .then(|| cursor_models(&String::from_utf8_lossy(&output.stdout)))
+            }
+        }
+    };
+    timeout(Duration::from_secs(15), listing)
+        .await
+        .ok()
+        .flatten()
+        .filter(|models| !models.is_empty())
+}
+
+async fn claude_model_probe(program: &OsStr, root: &Path, path: &OsStr) -> Option<Vec<ModelOption>> {
+    let mut child = command(program, root, path)
+        .args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+            "--no-session-persistence",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let mut output = BufReader::new(child.stdout.take()?);
+    let request = json!({
+        "type": "control_request", "request_id": "flowdeck-models",
+        "request": { "subtype": "initialize" }
+    });
+    input
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .ok()?;
+    let mut models = None;
+    for _ in 0..48 {
+        let Ok(Some(frame)) = read_frame(&mut output, 1024 * 1024).await else {
+            break;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&frame) else {
+            continue;
+        };
+        let response = &value["response"];
+        if value["type"] == "control_response" && response["request_id"] == "flowdeck-models" {
+            models = (response["subtype"] == "success").then(|| claude_models(&response["response"]));
+            break;
+        }
+    }
+    drop(input);
+    let _ = child.kill().await;
+    models
+}
+
+async fn codex_model_probe(program: &OsStr, root: &Path, path: &OsStr) -> Option<Vec<ModelOption>> {
+    let mut child = command(program, root, path)
+        .args(["app-server", "--listen", "stdio://"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let mut output = BufReader::new(child.stdout.take()?);
+    let listing = async {
+        rpc(
+            &mut input,
+            &mut output,
+            1,
+            "initialize",
+            json!({"clientInfo":{"name":"gitworkspace","version":"0.1"}}),
+        )
+        .await?;
+        input
+            .write_all(b"{\"method\":\"initialized\"}\n")
+            .await
+            .ok()?;
+        let data = rpc(&mut input, &mut output, 2, "model/list", json!({})).await?;
+        Some(codex_models(&data))
+    }
+    .await;
+    drop(input);
+    let _ = child.kill().await;
+    listing
+}
+
+fn model_option(id: Option<&str>, label: Option<&str>, description: Option<&str>) -> Option<ModelOption> {
+    let id = id.filter(|id| valid_model(id))?;
+    let text = |value: Option<&str>| {
+        value
+            .map(|value| clean_output(value).trim().chars().take(120).collect::<String>())
+            .filter(|value| !value.is_empty())
+    };
+    Some(ModelOption {
+        id: id.to_owned(),
+        label: text(label).unwrap_or_else(|| id.to_owned()),
+        description: text(description),
+    })
+}
+
+/// The CLI's own default needs no flag, so it is left to the "default model" choice.
+pub(super) fn claude_models(value: &Value) -> Vec<ModelOption> {
+    value["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["value"] != "default")
+        .filter_map(|model| {
+            model_option(
+                model["value"].as_str(),
+                model["displayName"].as_str(),
+                model["description"].as_str(),
+            )
+        })
+        .take(64)
+        .collect()
+}
+
+pub(super) fn codex_models(value: &Value) -> Vec<ModelOption> {
+    value["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["hidden"] != true)
+        .filter_map(|model| {
+            model_option(
+                model["model"].as_str().or(model["id"].as_str()),
+                model["displayName"].as_str(),
+                model["description"].as_str(),
+            )
+        })
+        .take(64)
+        .collect()
+}
+
+pub(super) fn cursor_models(text: &str) -> Vec<ModelOption> {
+    text.lines()
+        .skip_while(|line| !line.trim_start().starts_with("Available models"))
+        .skip(1)
+        .filter_map(|line| {
+            let entry = line.trim().strip_prefix(['*', '-'])?.trim();
+            let id = entry.split_whitespace().next()?;
+            (id != "default").then(|| model_option(Some(id), None, None)).flatten()
+        })
+        .take(96)
+        .collect()
+}
+
 async fn rpc(
     input: &mut tokio::process::ChildStdin,
     output: &mut BufReader<tokio::process::ChildStdout>,

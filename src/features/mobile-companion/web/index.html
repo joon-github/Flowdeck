@@ -2,7 +2,7 @@
 <html lang="ko">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="dark light">
     <meta name="theme-color" content="#11171c" media="(prefers-color-scheme: dark)">
     <meta name="theme-color" content="#f5f7f6" media="(prefers-color-scheme: light)">
@@ -134,6 +134,15 @@
               <div id="prompt-settings" class="prompt-settings">
                 <label for="prompt-project">프로젝트<select id="prompt-project" required></select></label>
                 <label for="prompt-agent">Agent<select id="prompt-agent"></select></label>
+                <label id="prompt-new-model-field" class="prompt-model" for="prompt-new-model" hidden>모델<select id="prompt-new-model"></select></label>
+              </div>
+              <div id="prompt-run" class="prompt-run" hidden>
+                <label id="prompt-switch-field" class="prompt-switch" for="prompt-switch" hidden>
+                  <span>Agent</span><select id="prompt-switch"></select>
+                </label>
+                <label class="prompt-switch" for="prompt-model">
+                  <span>모델</span><select id="prompt-model"></select>
+                </label>
               </div>
               <p id="prompt-unavailable" class="meta" hidden></p>
               <div class="prompt-entry">
@@ -246,6 +255,16 @@
               <button id="delete-submit" class="danger-button" type="submit">삭제</button>
             </div>
           </form>
+        </dialog>
+        <dialog id="message-sheet" class="action-sheet" aria-labelledby="message-sheet-title">
+          <h2 id="message-sheet-title" class="action-sheet-title">메시지</h2>
+          <p id="message-sheet-preview" class="action-sheet-preview"></p>
+          <div class="action-sheet-actions">
+            <button id="message-copy" type="button">복사하기</button>
+            <button id="message-edit" type="button" hidden>수정하기</button>
+          </div>
+          <p id="message-sheet-status" class="meta" role="status" hidden></p>
+          <button id="message-cancel" class="quiet action-sheet-cancel" type="button">취소</button>
         </dialog>
       </div>
     </main>

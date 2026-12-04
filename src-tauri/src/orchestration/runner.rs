@@ -143,6 +143,7 @@ impl Manager {
                 prompt: handoff_prompt.as_deref().unwrap_or(&request),
                 session,
                 images: &images,
+                model: task.models.get(&provider).map(String::as_str),
             };
             let outcome = run
                 .run(

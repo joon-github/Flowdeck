@@ -2,8 +2,8 @@ use crate::{
     commands::failover::create_registered_task,
     context::{AgentProvider, redact},
     orchestration::{
-        ActivityPhase, Approval, Launch, Manager, OutputKind, StoredOutput, Task, TaskStatus,
-        Usage, UsageState,
+        ActivityPhase, Approval, Launch, Manager, ModelOption, OutputKind, Settings, StoredOutput, Task,
+        TaskStatus, Usage, UsageState,
     },
     repository::Repository,
     state::Workspace,
@@ -114,6 +114,12 @@ struct TaskSummary {
     /// The branch and HEAD the task started on and the ones it found, to confirm before resuming.
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree_change: Option<WorktreeChange>,
+    /// The model chosen for the task's Agent; absent means the CLI's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    /// Agents the next message may run on, in the desktop's priority order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    agents: Vec<AgentProvider>,
 }
 
 #[derive(Serialize)]
@@ -173,11 +179,17 @@ pub enum PromptRequest {
         repository_id: String,
         provider: Option<AgentProvider>,
         prompt: String,
+        #[serde(default)]
+        model: Option<String>,
     },
     Followup {
         repository_id: String,
         task_id: String,
         prompt: String,
+        #[serde(default)]
+        provider: Option<AgentProvider>,
+        #[serde(default)]
+        model: Option<String>,
     },
     /// Continues a task that stopped for the user, as the desktop's resume button does.
     Resume {
@@ -187,6 +199,10 @@ pub enum PromptRequest {
         confirm_worktree: bool,
         #[serde(default)]
         prompt: Option<String>,
+        #[serde(default)]
+        provider: Option<AgentProvider>,
+        #[serde(default)]
+        model: Option<String>,
     },
 }
 
@@ -339,6 +355,7 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
             tasks.push(summarize_task(
                 &task,
                 repository,
+                &settings,
                 can_use_worktree,
                 manager.can_delete(&task),
             ));
@@ -420,6 +437,27 @@ fn check_resume(
     Ok(())
 }
 
+pub async fn models(app: &AppHandle, provider: AgentProvider) -> Result<Vec<ModelOption>, String> {
+    let manager = app
+        .try_state::<Manager>()
+        .ok_or("Agent 작업을 열 수 없습니다.")?;
+    let path = app.state::<Workspace>().path_env().to_owned();
+    manager.models(provider, &path).await
+}
+
+fn check_agent(
+    task: &Task,
+    settings: &Settings,
+    provider: Option<AgentProvider>,
+) -> Result<(), String> {
+    match provider {
+        Some(provider) if !task.can_continue_with(settings, provider) => {
+            Err("선택한 Agent로 이어갈 수 없습니다. PC의 Agent 전환 설정을 확인하세요.".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn worktree_label(branch: Option<&str>, head: Option<&str>) -> String {
     let branch = branch.unwrap_or(if head.is_some() { "분리된 HEAD" } else { "브랜치 없음" });
     let head = head.map_or("커밋 없음".to_owned(), |head| head.chars().take(8).collect());
@@ -429,10 +467,26 @@ fn worktree_label(branch: Option<&str>, head: Option<&str>) -> String {
 fn summarize_task(
     task: &Task,
     repository: &Repository,
+    settings: &Settings,
     can_use_worktree: bool,
     can_delete: bool,
 ) -> TaskSummary {
     let paths = private_paths(repository, &task.worktree_path);
+    let can_followup = can_use_worktree && permits_followup(task, repository);
+    let can_resume = can_use_worktree && permits_resume(task, repository);
+    let agents = if can_followup || can_resume {
+        settings
+            .priority
+            .into_iter()
+            .filter(|&provider| task.can_continue_with(settings, provider))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let provider = task
+        .active_agent
+        .or_else(|| task.attempts.last().map(|attempt| attempt.provider))
+        .or(task.initial_provider);
     TaskSummary {
         id: task.id.clone(),
         repository_id: repository.id.clone(),
@@ -442,12 +496,10 @@ fn summarize_task(
             .collect(),
         title: visible_text(&task.title, &paths).chars().take(80).collect(),
         status: task.status,
-        provider: task
-            .active_agent
-            .or_else(|| task.attempts.last().map(|attempt| attempt.provider))
-            .or(task.initial_provider),
+        provider,
+        model: provider.and_then(|provider| task.models.get(&provider).cloned()),
         updated_at: task.updated_at,
-        can_followup: can_use_worktree && permits_followup(task, repository),
+        can_followup,
         can_delete,
         notice: task
             .message
@@ -463,7 +515,7 @@ fn summarize_task(
             })
             .map(|message| visible_text(message, &paths).chars().take(300).collect())
             .filter(|message: &String| !message.trim().is_empty()),
-        can_resume: can_use_worktree && permits_resume(task, repository),
+        can_resume,
         worktree_change: task.worktree_review.as_ref().map(|after| {
             let mask = |label: &str| visible_text(label, &paths).chars().take(160).collect();
             let before = task.anchor.as_ref().map_or_else(
@@ -475,6 +527,7 @@ fn summarize_task(
                 after: mask(&worktree_label(after.branch.as_deref(), after.head.as_deref())),
             }
         }),
+        agents,
     }
 }
 
@@ -539,6 +592,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             repository_id,
             provider,
             prompt,
+            model,
         } => create_registered_task(
             app,
             &workspace,
@@ -546,12 +600,15 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             &repository_id,
             Some(&prompt),
             provider,
+            model,
             true,
         )?,
         PromptRequest::Followup {
             repository_id,
             task_id,
             prompt,
+            provider,
+            model,
         } => {
             let repository = workspace.repository(&repository_id)?.snapshot();
             let task = find_task(&manager, &repository_id, &task_id)?;
@@ -563,11 +620,14 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             if prompt.trim().is_empty() {
                 return Err("프롬프트를 입력하세요.".into());
             }
+            check_agent(&task, &manager.settings(), provider)?;
             manager.start(
                 app,
                 &repository_id,
                 &task_id,
                 Launch {
+                    provider,
+                    model,
                     manual: true,
                     mobile_prompt: true,
                     ..Launch::default()
@@ -581,6 +641,8 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             task_id,
             confirm_worktree,
             prompt,
+            provider,
+            model,
         } => {
             let repository = workspace.repository(&repository_id)?.snapshot();
             let task = find_task(&manager, &repository_id, &task_id)?;
@@ -590,12 +652,15 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                 confirm_worktree,
                 workspace.terminals.has_agent_in(&repository.root_path),
             )?;
+            check_agent(&task, &manager.settings(), provider)?;
             let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
             manager.start(
                 app,
                 &repository_id,
                 &task_id,
                 Launch {
+                    provider,
+                    model,
                     manual: true,
                     confirm_worktree,
                     mobile_prompt: prompt.is_some(),
@@ -787,6 +852,7 @@ pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {
     output.task = Some(summarize_task(
         &task,
         &repository,
+        &settings,
         available,
         manager.can_delete(&task),
     ));

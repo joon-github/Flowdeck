@@ -584,3 +584,60 @@ it('shows the exact pending operation and sends only the decision the user picks
   act(() => ipc.listeners.get('task:updated')?.({ payload: { ...task, revision: 3, status: 'completed' } }))
   expect(screen.getByRole('tab', { name: 'Auto · Claude Code' }).parentElement?.hasAttribute('data-attention')).toBe(false)
 })
+
+it('continues a conversation on the model chosen for its Agent', async () => {
+  const attempt = { id: 'attempt', provider: 'claude' as const, sessionId: 's', startedAt: 1, endedAt: 2, outcome: 'completed' as const, handoffId: null, usage: null }
+  const finished: ManagedTask = { ...task, status: 'completed', activeAgent: null, attempts: [attempt], models: { claude: 'sonnet' } }
+  let revision = 1
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [finished]
+    if (command === 'failover_list_models') return [
+      { id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5.5' },
+    ]
+    if (command === 'failover_resume') return { ...finished, revision: ++revision }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  const model = await panel.findByRole('combobox', { name: '모델' }) as HTMLSelectElement
+  await panel.findByRole('option', { name: 'Opus 5.5' })
+  expect(model.value).toBe('sonnet')
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_list_models', { provider: 'claude' })
+
+  const resumes = () => ipc.invoke.mock.calls.filter(([command]) => command === 'failover_resume').map(([, args]) => args)
+  await user.type(panel.getByRole('textbox', { name: '프롬프트' }), '같은 모델로{Enter}')
+  await waitFor(() => expect(resumes()).toHaveLength(1))
+  expect(resumes()[0].launch).not.toHaveProperty('model')
+
+  await user.selectOptions(model, 'opus')
+  await user.type(panel.getByRole('textbox', { name: '프롬프트' }), 'Opus로 계속{Enter}')
+  await waitFor(() => expect(resumes()).toHaveLength(2))
+  expect(resumes()[1]).toMatchObject({ followup: 'Opus로 계속', launch: { model: 'opus' } })
+})
+
+it('offers the model choice of an Auto Agent task once it ran on an Agent', async () => {
+  const attempt = { id: 'attempt', provider: 'codex' as const, sessionId: 's', startedAt: 1, endedAt: 2, outcome: 'completed' as const, handoffId: null, usage: null }
+  const finished: ManagedTask = { ...task, status: 'completed', activeAgent: null, attempts: [attempt] }
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [finished]
+    if (command === 'failover_list_models') return [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }]
+    if (command === 'failover_resume') return { ...finished, revision: 2 }
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  const model = await panel.findByRole('combobox', { name: '모델' })
+  await panel.findByRole('option', { name: 'GPT-6.2-Astra' })
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_list_models', { provider: 'codex' })
+  await user.selectOptions(model, 'gpt-6.2-astra')
+  await user.type(panel.getByRole('textbox', { name: '프롬프트' }), '계속{Enter}')
+  await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', expect.objectContaining({
+    launch: expect.objectContaining({ model: 'gpt-6.2-astra' }),
+  })))
+})

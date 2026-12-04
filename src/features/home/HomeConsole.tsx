@@ -10,6 +10,7 @@ import type { Repository } from '../../services/tauri/types'
 import { useWorkspace } from '../../stores/workspace'
 import { providerLabel } from '../agent-failover/model'
 import { StartManagedTask } from '../agent-failover/ManagedTaskPane'
+import { ModelSelect } from '../agent-failover/ModelSelect'
 import { rememberManagedTask, selectManagedTask, setFailoverSettings } from '../agent-failover/useManagedTasks'
 import { openScheduleDraft } from '../scheduler/draft'
 import { runInNewShell } from '../terminal/ServerLauncher'
@@ -20,6 +21,7 @@ type Mode = 'agent' | 'shell'
 const repositoryKey = 'flowdeck-home-console-repository'
 const modeKey = 'flowdeck-home-console-mode'
 const agentKey = 'flowdeck-home-console-agent'
+const modelKey = (agent: Agent) => `flowdeck-home-console-model-${agent}`
 let draft = ''
 
 function read(key: string) {
@@ -62,6 +64,7 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
     const stored = read(agentKey)
     return agents.find((entry) => entry === stored) ?? 'auto'
   })
+  const [model, setModel] = useState(() => read(modelKey(agent)) ?? '')
   const [pending, setPending] = useState(false)
   const [setup, setSetup] = useState<{ settings?: FailoverSettings; error?: string; prompt: string } | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -86,6 +89,12 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
   const chooseAgent = (next: Agent) => {
     setAgent(next)
     write(agentKey, next)
+    setModel(read(modelKey(next)) ?? '')
+  }
+
+  const chooseModel = (next: string) => {
+    setModel(next)
+    write(modelKey(agent), next)
   }
 
   const switchMode = (next: Mode) => {
@@ -101,7 +110,9 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
       setSetup({ settings, prompt: text })
       return false
     }
-    const task = await failoverApi.create(repositoryId, text, agent === 'auto' ? undefined : agent)
+    const task = agent === 'auto'
+      ? await failoverApi.create(repositoryId, text)
+      : await failoverApi.create(repositoryId, text, agent, model || undefined)
     rememberManagedTask(task)
     selectManagedTask(repositoryId, task.id)
     return true
@@ -164,6 +175,12 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
             <select aria-label="실행할 Agent" value={agent} onChange={(event) => chooseAgent(event.target.value as Agent)}>
               {agents.map((entry) => <option key={entry} value={entry}>{entry === 'auto' ? 'Auto Agent' : providerLabel[entry]}</option>)}
             </select>
+            <ChevronDown size={12} aria-hidden="true" />
+          </label>
+        )}
+        {mode === 'agent' && agent !== 'auto' && (
+          <label className="home-composer-repository">
+            <ModelSelect provider={agent} value={model} onChange={chooseModel} label="실행할 모델" />
             <ChevronDown size={12} aria-hidden="true" />
           </label>
         )}

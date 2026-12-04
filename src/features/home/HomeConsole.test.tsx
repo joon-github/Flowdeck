@@ -9,12 +9,13 @@ import { HomeConsole } from './HomeConsole'
 const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   create: vi.fn(),
+  models: vi.fn(async () => [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }]),
   shell: vi.fn(),
   select: vi.fn(),
   remember: vi.fn(),
 }))
 
-vi.mock('../../services/tauri/failover', () => ({ failoverApi: { settings: mocks.settings, create: mocks.create } }))
+vi.mock('../../services/tauri/failover', () => ({ failoverApi: { settings: mocks.settings, create: mocks.create, models: mocks.models } }))
 vi.mock('../agent-failover/useManagedTasks', () => ({
   rememberManagedTask: mocks.remember, selectManagedTask: mocks.select, setFailoverSettings: () => undefined,
 }))
@@ -51,7 +52,7 @@ it('starts an Auto Agent task in the chosen repository and opens the console', a
   await user.selectOptions(screen.getByRole('combobox', { name: '작업할 저장소' }), 'two')
   await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), '테스트 고쳐줘{Enter}')
 
-  expect(mocks.create).toHaveBeenCalledWith('two', '테스트 고쳐줘', undefined)
+  expect(mocks.create).toHaveBeenCalledWith('two', '테스트 고쳐줘')
   expect(mocks.select).toHaveBeenCalledWith('two', 'task-1')
   expect(onOpenChange).toHaveBeenCalledWith(true)
   expect(localStorage.getItem('flowdeck-home-console-repository')).toBe('two')
@@ -67,8 +68,25 @@ it('passes the selected agent to an immediate request', async () => {
   await user.selectOptions(screen.getByRole('combobox', { name: '실행할 Agent' }), 'codex')
   await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), 'fix{Enter}')
 
-  expect(mocks.create).toHaveBeenCalledWith('one', 'fix', 'codex')
+  expect(mocks.create).toHaveBeenCalledWith('one', 'fix', 'codex', undefined)
   expect(localStorage.getItem('flowdeck-home-console-agent')).toBe('codex')
+})
+
+it('runs the selected agent on the model chosen for it', async () => {
+  const user = userEvent.setup()
+  mocks.settings.mockResolvedValue({ enabled: true, projects: {} })
+  mocks.create.mockResolvedValue({ id: 'task-1', repositoryId: 'one' })
+  setup()
+
+  expect(screen.queryByRole('combobox', { name: '실행할 모델' })).toBeNull()
+  await user.selectOptions(screen.getByRole('combobox', { name: '실행할 Agent' }), 'codex')
+  const model = screen.getByRole('combobox', { name: '실행할 모델' })
+  await screen.findByRole('option', { name: 'GPT-6.2-Astra' })
+  await user.selectOptions(model, 'gpt-6.2-astra')
+  await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), 'fix{Enter}')
+
+  expect(mocks.create).toHaveBeenCalledWith('one', 'fix', 'codex', 'gpt-6.2-astra')
+  expect(localStorage.getItem('flowdeck-home-console-model-codex')).toBe('gpt-6.2-astra')
 })
 
 it('keeps auto agent as failover default', async () => {
@@ -79,7 +97,7 @@ it('keeps auto agent as failover default', async () => {
 
   await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), 'fix{Enter}')
 
-  expect(mocks.create).toHaveBeenCalledWith('one', 'fix', undefined)
+  expect(mocks.create).toHaveBeenCalledWith('one', 'fix')
 })
 
 it('keeps the prompt and asks to enable Auto Agent when it is off for the repository', async () => {

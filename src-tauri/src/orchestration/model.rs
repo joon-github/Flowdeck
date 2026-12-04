@@ -348,6 +348,9 @@ pub struct Task {
     pub process_group: Option<u32>,
     #[serde(default)]
     pub context_requires_review: bool,
+    /// The model chosen for each Agent; a missing entry runs the CLI's own default.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub models: HashMap<Provider, String>,
 }
 
 fn existing_prompt() -> bool {
@@ -355,6 +358,20 @@ fn existing_prompt() -> bool {
 }
 
 impl Task {
+    /// Whether a manual run may continue on `target` under the transfer rules the runner enforces.
+    pub fn can_continue_with(&self, settings: &Settings, target: Provider) -> bool {
+        let switching = self
+            .attempts
+            .last()
+            .is_some_and(|last| last.provider != target);
+        settings.enabled_providers.contains(&target)
+            && self
+                .attempts
+                .iter()
+                .all(|attempt| settings.allows(attempt.provider, target))
+            && (!switching || self.failover_count < super::MAX_SWITCHES)
+    }
+
     pub fn needs_worktree_review(&self, current: &Anchor, confirmed: bool) -> bool {
         self.anchor.as_ref().is_some_and(|previous| previous != current)
             && (!confirmed || self.worktree_review.as_ref() != Some(current))
@@ -373,10 +390,13 @@ impl Task {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Launch {
     pub provider: Option<Provider>,
+    /// Sets the task's model for `provider`, or for the current Agent; empty restores the default.
+    #[serde(default)]
+    pub model: Option<String>,
     pub confirm_worktree: bool,
     pub confirm_context: bool,
     #[serde(default)]
@@ -447,4 +467,22 @@ pub enum OutputKind {
     User,
     Assistant,
     Status,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Model ids reach the CLI as a separate argument; this keeps them to the shapes the CLIs list.
+pub fn valid_model(id: &str) -> bool {
+    (1..=100).contains(&id.len())
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/' | '[' | ']' | '@'))
 }

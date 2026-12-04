@@ -85,7 +85,7 @@ it('shows the active terminal account usage and updates it from the existing usa
     render(<TerminalPanel repositoryId={repositoryId} expanded={false} onToggleExpanded={ignore}
       onRunningChange={ignore} agentCommands={{}} onNotice={ignore} onError={ignore} />)
     await act(async () => { await startTerminal(repositoryId, 'claude', null) })
-    expect((await screen.findByRole('meter', { name: 'Claude Code 사용량' })).getAttribute('aria-valuenow')).toBe('68')
+    expect((await screen.findByRole('meter', { name: 'Claude Code 사용량' })).getAttribute('aria-valuenow')).toBe('23')
 
     await act(async () => { await startTerminal(repositoryId, 'codex', null, true) })
     expect(screen.getByRole('meter', { name: 'Codex 사용량' }).getAttribute('aria-valuenow')).toBe('12')

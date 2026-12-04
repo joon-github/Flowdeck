@@ -22,7 +22,9 @@ use crate::{
 pub use approval::{Approval, ApprovalList};
 pub use images::ImageInput;
 use model::*;
-pub use model::{ActivityPhase, Launch, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState};
+pub use model::{
+    ActivityPhase, Launch, ModelOption, OutputKind, Settings, Stop, Task, TaskStatus, Usage, UsageState,
+};
 pub use store::StoredOutput;
 pub(crate) use monitor::{notify, show as show_notification};
 pub use webhook::{Target as WebhookTarget, send as send_webhook};
@@ -39,6 +41,7 @@ use uuid::Uuid;
 
 const MAX_ATTEMPTS: usize = 6;
 const MAX_SWITCHES: usize = 2;
+const MODEL_LIST_TTL: u64 = 10 * 60 * 1000;
 
 pub struct Manager {
     directory: PathBuf,
@@ -48,6 +51,7 @@ pub struct Manager {
     usage_refresh_due: Notify,
     chat_updates: watch::Sender<u64>,
     live_previews: Mutex<HashMap<String, (String, String)>>,
+    model_lists: Mutex<HashMap<Provider, (u64, Vec<ModelOption>)>>,
 }
 
 struct Inner {
@@ -89,6 +93,7 @@ impl Manager {
             usage_refresh_due: Notify::new(),
             chat_updates: watch::channel(0).0,
             live_previews: Mutex::default(),
+            model_lists: Mutex::default(),
             inner: Mutex::new(Inner {
                 journal,
                 jobs: HashMap::new(),
@@ -160,6 +165,23 @@ impl Manager {
         path: &OsStr,
     ) -> Result<Vec<Usage>, String> {
         self.refresh(app, &self.directory, path, true).await
+    }
+
+    /// The models an Agent CLI offers, kept for a while since listing starts the CLI.
+    pub async fn models(&self, provider: Provider, path: &OsStr) -> Result<Vec<ModelOption>, String> {
+        if let Some((listed_at, models)) = self.model_lists.lock().unwrap().get(&provider)
+            && timestamp().saturating_sub(*listed_at) < MODEL_LIST_TTL
+        {
+            return Ok(models.clone());
+        }
+        let models = usage::models(provider, &self.directory, path)
+            .await
+            .ok_or("Agent CLI에서 모델 목록을 가져오지 못했습니다. 설치와 로그인을 확인하세요.")?;
+        self.model_lists
+            .lock()
+            .unwrap()
+            .insert(provider, (timestamp(), models.clone()));
+        Ok(models)
     }
 
     fn cache_windows(
@@ -525,6 +547,7 @@ impl Manager {
                 worktree_review: None,
                 process_group: None,
                 context_requires_review: false,
+                models: HashMap::new(),
             };
             data.tasks.push(task.clone());
             Ok(task)
@@ -676,6 +699,9 @@ impl Manager {
         }
         if task.context_requires_review && !launch.confirm_context {
             return Err("민감정보를 가린 컨텍스트를 확인하고 전송을 승인하세요.".into());
+        }
+        if let Some(model) = launch.model.as_deref() {
+            choose_model(task, launch.provider, model)?;
         }
         let directory = store::task_dir(&self.directory, id)?;
         let previous_attachments = task.attachment_set;
@@ -1210,6 +1236,21 @@ fn find_mut<'a>(tasks: &'a mut [Task], repository: &str, id: &str) -> Result<&'a
         .iter_mut()
         .find(|task| task.id == id && task.repository_id == repository)
         .ok_or_else(|| "이 프로젝트에서 해당 작업을 찾을 수 없습니다.".into())
+}
+
+fn choose_model(task: &mut Task, provider: Option<Provider>, model: &str) -> Result<(), String> {
+    let provider = provider
+        .or_else(|| task.attempts.last().map(|attempt| attempt.provider))
+        .or(task.initial_provider)
+        .ok_or("모델을 고르려면 먼저 Agent를 선택하세요.")?;
+    if model.is_empty() {
+        task.models.remove(&provider);
+    } else if valid_model(model) {
+        task.models.insert(provider, model.to_owned());
+    } else {
+        return Err("모델 이름을 확인하세요.".into());
+    }
+    Ok(())
 }
 
 fn bump(task: &mut Task) {

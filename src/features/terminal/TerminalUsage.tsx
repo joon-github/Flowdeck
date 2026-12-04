@@ -17,16 +17,23 @@ function usagePercent(used: number | null) {
   return used !== null && Number.isFinite(used) ? Math.min(100, Math.max(0, used)) : null
 }
 
+// The header follows the short session window; weekly limits stay in the usage dashboard.
+const shortWindows = new Set(['five_hour', 'codex/primary'])
+
 function accountQuota(status: AgentUsage | undefined, now: number) {
   if (!status) return
-  let current: { used: number; label: string } | undefined
+  let current: { used: number; label: string; short: boolean } | undefined
   for (const window of status.windows ?? []) {
     const shared = status.provider === 'codex' ? window.id.startsWith('codex/') : window.modelId === null
     if (!shared || (window.resetAt !== null && window.resetAt <= now)) continue
     const used = usagePercent(window.usedPercent)
-    if (used !== null && (!current || used > current.used)) current = { used, label: window.label }
+    if (used === null) continue
+    const short = shortWindows.has(window.id)
+    if (!current || (short && !current.short) || (short === current.short && used > current.used)) {
+      current = { used, label: window.label, short }
+    }
   }
-  if (current) return current
+  if (current) return { used: current.used, label: current.label }
 
   if (status.limitScope !== 'account' || (status.resetAt !== null && status.resetAt <= now)) return
   const used = usagePercent(status.usedPercent ?? (status.remainingPercent === null ? null : 100 - status.remainingPercent))

@@ -513,6 +513,7 @@ fn task(root: &Path) -> Task {
         worktree_review: None,
         process_group: None,
         context_requires_review: false,
+        models: HashMap::new(),
     }
 }
 
@@ -820,6 +821,7 @@ async fn structured_processes_capture_exact_sessions_and_stop_before_handoff() {
             prompt: &prompt,
             session: None,
             images: &[],
+            model: None,
         }
     };
     for (provider, script) in [
@@ -897,6 +899,7 @@ async fn a_completed_agent_cleans_up_helpers_it_leaves_running() {
         prompt: &prompt,
         session: None,
         images: &[],
+        model: None,
     }
     .execute(
         rx,
@@ -1029,6 +1032,7 @@ async fn launch_rejected_before_the_gate_does_not_execute_the_agent() {
         prompt: &prompt,
         session: None,
         images: &[],
+        model: None,
     }
     .execute(
         rx,
@@ -1083,6 +1087,7 @@ while :; do sleep 1; done
         prompt: &prompt,
         session: None,
         images: &[],
+        model: None,
     }
     .execute(
         receiver,
@@ -1518,6 +1523,7 @@ async fn wire_permissions_pause_the_running_cli_until_the_original_request_is_an
                 prompt: &prompt,
                 session: None,
                 images: &[],
+                model: None,
             }
             .run(
                 rx,
@@ -1579,6 +1585,7 @@ exit 0
         prompt: &prompt,
         session: None,
         images: &[],
+        model: None,
     };
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(4),
@@ -1720,4 +1727,132 @@ fn repository_roots_must_be_a_few_distinct_absolute_folders() {
     }
     let many: Vec<_> = (0..=8).map(|index| format!("/root{index}")).collect();
     assert!(with(&many.iter().map(String::as_str).collect::<Vec<_>>()).is_err());
+}
+
+#[test]
+fn codex_threads_start_and_resume_on_the_chosen_model() {
+    use super::protocol::Protocol;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    for (session, method, params) in [
+        (None, "thread/start", json!({"model":"gpt-6.2-astra"})),
+        (
+            Some("session-id"),
+            "thread/resume",
+            json!({"threadId":"session-id","excludeTurns":true,"model":"gpt-6.2-astra"}),
+        ),
+    ] {
+        let mut protocol = Protocol::new(Provider::Codex, &root, "fixture".into(), session)
+            .with_model(Some("gpt-6.2-astra"));
+        let init = protocol.receive(&json!({"id":"gw-initialize","result":{}}), &mut Observation::default());
+        assert_eq!(init.messages[1]["method"], method);
+        assert_eq!(init.messages[1]["params"], params);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn print_mode_agents_receive_the_chosen_model_as_an_argument() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("fake-agent");
+    let prompt = dir.path().join("prompt.txt");
+    fs::write(&prompt, "fixture\n").unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for (provider, expected, done) in [
+        (
+            Provider::Claude,
+            "-p --verbose --output-format stream-json --model opus",
+            r#"'{"type":"system","subtype":"init","session_id":"s"}' '{"type":"result","subtype":"success","is_error":false}'"#,
+        ),
+        (
+            Provider::Codex,
+            "exec --model gpt-6.2-astra --json --color never -",
+            r#"'{"type":"thread.started","thread_id":"s"}' '{"type":"turn.completed"}'"#,
+        ),
+        (
+            Provider::Cursor,
+            "-p --output-format stream-json --model composer-2.5",
+            r#"'{"type":"system","subtype":"init","session_id":"s"}' '{"type":"result","subtype":"success","is_error":false}'"#,
+        ),
+    ] {
+        let model = expected.rsplit("--model ").next().unwrap().split(' ').next().unwrap();
+        fs::write(
+            &executable,
+            format!("#!/bin/sh\nIFS= read -r prompt\n[ \"$*\" = \"{expected}\" ] || exit 22\nprintf '%s\\n' {done}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let (_tx, rx) = watch::channel(Stop::KeepRunning);
+        let result = process::Run {
+            provider,
+            program: executable.as_os_str(),
+            root: dir.path(),
+            path: &path,
+            prompt: &prompt,
+            session: None,
+            images: &[],
+            model: Some(model),
+        }
+        .execute(rx, |_, gate| gate().map_err(|error| error.to_string()), |_, _, _, _| {})
+        .await
+        .unwrap();
+        assert!(result.status.success(), "{provider:?} got unexpected arguments");
+    }
+}
+
+#[test]
+fn model_lists_follow_each_cli_and_skip_defaults_and_unsafe_ids() {
+    use super::usage::{claude_models, codex_models, cursor_models};
+    let claude = claude_models(&json!({"models":[
+        {"value":"default","displayName":"Default (recommended)"},
+        {"value":"opus","displayName":"Opus 5.5","description":"For complex work"},
+        {"value":"--danger","displayName":"Bad"}
+    ]}));
+    assert_eq!(claude, vec![ModelOption {
+        id: "opus".into(), label: "Opus 5.5".into(), description: Some("For complex work".into()),
+    }]);
+    let codex = codex_models(&json!({"data":[
+        {"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","hidden":false},
+        {"id":"secret","model":"secret","displayName":"Hidden","hidden":true}
+    ]}));
+    assert_eq!(codex.iter().map(|model| model.label.as_str()).collect::<Vec<_>>(), ["GPT-6.2-Sol"]);
+    let cursor = cursor_models("You are logged in.\n\nDefault model: default\n\nAvailable models:\n  * default (default)\n  - grok-4.7\n  - claude-opus-5-5 (current)\n");
+    assert_eq!(cursor.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["grok-4.7", "claude-opus-5-5"]);
+    assert!(valid_model("claude-sonnet-4-5[1m]") && !valid_model("-m") && !valid_model("a b") && !valid_model(""));
+}
+
+#[test]
+fn a_chosen_model_belongs_to_the_agent_that_runs_it() {
+    let mut task = task_fixture_for_models();
+    super::choose_model(&mut task, None, "opus").unwrap();
+    assert_eq!(task.models.get(&Provider::Claude).map(String::as_str), Some("opus"));
+    super::choose_model(&mut task, Some(Provider::Codex), "gpt-6.2-sol").unwrap();
+    assert_eq!(task.models.len(), 2);
+    super::choose_model(&mut task, None, "").unwrap();
+    assert!(!task.models.contains_key(&Provider::Claude), "empty restores the CLI default");
+    assert!(super::choose_model(&mut task, None, "--help").is_err());
+    task.initial_provider = None;
+    assert!(super::choose_model(&mut task, None, "opus").is_err(), "an automatic task has no Agent yet");
+}
+
+fn task_fixture_for_models() -> Task {
+    serde_json::from_value(json!({
+        "id":"task", "repositoryId":"repo", "worktreePath":"/tmp/repo", "title":"Build",
+        "status":"completed", "attempts":[], "failoverCount":0, "autoFailoverEnabled":false,
+        "message":null, "createdAt":0, "updatedAt":1, "revision":1, "anchor":null,
+        "processGroup":null, "initialProvider":"claude"
+    }))
+    .unwrap()
+}
+
+#[test]
+fn an_auto_agent_task_takes_its_model_for_the_agent_that_ran() {
+    let mut task = task_fixture_for_models();
+    task.initial_provider = None;
+    task.attempts = serde_json::from_value(json!([{"id":"a", "turn":0, "provider":"codex",
+        "sessionId":null, "startedAt":0, "endedAt":1, "outcome":"completed", "handoffId":null}]))
+    .unwrap();
+    super::choose_model(&mut task, None, "gpt-6.2-astra").unwrap();
+    assert_eq!(task.models.get(&Provider::Codex).map(String::as_str), Some("gpt-6.2-astra"));
 }

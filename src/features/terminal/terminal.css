@@ -819,6 +819,23 @@ button.gw-terminal-dock-handle:active { cursor: grabbing; }
   background: var(--gw-terminal-chrome);
   color: var(--gw-terminal-fg);
 }
+/* Stretches with the prompt so the row keeps one height as the text grows. */
+.gw-terminal-model-choice {
+  flex: 0 1 auto;
+  align-self: stretch;
+  min-width: 120px;
+  max-width: 220px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--gw-terminal-bg);
+  color: var(--gw-terminal-fg);
+  font: inherit;
+  font-size: var(--gw-terminal-agent-text-size);
+  text-overflow: ellipsis;
+}
+.gw-terminal-model-choice:focus-visible { border-color: var(--accent); outline: none; }
 .gw-terminal-prompt-images {
   display: flex;
   flex-wrap: wrap;

@@ -106,6 +106,13 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err("저장소를 추가할 수 없습니다.".to_owned()) })
     }
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String>;
+    fn models<'a>(
+        &'a self,
+        _provider: crate::context::AgentProvider,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>>
+    {
+        Box::pin(async { Err("모델 목록을 가져올 수 없습니다.".to_owned()) })
+    }
     fn terminals(&self) -> Option<&MobileTerminals> {
         None
     }
@@ -158,6 +165,14 @@ impl Backend for AppHandle {
 
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String> {
         tasks::delete_task(self, request)
+    }
+
+    fn models<'a>(
+        &'a self,
+        provider: crate::context::AgentProvider,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>>
+    {
+        Box::pin(async move { serializable(tasks::models(self, provider).await?) })
     }
 
     fn terminals(&self) -> Option<&MobileTerminals> {
@@ -352,6 +367,20 @@ async fn route(
                     ));
                 }
             }
+        }
+        (&Method::GET, "/api/models") => {
+            let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
+            url.set_query(parts.uri.query());
+            let provider = url
+                .query_pairs()
+                .find(|(key, _)| key == "provider")
+                .and_then(|(_, value)| serde_json::from_value(json!(value)).ok())
+                .ok_or_else(|| WebError::new(StatusCode::BAD_REQUEST, "Agent를 확인하세요."))?;
+            let models = backend.models(provider).await.map_err(agent_error)?;
+            if !access.lock().unwrap().authenticated(&browser, token) {
+                return Err(WebError::unauthorized());
+            }
+            Ok(json_response(StatusCode::OK, json!({ "models": models })))
         }
         (&Method::POST, "/api/respond") => {
             let input: ResponseRequest = read_json(&parts.headers, body).await?;

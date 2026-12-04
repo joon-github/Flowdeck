@@ -258,12 +258,14 @@ fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary 
         title: "Task".into(),
         status,
         provider: None,
+        model: None,
         updated_at,
         can_followup: false,
         can_delete: true,
         notice: None,
         can_resume: false,
         worktree_change: None,
+        agents: Vec::new(),
     }
 }
 
@@ -365,19 +367,20 @@ fn a_stopped_task_tells_the_phone_why_with_local_paths_masked() {
         .unwrap()
     };
     let changed = "브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.";
-    let summary = to_value(summarize_task(&task("awaiting_user", changed), &repository, true, true)).unwrap();
+    let summary = to_value(summarize_task(&task("awaiting_user", changed), &repository, &Settings::default(), true, true)).unwrap();
     assert_eq!(summary["notice"], changed);
 
     let failed = to_value(summarize_task(
         &task("failed", "실행 실패: /home/name/project/src/main.rs token=abc123"),
         &repository,
+        &Settings::default(),
         true,
         true,
     ))
     .unwrap();
     assert_eq!(failed["notice"], "실행 실패: [작업 경로]/src/main.rs [redacted]");
 
-    let running = to_value(summarize_task(&task("running", "진행 중"), &repository, true, true)).unwrap();
+    let running = to_value(summarize_task(&task("running", "진행 중"), &repository, &Settings::default(), true, true)).unwrap();
     assert!(running.get("notice").is_none());
 }
 
@@ -405,7 +408,7 @@ fn a_task_waiting_on_a_changed_head_can_be_resumed_from_the_phone_after_review()
         value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
     };
-    let summary = to_value(summarize_task(&task(json!({})), &repository, true, true)).unwrap();
+    let summary = to_value(summarize_task(&task(json!({})), &repository, &Settings::default(), true, true)).unwrap();
     assert_eq!(summary["canResume"], true);
     assert_eq!(
         summary["worktreeChange"],
@@ -421,12 +424,64 @@ fn a_task_waiting_on_a_changed_head_can_be_resumed_from_the_phone_after_review()
     );
     assert!(check_resume(&task(json!({})), &repository, true, true).is_err());
     assert!(check_resume(&task(json!({"worktreeReview":null})), &repository, false, false).is_ok());
-    let busy = to_value(summarize_task(&task(json!({})), &repository, false, true)).unwrap();
+    let busy = to_value(summarize_task(&task(json!({})), &repository, &Settings::default(), false, true)).unwrap();
     assert_eq!(busy["canResume"], false, "not while the checkout is in use");
 
     let request: PromptRequest = serde_json::from_value(
         json!({"kind":"resume","repositoryId":"repo","taskId":"task","confirmWorktree":true}),
     )
     .unwrap();
-    assert!(matches!(request, PromptRequest::Resume { confirm_worktree: true, prompt: None, .. }));
+    assert!(matches!(request, PromptRequest::Resume { confirm_worktree: true, prompt: None, provider: None, .. }));
+}
+
+#[test]
+fn the_phone_can_continue_a_conversation_on_another_agent_only_where_transfers_allow() {
+    let root = std::path::PathBuf::from("/home/name/project");
+    let repository = Repository {
+        id: "repo".into(),
+        name: "Project".into(),
+        path: root.clone(),
+        root_path: root.clone(),
+        git_dir: root.join(".git"),
+        common_git_dir: root.join(".git"),
+        created_at: 0,
+        last_opened_at: 0,
+    };
+    let task = |failover_count: usize| -> Task {
+        serde_json::from_value(json!({
+            "id":"task", "repositoryId":"repo", "worktreePath":root, "title":"Build",
+            "status":"completed", "failoverCount":failover_count, "autoFailoverEnabled":false,
+            "createdAt":0, "updatedAt":1, "revision":1,
+            "attempts":[{"id":"a", "turn":0, "provider":"claude", "sessionId":null,
+                "startedAt":0, "endedAt":1, "outcome":"completed", "handoffId":null}]
+        }))
+        .unwrap()
+    };
+    let mut settings: Settings = serde_json::from_value(json!({
+        "enabled":true, "enabledProviders":["claude", "codex"],
+        "transfers":[{"source":"claude", "target":"codex", "allowed":true}]
+    }))
+    .unwrap();
+    let summary = to_value(summarize_task(&task(0), &repository, &settings, true, true)).unwrap();
+    assert_eq!(summary["agents"], json!(["claude", "codex"]));
+    assert!(summary.get("model").is_none());
+    let mut chosen = task(0);
+    chosen.models.insert(AgentProvider::Codex, "gpt-6.2-sol".into());
+    chosen.models.insert(AgentProvider::Claude, "opus".into());
+    let summary = to_value(summarize_task(&chosen, &repository, &settings, true, true)).unwrap();
+    assert_eq!(summary["model"], "opus", "the model of the Agent that ran last");
+    assert!(check_agent(&task(0), &settings, Some(AgentProvider::Codex)).is_ok());
+    assert!(check_agent(&task(0), &settings, Some(AgentProvider::Cursor)).is_err(), "not enabled");
+    assert!(check_agent(&task(2), &settings, Some(AgentProvider::Codex)).is_err(), "switch limit");
+    assert!(check_agent(&task(2), &settings, Some(AgentProvider::Claude)).is_ok());
+    settings.transfers.clear();
+    assert!(check_agent(&task(0), &settings, Some(AgentProvider::Codex)).is_err(), "transfer not allowed");
+    let busy = to_value(summarize_task(&task(0), &repository, &settings, false, true)).unwrap();
+    assert!(busy.get("agents").is_none());
+
+    let request: PromptRequest = serde_json::from_value(
+        json!({"kind":"followup","repositoryId":"repo","taskId":"task","prompt":"go","provider":"codex"}),
+    )
+    .unwrap();
+    assert!(matches!(request, PromptRequest::Followup { provider: Some(AgentProvider::Codex), .. }));
 }

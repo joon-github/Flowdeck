@@ -18,6 +18,7 @@ pub(super) struct Protocol {
     prompt: String,
     images: Vec<Value>,
     session: Option<String>,
+    model: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
     items: HashMap<String, Value>,
@@ -51,6 +52,7 @@ impl Protocol {
             prompt,
             images: Vec::new(),
             session: session.map(str::to_owned),
+            model: None,
             thread: None,
             turn: None,
             items: HashMap::new(),
@@ -58,6 +60,11 @@ impl Protocol {
             live_text: String::new(),
             live_item: None,
         }
+    }
+
+    pub fn with_model(mut self, model: Option<&str>) -> Self {
+        self.model = model.map(str::to_owned);
+        self
     }
 
     pub fn with_images(mut self, images: &[ImageInput]) -> Self {
@@ -245,10 +252,13 @@ impl Protocol {
                     Provider::Codex => {
                         update.messages.push(json!({"method":"initialized"}));
                         // Codex can treat an explicit cwd as a workspace trust decision.
-                        let (method, params) = self.session.as_ref().map_or_else(
+                        let (method, mut params) = self.session.as_ref().map_or_else(
                             || ("thread/start", json!({})),
                             |id| ("thread/resume", json!({"threadId":id,"excludeTurns":true})),
                         );
+                        if let Some(model) = &self.model {
+                            params["model"] = json!(model);
+                        }
                         update
                             .messages
                             .push(rpc(self.provider, SESSION, method, params));

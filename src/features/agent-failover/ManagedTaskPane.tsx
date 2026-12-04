@@ -7,6 +7,7 @@ import { failoverApi, providers } from '../../services/tauri/failover'
 import type { AgentUsage, FailoverSettings, ManagedTask, Provider, TaskActivity, WorktreeRef } from '../../services/tauri/failover'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { AgentRequest } from './AgentRequest'
+import { ModelSelect } from './ModelSelect'
 import { activityLabel, interactiveResume, providerLabel, runningTask, taskLabel, usageLabel } from './model'
 import { ProviderLabel } from './ProviderIcon'
 import { imageDraftError, imageTypes, PromptImage, readImage } from './PromptImages'
@@ -38,6 +39,7 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
   const approvals = useApprovals(repositoryId, id)
   const [pending, setPending] = useState(false)
   const [selection, setSelection] = useState<Provider | ''>('')
+  const [modelSelection, setModelSelection] = useState<string | null>(null)
   const followup = useTaskPrompt(id)
   const images = useTaskImages(id)
   const [imageError, setImageError] = useState('')
@@ -75,6 +77,11 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
     return { provider, reason: blocked ? transferRequired : null }
   })
   const target = choices.some(({ provider, reason }) => provider === selection && !reason) ? selection : ''
+  // The model belongs to the Agent the next run uses, as the backend applies it.
+  const modelProvider = target || source || task.initialProvider
+  const savedModel = modelProvider ? task.models?.[modelProvider] ?? '' : ''
+  const model = modelSelection ?? savedModel
+  const modelChange = modelProvider && modelSelection !== null && modelSelection !== savedModel ? { model: modelSelection } : {}
   const needsTransfer = choices.some(({ reason }) => reason === transferRequired)
 
   function addImages(files: File[]) {
@@ -108,13 +115,14 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
     const uploads = await Promise.all(images.map(readImage))
     remember(await failoverApi.resume(repositoryId, id, {
       provider: target || undefined, confirmContext, confirmWorktree: reviewingWorktree,
-      ...(omitSavedImages && { omitSavedImages: true }),
+      ...(omitSavedImages && { omitSavedImages: true }), ...modelChange,
     }, followup, uploads))
     setTaskPrompt(id, '', followup)
     updateTaskImages(id, (current) => current.filter((file) => !images.includes(file)))
     setImageError('')
     setOmitSavedImages(false)
     setSelection('')
+    setModelSelection(null)
     setConfirmContext(false)
   })
 
@@ -151,7 +159,10 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
               {!finished && (
                 <section className="gw-terminal-tool-section">
                   <label className="gw-terminal-agent-choice">Agent 선택
-                    <select value={target} onChange={(event) => setSelection(event.target.value as Provider | '')}>
+                    <select value={target} onChange={(event) => {
+                      setSelection(event.target.value as Provider | '')
+                      setModelSelection(null)
+                    }}>
                       <option value="">{running ? '전환할 Agent 선택' : source ? `${providerLabel[source]}에서 계속` : '우선순위에 따라 선택'}</option>
                       {choices.map(({ provider, reason }) => (
                         <option key={provider} value={provider} disabled={Boolean(reason)}>
@@ -322,6 +333,10 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
                   event.preventDefault()
                   if (canSend && !needsWorktreeReview) event.currentTarget.form?.requestSubmit()
                 }} />
+              {!running && modelProvider && (
+                <ModelSelect className="gw-terminal-model-choice" provider={modelProvider} value={model}
+                  onChange={setModelSelection} disabled={pending} />
+              )}
               <button type="submit" disabled={!canSend}>
                 {waiting ? <Play size={14} aria-hidden="true" /> : !running && <Send size={14} aria-hidden="true" />}
                 {submitLabel}

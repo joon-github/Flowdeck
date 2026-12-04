@@ -682,3 +682,202 @@ it('sends a typed message along when resuming a stopped task', async () => {
   }))
   expect(await screen.findByText('테스트부터 다시 실행해줘')).toBeTruthy()
 })
+
+it('keeps the conversation panel open when it is reopened after a timed close', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [task], requests: [] })
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 작업 검토' }))
+  const sheet = document.getElementById('task-sheet')
+  const animationEnd = (animationName) => sheet.dispatchEvent(Object.assign(new Event('animationend'), { animationName }))
+
+  fireEvent.click(screen.getByRole('button', { name: '대화 목록' }))
+  fireEvent.click(sheet, { clientX: 0, clientY: 0 })
+  expect(sheet.open, 'a tap on the panel padding is not the backdrop').toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: '대화 목록 닫기' }))
+  expect(sheet.classList.contains('closing')).toBe(true)
+  await waitFor(() => expect(sheet.open).toBe(false))
+
+  fireEvent.click(screen.getByRole('button', { name: '대화 목록' }))
+  animationEnd('panel-in')
+  expect(sheet.open, 'the opening animation does not close the panel').toBe(true)
+  fireEvent.click(sheet, { clientX: 900, clientY: 10 })
+  expect(sheet.classList.contains('closing')).toBe(true)
+  animationEnd('panel-out')
+  expect(sheet.open).toBe(false)
+})
+
+it('opens copy and edit actions when a message is held', async () => {
+  const done = { ...task, title: '완료한 작업', status: 'completed', canFollowup: true }
+  const writeText = vi.fn(async () => undefined)
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }))
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url.startsWith('/api/output?')) {
+      if (url.includes('since=')) return new Promise(() => {})
+      return json({
+        revision: 'a111111111111111', task: done,
+        entries: [{ kind: 'user', text: '테스트 실행해줘' }, { kind: 'assistant', text: '모두 **통과**했습니다.' }],
+      })
+    }
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  const answer = await screen.findByText('통과')
+  const sheet = document.getElementById('message-sheet')
+  const hold = async (node) => {
+    node.dispatchEvent(Object.assign(new Event('touchstart', { bubbles: true }), { touches: [{ clientX: 10, clientY: 10 }] }))
+    await waitFor(() => expect(sheet.open).toBe(true), { timeout: 1000 })
+    node.dispatchEvent(Object.assign(new Event('touchend', { bubbles: true, cancelable: true }), { touches: [] }))
+  }
+
+  await hold(answer)
+  const actions = within(sheet)
+  expect(actions.getByRole('heading', { name: 'Agent 응답' })).toBeTruthy()
+  expect(actions.queryByRole('button', { name: '수정하기' })).toBeNull()
+  fireEvent.click(actions.getByRole('button', { name: '복사하기' }))
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith('모두 **통과**했습니다.'))
+  await actions.findByText('복사했습니다.')
+  await waitFor(() => expect(sheet.open).toBe(false))
+
+  const scroll = document.querySelector('.message-user')
+  scroll.dispatchEvent(Object.assign(new Event('touchstart', { bubbles: true }), { touches: [{ clientX: 10, clientY: 10 }] }))
+  scroll.dispatchEvent(Object.assign(new Event('touchmove', { bubbles: true }), { touches: [{ clientX: 10, clientY: 60 }] }))
+  await new Promise((resolve) => setTimeout(resolve, 520))
+  expect(sheet.open, 'scrolling over a message does not open the actions').toBe(false)
+
+  await hold(screen.getByText('테스트 실행해줘'))
+  expect(actions.getByRole('heading', { name: '내 메시지' })).toBeTruthy()
+  fireEvent.click(actions.getByRole('button', { name: '수정하기' }))
+  expect(sheet.open).toBe(false)
+  const prompt = screen.getByRole('textbox', { name: '프롬프트' })
+  expect(prompt.value).toBe('테스트 실행해줘')
+  expect(document.activeElement).toBe(prompt)
+  expect(screen.getByRole('button', { name: '프롬프트 보내기' }).disabled).toBe(false)
+})
+
+it('continues a conversation on another Agent chosen in the composer', async () => {
+  const done = { ...task, title: '완료한 작업', status: 'completed', provider: 'claude', canFollowup: true, agents: ['claude', 'codex'] }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: done.id, repositoryId: done.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  const agent = screen.getByRole('combobox', { name: 'Agent' })
+  expect([...agent.options].map((option) => option.textContent)).toEqual(['Claude Code · 현재', 'Codex'])
+  expect(agent.value).toBe('claude')
+  const prompt = screen.getByRole('textbox', { name: '프롬프트' })
+
+  fireEvent.input(prompt, { target: { value: '같은 Agent로 계속' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenLastCalledWith({
+    kind: 'followup', repositoryId: done.repositoryId, taskId: done.id, prompt: '같은 Agent로 계속',
+  }))
+})
+
+it('sends the chosen Agent with a follow-up', async () => {
+  const done = { ...task, title: '완료한 작업', status: 'completed', provider: 'claude', canFollowup: true, agents: ['claude', 'codex'] }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: done.id, repositoryId: done.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  fireEvent.change(screen.getByRole('combobox', { name: 'Agent' }), { target: { value: 'codex' } })
+  fireEvent.input(screen.getByRole('textbox', { name: '프롬프트' }), { target: { value: 'Codex로 이어서' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'followup', repositoryId: done.repositoryId, taskId: done.id, prompt: 'Codex로 이어서', provider: 'codex',
+  }))
+  await waitFor(() => expect(document.getElementById('agent-context').textContent).toBe('Flowdeck / Codex'))
+})
+
+it('starts a new task on the model chosen for the selected Agent', async () => {
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({
+      tasks: [], requests: [], projects: [{ id: 'workspace', name: 'Flowdeck' }], enabledProviders: ['codex'],
+    })
+    if (url === '/api/models?provider=codex') return json({ models: [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: 'new-task' })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '새 작업' }))
+  expect(screen.queryByRole('combobox', { name: '모델' })).toBeNull()
+  fireEvent.change(screen.getByRole('combobox', { name: 'Agent' }), { target: { value: 'codex' } })
+  await screen.findByRole('option', { name: 'GPT-6.2-Astra' })
+  fireEvent.change(screen.getByRole('combobox', { name: '모델' }), { target: { value: 'gpt-6.2-astra' } })
+  fireEvent.input(screen.getByRole('textbox', { name: '프롬프트' }), { target: { value: '리팩터링' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'new', repositoryId: 'workspace', provider: 'codex', prompt: '리팩터링', model: 'gpt-6.2-astra',
+  }))
+})
+
+it('changes the model of a conversation only when another one is chosen', async () => {
+  const done = { ...task, title: '완료한 작업', status: 'completed', provider: 'claude', model: 'sonnet', canFollowup: true, agents: ['claude'] }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url === '/api/models?provider=claude') return json({ models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5.5' }] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: done.id, repositoryId: done.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  await screen.findByRole('option', { name: 'Opus 5.5' })
+  expect(screen.queryByRole('combobox', { name: 'Agent' }), 'one Agent needs no switch').toBeNull()
+  const model = screen.getByRole('combobox', { name: '모델' })
+  expect(model.value).toBe('sonnet')
+  const prompt = screen.getByRole('textbox', { name: '프롬프트' })
+
+  fireEvent.input(prompt, { target: { value: '계속' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenLastCalledWith({
+    kind: 'followup', repositoryId: done.repositoryId, taskId: done.id, prompt: '계속',
+  }))
+})
+
+it('sends the chosen model with a follow-up', async () => {
+  const done = { ...task, title: '완료한 작업', status: 'completed', provider: 'claude', model: 'sonnet', canFollowup: true, agents: ['claude'] }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url === '/api/models?provider=claude') return json({ models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5.5' }] })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: done.id, repositoryId: done.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료한 작업' }))
+  await screen.findByRole('option', { name: 'Opus 5.5' })
+  fireEvent.change(screen.getByRole('combobox', { name: '모델' }), { target: { value: 'opus' } })
+  fireEvent.input(screen.getByRole('textbox', { name: '프롬프트' }), { target: { value: 'Opus로' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'followup', repositoryId: done.repositoryId, taskId: done.id, prompt: 'Opus로', model: 'opus',
+  }))
+})

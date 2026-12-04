@@ -19,6 +19,12 @@
   const promptAgent = byId('prompt-agent')
   const promptText = byId('prompt-text')
   const promptSend = byId('prompt-send')
+  const promptSwitch = byId('prompt-switch')
+  const promptSwitchField = byId('prompt-switch-field')
+  const promptRun = byId('prompt-run')
+  const promptModel = byId('prompt-model')
+  const promptNewModel = byId('prompt-new-model')
+  const modelLists = new Map()
   const promptError = byId('prompt-error')
   const home = byId('home-view')
   const agent = byId('agent-view')
@@ -37,6 +43,10 @@
   const deleteCancel = byId('delete-cancel')
   const deleteSubmit = byId('delete-submit')
   const deleteError = byId('delete-error')
+  const messageSheet = byId('message-sheet')
+  const messageEdit = byId('message-edit')
+  const messageStatus = byId('message-sheet-status')
+  const messageEntries = new WeakMap()
   const terminal = window.FlowdeckTerminal?.create({ api, onUnauthorized: () => sessionExpired() })
   const push = window.FlowdeckPush?.create({ api, onUnauthorized: () => sessionExpired() })
   const preview = window.FlowdeckPreview?.create({ api, onUnauthorized: () => sessionExpired() })
@@ -95,6 +105,9 @@
   let deleteTrigger
   let deletingTask = false
   let sheetTaskSignature = ''
+  let switchKey = ''
+  let modelChoice = null
+  let messageTarget
   const chatLocationKey = 'flowdeck-mobile-chat'
   let linkedCode = null
   if (location.hash.startsWith('#pair=')) {
@@ -166,6 +179,9 @@
     push?.reset()
     preview?.reset()
     closeSheet()
+    closeMessageSheet()
+    resetAgentSwitch()
+    modelLists.clear()
     sheetTasks.replaceChildren()
     sheetTaskSignature = ''
     screen = 'home'
@@ -229,6 +245,8 @@
     }
     const task = selectedTask()
     const available = promptTarget ? task?.canFollowup || task?.canResume : projects.length > 0
+    renderAgentSwitch(task, available)
+    renderNewModel()
     byId('prompt-new').hidden = !promptTarget
     byId('prompt-new').disabled = sendingPrompt
     byId('prompt-settings').hidden = Boolean(promptTarget)
@@ -250,6 +268,90 @@
     promptText.style.height = Math.max(44, Math.min(144, promptText.scrollHeight)) + 'px'
     promptSend.disabled = !available || sendingPrompt || (!promptTarget && !promptProject.value) || !promptText.value.trim()
     promptSend.setAttribute('aria-label', sendingPrompt ? '프롬프트 보내는 중' : '프롬프트 보내기')
+  }
+
+  // A finished or stopped conversation can continue on another Agent the PC's transfer rules allow.
+  function renderAgentSwitch(task, available) {
+    const agents = promptTarget && available && Array.isArray(task?.agents)
+      ? task.agents.filter((id) => providers.has(id)) : []
+    const current = task?.provider
+    const key = JSON.stringify([agents, current])
+    if (switchKey !== key) {
+      const previous = promptSwitch.value
+      promptSwitch.replaceChildren(...agents.map((id) =>
+        new Option(id === current ? `${providers.get(id)} · 현재` : providers.get(id), id)))
+      promptSwitch.value = agents.includes(previous) ? previous : agents.includes(current) ? current : agents[0] ?? ''
+      switchKey = key
+    }
+    promptSwitchField.hidden = !agents.some((id) => id !== current)
+    promptSwitch.disabled = sendingPrompt
+    const provider = runningAgent(task)
+    promptRun.hidden = !agents.length || !provider
+    if (!promptRun.hidden) {
+      fillModels(promptModel, provider, modelChoice ?? savedModel(task, provider))
+      promptModel.disabled = sendingPrompt
+    }
+  }
+
+  function resetAgentSwitch() {
+    promptSwitch.replaceChildren()
+    switchKey = ''
+    modelChoice = null
+  }
+
+  function chosenAgent() {
+    const value = promptSwitch.value
+    return !promptSwitchField.hidden && value && value !== selectedTask()?.provider ? value : undefined
+  }
+
+  const runningAgent = (task) => chosenAgent() ?? task?.provider
+  // The phone only knows the model of the Agent that ran last; another Agent starts on its default.
+  const savedModel = (task, provider) => provider && provider === task?.provider ? task?.model ?? '' : ''
+
+  function chosenModel(task) {
+    if (promptRun.hidden || modelChoice === null) return undefined
+    return modelChoice !== savedModel(task, runningAgent(task)) ? modelChoice : undefined
+  }
+
+  // Listing starts the Agent CLI on the PC, so a list is asked for once, and a failure is retried later.
+  function loadModels(provider) {
+    const known = modelLists.get(provider)
+    if (known && !(known.error && Date.now() - known.failedAt > 30_000)) return known
+    const entry = { models: [], loading: true, error: '', failedAt: 0 }
+    modelLists.set(provider, entry)
+    const before = session
+    api(`/api/models?${new URLSearchParams({ provider })}`).then((data) => {
+      entry.models = Array.isArray(data?.models) ? data.models.filter((model) => typeof model?.id === 'string') : []
+    }, (reason) => {
+      if (reason.status === 401) sessionExpired()
+      entry.error = reason.message
+      entry.failedAt = Date.now()
+    }).finally(() => {
+      entry.loading = false
+      if (before === session) renderComposer()
+    })
+    return entry
+  }
+
+  function fillModels(select, provider, value) {
+    const { models, loading, error } = loadModels(provider)
+    const listed = models.some((model) => model.id === value)
+    const key = JSON.stringify([provider, loading, models, listed ? '' : value])
+    if (select.dataset.key !== key) {
+      select.replaceChildren(new Option(loading ? '모델 불러오는 중…' : '기본 모델', ''),
+        ...(value && !listed ? [new Option(value, value)] : []),
+        ...models.map((model) => new Option(model.label || model.id, model.id)))
+      select.dataset.key = key
+    }
+    select.title = error
+    select.value = value
+  }
+
+  function renderNewModel() {
+    const provider = promptAgent.value
+    byId('prompt-new-model-field').hidden = !provider
+    if (provider) fillModels(promptNewModel, provider, promptNewModel.value)
+    promptNewModel.disabled = promptAgent.disabled
   }
 
   function selectedTask() {
@@ -285,6 +387,7 @@
       else promptDrafts.delete(key)
       promptTarget = target
       chatTask = undefined
+      resetAgentSwitch()
       promptText.value = promptDrafts.get(promptKey(target)) ?? ''
       setMessage(promptError, '')
       resetChat()
@@ -391,7 +494,11 @@
     for (let index = 0; index < offset; index += 1) chatMessages.firstElementChild?.remove()
     while (chatMessages.children.length > common) chatMessages.lastElementChild.remove()
     const newEntries = entries.slice(common)
-    if (newEntries.length) chatMessages.append(...newEntries.map(window.flowdeckChatMessage))
+    if (newEntries.length) chatMessages.append(...newEntries.map((entry) => {
+      const node = window.flowdeckChatMessage(entry)
+      messageEntries.set(node, entry)
+      return node
+    }))
     const grew = preview !== previewText
     renderPreview(preview)
     chatEntries = entries
@@ -453,17 +560,25 @@
 
   const animated = () => window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches === true
   let sheetClosing
+  let sheetCloseEnd
+
+  // The listener must go with the timer: a stale one would close the panel when its next
+  // opening animation ends.
+  function stopSheetClosing() {
+    clearTimeout(sheetClosing)
+    sheetClosing = undefined
+    if (sheetCloseEnd) sheet.removeEventListener('animationend', sheetCloseEnd)
+    sheetCloseEnd = undefined
+    sheet.classList.remove('closing')
+  }
 
   // The panel slides out before the dialog closes; without motion it closes at once.
   function closeSheet() {
     if (!sheet.open || sheetClosing) return
     const finish = () => {
-      clearTimeout(sheetClosing)
-      sheetClosing = undefined
-      sheet.classList.remove('closing')
+      stopSheetClosing()
       sheet.style.removeProperty('--drag')
-      if (typeof sheet.close === 'function') sheet.close()
-      else sheet.open = false
+      closeDialog(sheet)
       resetDeleteConfirmation()
     }
     if (!animated()) {
@@ -472,7 +587,27 @@
     }
     sheet.classList.add('closing')
     sheetClosing = setTimeout(finish, 240)
-    sheet.addEventListener('animationend', finish, { once: true })
+    sheetCloseEnd = (event) => {
+      if (event.target === sheet && event.animationName === 'panel-out') finish()
+    }
+    sheet.addEventListener('animationend', sheetCloseEnd)
+  }
+
+  function openDialog(dialog) {
+    if (typeof dialog.showModal === 'function') dialog.showModal()
+    else dialog.open = true
+  }
+
+  function closeDialog(dialog) {
+    if (typeof dialog.close === 'function') dialog.close()
+    else dialog.open = false
+  }
+
+  // The dialog box itself receives taps on its padding, so only taps outside it count as the backdrop.
+  function tappedBackdrop(dialog, event) {
+    if (event.target !== dialog) return false
+    const box = dialog.getBoundingClientRect()
+    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom
   }
 
   function saveChatLocation() {
@@ -526,16 +661,12 @@
   }
 
   function openSheet() {
-    if (sheetClosing) {
-      clearTimeout(sheetClosing)
-      sheetClosing = undefined
-      sheet.classList.remove('closing')
-    }
+    stopSheetClosing()
+    sheet.style.removeProperty('--drag')
     resetDeleteConfirmation()
     setMessage(sheetStatus, '')
     renderSheetTasks()
-    if (typeof sheet.showModal === 'function') sheet.showModal()
-    else sheet.open = true
+    if (!sheet.open) openDialog(sheet)
   }
 
   function showDeleteConfirmation(task, trigger) {
@@ -966,6 +1097,19 @@
     renderComposer()
   })
   promptProject.addEventListener('change', renderComposer)
+  promptSwitch.addEventListener('change', () => {
+    modelChoice = null
+    renderComposer()
+  })
+  promptModel.addEventListener('change', () => {
+    modelChoice = promptModel.value
+    renderComposer()
+  })
+  promptAgent.addEventListener('change', () => {
+    promptNewModel.dataset.key = ''
+    promptNewModel.replaceChildren()
+    renderComposer()
+  })
   byId('prompt-new').addEventListener('click', () => openTask(null))
   byId('home-new').addEventListener('click', () => openTask(null))
   byId('nav-home').addEventListener('click', () => showScreen('home'))
@@ -975,7 +1119,7 @@
   byId('task-picker').addEventListener('click', openSheet)
   byId('sheet-close').addEventListener('click', () => { if (!deletingTask) closeSheet() })
   byId('sheet-new').addEventListener('click', () => openTask(null))
-  sheet.addEventListener('click', (event) => { if (event.target === sheet && !deletingTask) closeSheet() })
+  sheet.addEventListener('click', (event) => { if (tappedBackdrop(sheet, event) && !deletingTask) closeSheet() })
   // Dragging the panel to the left closes it, as in chat apps.
   let dragStart
   sheet.addEventListener('touchstart', (event) => {
@@ -1035,8 +1179,125 @@
       if (before === session) setDeletingTask(false)
     }
   })
+  // Holding a message opens copy and edit actions, as in chat apps.
+  let press
+  function cancelPress() {
+    if (!press) return
+    clearTimeout(press.timer)
+    delete press.node.dataset.pressed
+    if (!press.fired) press = undefined
+  }
+  function pressedMessage(target) {
+    const node = target.closest?.('.message')
+    const entry = node && !target.closest('button, a') ? messageEntries.get(node) : undefined
+    return entry && (entry.kind === 'user' || entry.kind === 'assistant') ? { node, entry } : undefined
+  }
+  chatMessages.addEventListener('touchstart', (event) => {
+    cancelPress()
+    press = undefined
+    const pressed = event.touches.length === 1 && pressedMessage(event.target)
+    if (!pressed) return
+    const touch = event.touches[0]
+    press = { ...pressed, x: touch.clientX, y: touch.clientY, fired: false }
+    pressed.node.dataset.pressed = ''
+    press.timer = setTimeout(() => {
+      press.fired = true
+      delete pressed.node.dataset.pressed
+      navigator.vibrate?.(12)
+      openMessageSheet(pressed.entry)
+    }, 450)
+  }, { passive: true })
+  chatMessages.addEventListener('touchmove', (event) => {
+    const touch = event.touches[0]
+    if (press && !press.fired && Math.hypot(touch.clientX - press.x, touch.clientY - press.y) > 10) cancelPress()
+  }, { passive: true })
+  chatMessages.addEventListener('touchend', (event) => {
+    // The lifted finger must not tap the sheet that just opened under it.
+    if (press?.fired) event.preventDefault()
+    cancelPress()
+    press = undefined
+  })
+  chatMessages.addEventListener('touchcancel', () => {
+    cancelPress()
+    press = undefined
+  })
+  chatMessages.addEventListener('contextmenu', (event) => {
+    const pressed = pressedMessage(event.target)
+    if (!pressed) return
+    event.preventDefault()
+    if (!messageSheet.open) openMessageSheet(pressed.entry)
+  })
+
+  function canEditMessage() {
+    const task = selectedTask()
+    return !sendingPrompt && Boolean(task?.canFollowup || task?.canResume)
+  }
+
+  function openMessageSheet(entry) {
+    messageTarget = entry
+    byId('message-sheet-title').textContent = entry.kind === 'user' ? '내 메시지' : 'Agent 응답'
+    setMessage(byId('message-sheet-preview'), entry.text)
+    messageEdit.hidden = entry.kind !== 'user'
+    messageEdit.disabled = !canEditMessage()
+    setMessage(messageStatus, entry.kind === 'user' && messageEdit.disabled
+      ? 'Agent 작업이 끝나면 수정해서 다시 보낼 수 있습니다.' : '')
+    if (!messageSheet.open) openDialog(messageSheet)
+  }
+
+  function closeMessageSheet() {
+    messageTarget = undefined
+    if (messageSheet.open) closeDialog(messageSheet)
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Plain HTTP addresses have no clipboard API; a selected field still copies there.
+      const field = element('textarea')
+      field.value = text
+      field.readOnly = true
+      field.style.cssText = 'position:fixed;top:0;left:0;opacity:0'
+      messageSheet.append(field)
+      field.select()
+      field.setSelectionRange(0, text.length)
+      let copied = false
+      try {
+        copied = document.execCommand('copy')
+      } catch { /* Reported below. */ }
+      field.remove()
+      return copied
+    }
+  }
+
+  byId('message-copy').addEventListener('click', async () => {
+    const entry = messageTarget
+    if (!entry) return
+    const copied = await copyText(entry.text)
+    if (messageTarget !== entry) return
+    setMessage(messageStatus, copied ? '복사했습니다.' : '복사하지 못했습니다. 다시 시도하세요.')
+    if (copied) setTimeout(() => { if (messageTarget === entry) closeMessageSheet() }, 600)
+  })
+  messageEdit.addEventListener('click', () => {
+    const entry = messageTarget
+    if (!entry || !canEditMessage()) return
+    closeMessageSheet()
+    promptText.value = entry.text
+    setMessage(promptError, '')
+    renderComposer()
+    promptText.focus()
+    promptText.setSelectionRange(promptText.value.length, promptText.value.length)
+  })
+  byId('message-cancel').addEventListener('click', closeMessageSheet)
+  messageSheet.addEventListener('click', (event) => { if (tappedBackdrop(messageSheet, event)) closeMessageSheet() })
+  messageSheet.addEventListener('close', () => { messageTarget = undefined })
+
   chatLatest.addEventListener('click', scrollLatest)
-  chatScroll.addEventListener('scroll', () => { if (nearLatest()) chatLatest.hidden = true })
+  chatScroll.addEventListener('scroll', () => {
+    if (!press?.fired) cancelPress()
+    if (nearLatest()) chatLatest.hidden = true
+  })
   byId('chat-resume').addEventListener('click', () => { void sendPrompt(promptText.value.trim(), true) })
 
   promptForm.addEventListener('submit', (event) => {
@@ -1048,15 +1309,22 @@
   // A stopped task is resumed, with the typed message if there is one; a finished one gets a follow-up.
   function promptRequest(prompt, resume) {
     const target = promptTarget
-    if (!target) return { kind: 'new', repositoryId: promptProject.value, provider: promptAgent.value || null, prompt }
+    if (!target) {
+      const provider = promptAgent.value || null
+      const model = provider && promptNewModel.value
+      return { kind: 'new', repositoryId: promptProject.value, provider, prompt, ...(model && { model }) }
+    }
     const task = selectedTask()
+    const provider = chosenAgent()
+    const model = chosenModel(task)
+    const choice = { ...(provider && { provider }), ...(model !== undefined && { model }) }
     if (resume || (!task?.canFollowup && task?.canResume)) {
       return {
         kind: 'resume', repositoryId: target.repositoryId, taskId: target.id,
-        confirmWorktree: Boolean(task?.worktreeChange), ...(prompt && { prompt }),
+        confirmWorktree: Boolean(task?.worktreeChange), ...(prompt && { prompt }), ...choice,
       }
     }
-    return { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt }
+    return { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt, ...choice }
   }
 
   async function sendPrompt(prompt, resume = false) {
@@ -1085,7 +1353,8 @@
         repositoryId: typeof data.repositoryId === 'string' ? data.repositoryId : request.repositoryId,
         repositoryName: target?.repositoryName ?? project?.name,
         title: target?.title ?? prompt.split('\n')[0].slice(0, 80),
-        provider: target?.provider ?? request.provider,
+        provider: request.provider ?? target?.provider,
+        model: request.model ?? (request.provider ? undefined : target?.model),
         status: 'switching_agent',
         updatedAt: Date.now(),
         canFollowup: false,
@@ -1094,6 +1363,7 @@
         worktreeChange: undefined,
       }
       promptText.blur()
+      resetAgentSwitch()
       stopChatFeed()
       showScreen('agent', next)
       chatTask = next
@@ -1196,6 +1466,10 @@
     renderComposer()
     if (nearLatest()) scrollLatest()
   }
+
+  // iOS Safari ignores user-scalable=no, so pinch gestures are stopped here as well.
+  for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, (event) => event.preventDefault())
+  document.addEventListener('touchmove', (event) => { if (event.touches.length > 1) event.preventDefault() }, { passive: false })
 
   window.visualViewport?.addEventListener('resize', updateViewport)
   window.visualViewport?.addEventListener('scroll', updateViewport)
