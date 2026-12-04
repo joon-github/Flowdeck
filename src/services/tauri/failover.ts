@@ -197,6 +197,9 @@ export const failoverApi = {
     invoke<void>('failover_answer_question', { repositoryId, taskId, requestId, answers }),
   create: (repositoryId: string, prompt: string | null = null, provider?: Provider, model?: string) =>
     invoke<ManagedTask>('failover_create_task', { repositoryId, prompt, ...(provider && { provider }), ...(provider && model && { model }) }),
+  checkoutBusy: (repositoryId: string) => invoke<boolean>('failover_checkout_busy', { repositoryId }),
+  createInWorktree: (repositoryId: string, prompt: string, provider?: Provider, model?: string) =>
+    invoke<ManagedTask>('failover_create_task_in_worktree', { repositoryId, prompt, ...(provider && { provider }), ...(provider && model && { model }) }),
   models: (provider: Provider) => invoke<ModelOption[]>('failover_list_models', { provider }),
   readAttachment: (repositoryId: string, taskId: string, id: string) =>
     invoke<string>('failover_read_attachment', { repositoryId, taskId, id }),

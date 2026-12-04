@@ -6,7 +6,8 @@ use crate::{
     },
     state::Workspace,
 };
-use tauri::{AppHandle, State};
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager as _, State};
 use std::collections::BTreeMap;
 
 #[tauri::command]
@@ -125,6 +126,94 @@ pub async fn failover_create_task(
             ..TaskStart::default()
         },
     )
+}
+
+/// Whether a new Auto Agent run would have to wait for another Agent in the project's checkout.
+#[tauri::command]
+pub fn failover_checkout_busy(
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+) -> Result<bool, String> {
+    let repo = state.repository(&repository_id)?.snapshot();
+    Ok(manager.reserves(&repo.root_path) || state.terminals.has_agent_in(&repo.root_path))
+}
+
+/// Starts a task in a new worktree of the project, so it runs beside the Agents already working.
+#[tauri::command]
+pub async fn failover_create_task_in_worktree(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    manager: State<'_, Manager>,
+    repository_id: String,
+    prompt: String,
+    provider: Option<AgentProvider>,
+    model: Option<String>,
+) -> Result<Task, String> {
+    if prompt.trim().is_empty() {
+        return Err("작업 프롬프트를 입력하세요.".into());
+    }
+    let isolated = isolated_project(&app, &repository_id, &prompt).await?;
+    let _registration = state.registration.lock().await;
+    create_registered_task(
+        &app,
+        &state,
+        &manager,
+        &isolated,
+        Some(&prompt),
+        provider,
+        TaskStart {
+            model,
+            ..TaskStart::default()
+        },
+    )
+}
+
+/// The folder and branch for a task's worktree: beside the project, named after the request.
+pub(crate) fn isolated_location(root: &Path, prompt: &str, suffix: &str) -> Result<(PathBuf, String, String), String> {
+    let name = root.file_name().and_then(|name| name.to_str()).ok_or("프로젝트 폴더 이름을 읽을 수 없습니다.")?;
+    let parent = root.parent().ok_or("프로젝트 폴더 위치를 확인할 수 없습니다.")?;
+    let mut slug = String::new();
+    for word in prompt.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()) {
+        if slug.len() + word.len() > 24 {
+            break;
+        }
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.push_str(&word.to_ascii_lowercase());
+    }
+    if slug.is_empty() {
+        slug.push_str("task");
+    }
+    let folder = format!("{slug}-{suffix}");
+    Ok((parent.join(format!("{name}-worktrees")), folder.clone(), format!("flowdeck/{folder}")))
+}
+
+/// Creates a worktree on a new branch from the project's HEAD and opens it as its own project.
+pub(crate) async fn isolated_project(app: &AppHandle, repository_id: &str, prompt: &str) -> Result<String, String> {
+    use crate::{commands::repository, git::management};
+    let state = app.state::<Workspace>();
+    let source = state.repository(repository_id)?.snapshot();
+    if !app.state::<Manager>().settings().enabled_for(&source.id) {
+        return Err("설정에서 이 프로젝트의 Auto Agent 사용을 허용하세요.".into());
+    }
+    let suffix = uuid::Uuid::new_v4().simple().to_string()[..4].to_owned();
+    let (parent, folder, branch) = isolated_location(&source.root_path, prompt, &suffix)?;
+    tokio::fs::create_dir_all(&parent).await.map_err(|error| format!("Worktree 폴더를 만들 수 없습니다: {error}"))?;
+    let path = management::worktree_create(&source.root_path, state.path_env(), &parent, &folder, Some(&branch), true).await?;
+    let registered = repository::register(app, &path).await;
+    let registered = match registered {
+        Ok(project) => project,
+        Err(error) => {
+            let _ = management::worktree_remove(&source.root_path, state.path_env(), &path).await;
+            return Err(error);
+        }
+    };
+    let name = format!("{} · {folder}", source.name).chars().take(100).collect();
+    Ok(repository::repository_rename(app.clone(), app.state(), registered.id.clone(), name)
+        .await
+        .map_or(registered.id, |project| project.id))
 }
 
 /// What the first run of a new task starts with besides its prompt.
@@ -316,4 +405,22 @@ pub fn failover_answer_question(
     answers: BTreeMap<String, Vec<String>>,
 ) -> Result<(), String> {
     manager.answer_question(&app, &repository_id, &task_id, &request_id, answers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::isolated_location;
+    use std::path::Path;
+
+    #[test]
+    fn task_worktrees_sit_beside_the_project_on_their_own_branch() {
+        let (parent, folder, branch) =
+            isolated_location(Path::new("/work/jandi-ok"), "Fix the login redirect loop on mobile Safari", "a1b2").unwrap();
+        assert_eq!(parent, Path::new("/work/jandi-ok-worktrees"));
+        assert_eq!(folder, "fix-the-login-redirect-a1b2");
+        assert_eq!(branch, "flowdeck/fix-the-login-redirect-a1b2");
+        let (_, folder, _) = isolated_location(Path::new("/work/jandi-ok"), "로그인 화면 고쳐줘", "c3d4").unwrap();
+        assert_eq!(folder, "task-c3d4", "a request without Latin words still gets a valid name");
+        assert!(isolated_location(Path::new("/"), "x", "e5f6").is_err());
+    }
 }

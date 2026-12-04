@@ -185,6 +185,7 @@ it('opens one managed terminal tab and keeps its identity across provider change
   ipc.invoke.mockImplementation(async (command) => {
     if (command === 'failover_get_settings') return settings
     if (command === 'failover_create_task') return idleTask
+    if (command === 'failover_checkout_busy') return false
     if (command === 'failover_resume') return { ...task, revision: 2 }
     return []
   })
@@ -237,6 +238,7 @@ it('opens the launcher on first use and only starts after consent and a task req
   ipc.invoke.mockImplementation(async (command) => {
     if (command === 'failover_get_settings') return disabled
     if (command === 'failover_create_task') return idleTask
+    if (command === 'failover_checkout_busy') return false
     if (command === 'failover_resume') return { ...task, revision: 2 }
     return []
   })
@@ -671,4 +673,28 @@ it('shows the photos sent with a message above it and names those that cannot be
   expect(within(viewer).getByRole('img', { name: 'screen.png' })).toBeTruthy()
   await user.click(within(viewer).getByRole('button', { name: '이미지 닫기' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('runs the first request of a new tab in its own worktree when the checkout is busy', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [idleTask]
+    if (command === 'failover_checkout_busy') return true
+    if (command === 'failover_create_task_in_worktree') return { ...task, id: 'parallel-task', repositoryId: 'managed-fixture-worktree', status: 'switching_agent' }
+    if (command === 'failover_delete_task') return undefined
+    if (command === 'repository_list') return [{ id: 'managed-fixture-worktree', name: 'Fixture · login', path: '/tmp/wt', rootPath: '/tmp/wt' }]
+    return []
+  })
+  ipc.ask.mockResolvedValue(true)
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  await user.type(panel.getByRole('textbox', { name: '프롬프트' }), '로그인 고쳐줘{Enter}')
+
+  await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_create_task_in_worktree', { repositoryId, prompt: '로그인 고쳐줘' }))
+  expect(ipc.ask.mock.calls[0][0]).toContain('새 Worktree')
+  expect(ipc.invoke.mock.calls.some(([command]) => command === 'failover_resume')).toBe(false)
+  await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_delete_task', { repositoryId, taskId: idleTask.id, confirmed: true }))
+  expect(useWorkspace.getState().preferences.activeId).toBe('managed-fixture-worktree')
 })

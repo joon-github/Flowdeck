@@ -48,6 +48,18 @@ impl Backend for Fixture {
         Ok(())
     }
 
+    fn isolate_project<'a>(
+        &'a self,
+        id: &'a str,
+        prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            assert_eq!((id, prompt), ("repo", "테스트 실행"));
+            Ok("repo-worktree".to_owned())
+        })
+    }
+
     fn attachment(&self, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
         assert_eq!((query.repository_id.as_str(), query.task_id.as_str()), ("repo", "task"));
         match query.id.as_str() {
@@ -88,9 +100,10 @@ impl Backend for Fixture {
                 prompt,
                 model,
                 images: _,
+                isolate,
             } => {
                 assert_eq!(model.as_deref(), Some("gpt-6.2-sol"));
-                assert_eq!(repository_id, "repo");
+                assert_eq!(repository_id, if isolate { "repo-worktree" } else { "repo" });
                 assert_eq!(provider, Some(crate::context::AgentProvider::Codex));
                 assert_eq!(prompt, "테스트 실행");
                 Ok("new-task".into())
@@ -441,6 +454,10 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
         )
         .await;
     assert!(unknown.contains("저장소를 찾을 수 없습니다."), "{unknown}");
+    let isolated = service
+        .request("POST", "/api/prompt", &headers, &new_prompt.replace(r#""kind":"new","#, r#""kind":"new","isolate":true,"#))
+        .await;
+    assert!(isolated.contains(r#""repositoryId":"repo-worktree""#), "a busy project starts in its own worktree: {isolated}");
     let followup =
         r#"{"kind":"followup","repositoryId":"repo","taskId":"task","prompt":"결과 설명"}"#;
     let continued = service

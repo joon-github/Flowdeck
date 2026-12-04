@@ -9,13 +9,14 @@ mod repository;
 mod scheduler;
 mod session;
 mod settings;
+mod setup;
 mod state;
 mod terminal;
 mod watcher;
 
 use commands::{
     ai as ai_commands, context as context_commands, failover as failover_commands,
-    git as git_commands, pull_requests as pr_commands, repository as repository_commands, schedule as schedule_commands, search as search_commands, session as session_commands,
+    git as git_commands, pull_requests as pr_commands, repository as repository_commands, schedule as schedule_commands, search as search_commands, session as session_commands, setup as setup_commands,
     terminal as terminal_commands,
 };
 use state::Workspace;
@@ -71,6 +72,7 @@ pub fn run() {
                 approved: AtomicBool::new(false),
             });
             app.manage(Workspace::new());
+            app.manage(setup::Jobs::default());
             app.manage(mobile_companion::MobileCompanion::default());
             app.manage(mobile_companion::MobileTerminals::default());
             match app
@@ -187,6 +189,11 @@ pub fn run() {
             failover_commands::failover_switch_agent,
             failover_commands::failover_list_models,
             failover_commands::failover_read_attachment,
+            failover_commands::failover_checkout_busy,
+            failover_commands::failover_create_task_in_worktree,
+            setup_commands::setup_check,
+            setup_commands::setup_run,
+            setup_commands::setup_cancel,
             failover_commands::failover_read_context,
             failover_commands::failover_read_output,
             failover_commands::failover_delete_task,

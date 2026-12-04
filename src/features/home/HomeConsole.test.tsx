@@ -9,13 +9,19 @@ import { HomeConsole } from './HomeConsole'
 const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   create: vi.fn(),
+  checkoutBusy: vi.fn(async () => false),
+  createInWorktree: vi.fn(),
+  ask: vi.fn(),
   models: vi.fn(async () => [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }]),
   shell: vi.fn(),
   select: vi.fn(),
   remember: vi.fn(),
 }))
 
-vi.mock('../../services/tauri/failover', () => ({ failoverApi: { settings: mocks.settings, create: mocks.create, models: mocks.models } }))
+vi.mock('../../services/tauri/failover', () => ({ failoverApi: {
+  settings: mocks.settings, create: mocks.create, models: mocks.models, checkoutBusy: mocks.checkoutBusy, createInWorktree: mocks.createInWorktree,
+} }))
+vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: mocks.ask }))
 vi.mock('../agent-failover/useManagedTasks', () => ({
   rememberManagedTask: mocks.remember, selectManagedTask: mocks.select, setFailoverSettings: () => undefined,
 }))
@@ -29,6 +35,7 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   vi.clearAllMocks()
+  mocks.checkoutBusy.mockResolvedValue(false)
 })
 
 const repositories = [
@@ -143,4 +150,25 @@ it('hands the typed request to the schedule tab only in agent mode', async () =>
 
   await user.click(screen.getByRole('radio', { name: /셸/ }))
   expect(screen.queryByRole('button', { name: '예약 실행' })).toBeNull()
+})
+
+it('starts beside a busy Agent in a new worktree after asking, and follows that project', async () => {
+  const user = userEvent.setup()
+  mocks.settings.mockResolvedValue({ enabled: true, projects: {} })
+  mocks.checkoutBusy.mockResolvedValue(true)
+  mocks.createInWorktree.mockResolvedValue({ id: 'task-2', repositoryId: 'one-worktree' })
+  setup()
+
+  mocks.ask.mockResolvedValueOnce(false)
+  await user.clear(screen.getByRole('textbox', { name: 'Agent 요청' }))
+  await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), 'fix{Enter}')
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(mocks.createInWorktree).not.toHaveBeenCalled()
+  expect((screen.getByRole('textbox', { name: 'Agent 요청' }) as HTMLTextAreaElement).value, 'the prompt stays').toBe('fix')
+
+  mocks.ask.mockResolvedValueOnce(true)
+  await user.type(screen.getByRole('textbox', { name: 'Agent 요청' }), '{Enter}')
+  expect(mocks.createInWorktree).toHaveBeenCalledWith('one', 'fix', undefined, undefined)
+  expect(mocks.select).toHaveBeenCalledWith('one-worktree', 'task-2')
+  expect(localStorage.getItem('flowdeck-home-console-repository')).toBe('one-worktree')
 })

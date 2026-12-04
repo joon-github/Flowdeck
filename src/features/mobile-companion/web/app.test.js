@@ -982,3 +982,27 @@ it('shows the photos of earlier messages above their bubble and names those that
   expect(screen.queryByRole('img', { name: 'design.png' })).toBeNull()
   expect(within(message).getByText('design.png').closest('.message-file')).toBeTruthy()
 })
+
+it('starts a new task in its own worktree when the project is busy', async () => {
+  const submit = vi.fn()
+  vi.stubGlobal('confirm', vi.fn(() => true))
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({
+      tasks: [], requests: [], enabledProviders: ['codex'], projects: [{ id: 'workspace', name: 'Flowdeck', busy: true }],
+    })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: 'new-task', repositoryId: 'workspace-worktree' })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '새 작업' }))
+  expect(screen.getByText(/새 Worktree에서 동시에 실행합니다/)).toBeTruthy()
+  fireEvent.input(screen.getByRole('textbox', { name: '프롬프트' }), { target: { value: '테스트 고쳐줘' } })
+  fireEvent.click(screen.getByRole('button', { name: '프롬프트 보내기' }))
+  expect(window.confirm).toHaveBeenCalled()
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'new', repositoryId: 'workspace', provider: null, prompt: '테스트 고쳐줘', isolate: true,
+  }))
+})

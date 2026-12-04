@@ -7,6 +7,7 @@ pub mod pull_requests;
 pub mod repository;
 pub mod schedule;
 pub mod search;
+pub mod setup;
 pub mod terminal;
 pub mod agent_review;
 pub mod review_delivery;

@@ -11,6 +11,7 @@ import { useWorkspace } from '../../stores/workspace'
 import { providerLabel } from '../agent-failover/model'
 import { StartManagedTask } from '../agent-failover/ManagedTaskPane'
 import { ModelSelect } from '../agent-failover/ModelSelect'
+import { confirmParallelRun } from '../agent-failover/parallel'
 import { rememberManagedTask, selectManagedTask, setFailoverSettings } from '../agent-failover/useManagedTasks'
 import { openScheduleDraft } from '../scheduler/draft'
 import { runInNewShell } from '../terminal/ServerLauncher'
@@ -110,11 +111,19 @@ export function HomeConsole({ repositories, open, expanded, onOpenChange, onTogg
       setSetup({ settings, prompt: text })
       return false
     }
-    const task = agent === 'auto'
-      ? await failoverApi.create(repositoryId, text)
-      : await failoverApi.create(repositoryId, text, agent, model || undefined)
+    const provider = agent === 'auto' ? undefined : agent
+    let task
+    if (await failoverApi.checkoutBusy(repositoryId)) {
+      if (!await confirmParallelRun()) return false
+      task = await failoverApi.createInWorktree(repositoryId, text, provider, model || undefined)
+      choose(task.repositoryId)
+    } else {
+      task = provider
+        ? await failoverApi.create(repositoryId, text, provider, model || undefined)
+        : await failoverApi.create(repositoryId, text)
+    }
     rememberManagedTask(task)
-    selectManagedTask(repositoryId, task.id)
+    selectManagedTask(task.repositoryId, task.id)
     return true
   }
 

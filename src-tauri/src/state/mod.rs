@@ -116,12 +116,56 @@ impl Workspace {
 fn fallback_path() -> OsString {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     #[cfg(target_os = "macos")]
-    return merge_paths(
+    let inherited = merge_paths(
         &inherited,
         OsStr::new("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"),
     );
-    #[cfg(not(target_os = "macos"))]
-    inherited
+    with_cli_dirs(&inherited, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+}
+
+/// Where Agent CLI installers put their commands. They come after the user's own PATH, so a CLI
+/// installed but missing from the shell profile, or installed while Flowdeck runs, is still found.
+pub(crate) fn cli_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [
+        ".local/bin",
+        ".claude/local",
+        ".npm-global/bin",
+        ".bun/bin",
+        ".volta/bin",
+        ".cargo/bin",
+        "Library/pnpm",
+        ".local/share/pnpm",
+    ]
+    .iter()
+    .map(|dir| home.join(dir))
+    .collect();
+    // Global npm packages live with the Node version; the newest one is the likely default.
+    let newest = std::fs::read_dir(home.join(".nvm/versions/node"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            let version: Vec<u32> = name.strip_prefix('v')?.split('.').map(str::parse).collect::<Result<_, _>>().ok()?;
+            Some((version, name))
+        })
+        .max();
+    if let Some((_, name)) = newest {
+        dirs.push(home.join(".nvm/versions/node").join(name).join("bin"));
+    }
+    dirs
+}
+
+fn with_cli_dirs(path: &OsStr, home: Option<&Path>) -> OsString {
+    let Some(home) = home.filter(|home| home.is_absolute()) else {
+        return path.to_owned();
+    };
+    let mut paths: Vec<PathBuf> = std::env::split_paths(path).collect();
+    for dir in cli_dirs(home) {
+        if !paths.contains(&dir) {
+            paths.push(dir);
+        }
+    }
+    std::env::join_paths(paths).unwrap_or_else(|_| path.to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -175,3 +219,6 @@ fn shell_path(fallback: OsString) -> OsString {
         .unwrap_or_default();
     merge_paths(&login, &fallback)
 }
+
+#[cfg(test)]
+mod tests;

@@ -267,7 +267,10 @@
     byId('prompt-new').hidden = !promptTarget
     byId('prompt-new').disabled = sendingPrompt
     byId('prompt-settings').hidden = Boolean(promptTarget)
-    setMessage(byId('prompt-unavailable'), available ? '' : promptTarget
+    const busyProject = !promptTarget && projects.find(({ id }) => id === promptProject.value)?.busy
+    setMessage(byId('prompt-unavailable'), available
+      ? busyProject ? '이 프로젝트에서 다른 Agent가 작업 중입니다. 보내면 새 Worktree에서 동시에 실행합니다.' : ''
+      : promptTarget
       ? task?.notice
         ? 'PC의 Flowdeck에서 위 안내를 확인한 뒤 이어갈 수 있습니다.'
         : activeStatuses.has(task?.status) || task?.status === 'idle'
@@ -1512,7 +1515,8 @@
     if (!target) {
       const provider = promptAgent.value || null
       const model = provider && promptNewModel.value
-      return { kind: 'new', repositoryId: promptProject.value, provider, prompt, ...(model && { model }) }
+      const busy = currentOverview.projects?.find(({ id }) => id === promptProject.value)?.busy
+      return { kind: 'new', repositoryId: promptProject.value, provider, prompt, ...(model && { model }), ...(busy && { isolate: true }) }
     }
     const task = selectedTask()
     const provider = chosenAgent()
@@ -1535,6 +1539,7 @@
     }
     const target = promptTarget
     const request = promptRequest(prompt, resume)
+    if (request.isolate && !window.confirm('이 프로젝트에서 다른 Agent가 작업 중입니다.\n\n새 Worktree와 브랜치를 만들어 동시에 실행할까요? 커밋하지 않은 변경은 포함되지 않습니다.')) return
     const sent = attachments
     const before = session
     sendingPrompt = true

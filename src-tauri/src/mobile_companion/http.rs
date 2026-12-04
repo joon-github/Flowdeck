@@ -109,6 +109,15 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err("저장소를 추가할 수 없습니다.".to_owned()) })
     }
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String>;
+    /// Opens a new worktree of the project for a task and returns its project id.
+    fn isolate_project<'a>(
+        &'a self,
+        _id: &'a str,
+        _prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async { Err("새 Worktree를 만들 수 없습니다.".to_owned()) })
+    }
     fn attachment(&self, _query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
         Err("첨부 파일을 찾을 수 없습니다.".into())
     }
@@ -175,6 +184,15 @@ impl Backend for AppHandle {
 
     fn attachment(&self, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
         tasks::attachment(self, query)
+    }
+
+    fn isolate_project<'a>(
+        &'a self,
+        id: &'a str,
+        prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(crate::commands::failover::isolated_project(self, id, prompt))
     }
 
     fn models<'a>(
@@ -444,6 +462,12 @@ async fn route(
                     return Err(WebError::unauthorized());
                 }
                 *repository_id = backend.register_project(repository_id).await.map_err(agent_error)?;
+            }
+            if let PromptRequest::New { repository_id, prompt, isolate: true, .. } = &mut input {
+                if !access.lock().unwrap().authenticated(&browser, token) {
+                    return Err(WebError::unauthorized());
+                }
+                *repository_id = backend.isolate_project(repository_id, prompt).await.map_err(agent_error)?;
             }
             let repository_id = match &input {
                 PromptRequest::New { repository_id, .. }

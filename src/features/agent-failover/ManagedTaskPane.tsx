@@ -12,7 +12,10 @@ import { UserMessage } from './UserMessage'
 import { activityLabel, interactiveResume, providerLabel, runningTask, taskLabel, usageLabel } from './model'
 import { ProviderLabel } from './ProviderIcon'
 import { imageDraftError, imageTypes, PromptImage, readImage } from './PromptImages'
-import { saveFailoverSettings, setTaskPrompt, updateTaskImages, useApprovals, useTaskImages, useTaskOutput, useTaskPrompt } from './useManagedTasks'
+import { confirmParallelRun } from './parallel'
+import { useWorkspace } from '../../stores/workspace'
+import { api } from '../../services/tauri/client'
+import { saveFailoverSettings, selectManagedTask, setTaskPrompt, updateTaskImages, useApprovals, useTaskImages, useTaskOutput, useTaskPrompt } from './useManagedTasks'
 
 interface Props {
   task: ManagedTask
@@ -111,6 +114,23 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
       if (await ask(`현재 Agent를 종료하고 ${providerLabel[target]}로 인계할까요?`, { title: 'Agent 전환', kind: 'warning' })) {
         await failoverApi.switchAgent(repositoryId, id, target)
       }
+      return
+    }
+    // A new tab's first request can run beside the Agent already busy in this checkout.
+    const fresh = task.status === 'idle' && task.hasPrompt === false && images.length === 0
+    if (fresh && followup.trim() && await failoverApi.checkoutBusy(repositoryId)) {
+      if (!await confirmParallelRun()) return
+      const started = await failoverApi.createInWorktree(repositoryId, followup.trim(),
+        target || task.initialProvider || undefined, modelChange.model || undefined)
+      remember(started)
+      setTaskPrompt(id, '', followup)
+      selectManagedTask(started.repositoryId, started.id)
+      const workspace = useWorkspace.getState()
+      workspace.include(await api.projects())
+      workspace.editLayout(started.repositoryId, { terminal: true })
+      useWorkspace.getState().select(started.repositoryId)
+      await failoverApi.deleteTask(repositoryId, id)
+      onDelete()
       return
     }
     const uploads = await Promise.all(images.map(readImage))

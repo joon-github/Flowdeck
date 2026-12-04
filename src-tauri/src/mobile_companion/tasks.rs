@@ -92,6 +92,9 @@ struct ProjectSummary {
     /// Found in a shared folder but not yet added to Flowdeck; starting a task adds it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     folder: bool,
+    /// Another Agent works in the checkout; a new task can start in its own worktree instead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    busy: bool,
 }
 
 #[derive(Serialize)]
@@ -184,6 +187,9 @@ pub enum PromptRequest {
         model: Option<String>,
         #[serde(default)]
         images: Vec<ImageInput>,
+        /// Starts in a new worktree when another Agent works in the project's checkout.
+        #[serde(default)]
+        isolate: bool,
     },
     Followup {
         repository_id: String,
@@ -340,9 +346,12 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
     for repository in &repositories {
         let enabled =
             settings.enabled_for(&repository.id) && !settings.enabled_providers.is_empty();
+        let busy = manager.reserves(&repository.root_path)
+            || workspace.terminals.has_agent_in(&repository.root_path);
         if enabled {
             projects.push(ProjectSummary {
                 folder: false,
+                busy,
                 id: repository.id.clone(),
                 name: visible_text(
                     &repository.name,
@@ -353,9 +362,7 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
                 .collect(),
             });
         }
-        let can_use_worktree = enabled
-            && !manager.reserves(&repository.root_path)
-            && !workspace.terminals.has_agent_in(&repository.root_path);
+        let can_use_worktree = enabled && !busy;
         let registered_tasks = manager.tasks(&repository.id);
         for approval in manager.pending_approvals(&repository.id).requests {
             if let Some(task) = registered_tasks
@@ -410,6 +417,7 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
                     id: found.id,
                     name: redact(&found.name).chars().take(100).collect(),
                     folder: true,
+                    busy: false,
                 }),
         );
     }
@@ -611,6 +619,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             prompt,
             model,
             images,
+            isolate: _,
         } => {
             let prompt = if prompt.trim().is_empty() && !images.is_empty() {
                 IMAGE_PROMPT.to_owned()

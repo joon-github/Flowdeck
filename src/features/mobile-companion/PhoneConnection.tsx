@@ -259,9 +259,22 @@ function PhoneConnectionPanel() {
   )
 }
 
+const openEvent = 'flowdeck:open-phone-connection'
+
+/** Opens the phone connection dialog from elsewhere, such as the setup checklist. */
+export function openPhoneConnection() {
+  window.dispatchEvent(new Event(openEvent))
+}
+
 export function PhoneConnection() {
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    const show = () => setOpen(true)
+    window.addEventListener(openEvent, show)
+    return () => window.removeEventListener(openEvent, show)
+  }, [])
   return (
-    <Dialog.Root>
+    <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild><IconButton label="모바일 연결"><Smartphone size={20} aria-hidden="true" /></IconButton></Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="workspace-overlay" />

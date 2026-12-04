@@ -10,6 +10,7 @@ import { ScheduleTab } from '../features/scheduler/ScheduleTab';
 import { waitingTasks } from '../features/home/model';
 import { PhoneConnection } from '../features/mobile-companion/PhoneConnection';
 import { Settings } from '../features/settings/Settings';
+import { SetupChecklist } from '../features/setup/SetupChecklist';
 import { removeTerminalWorkspace, selectTerminal } from '../features/terminal/terminal-runtime';
 import { ProjectTabs } from '../features/workspace/ProjectTabs';
 import { RenameProject } from '../features/workspace/RenameProject';
@@ -81,7 +82,7 @@ export default function App() {
       <ProjectTabs onAdd={(path) => { void add(path ? [path] : undefined); }} onRemove={(repository) => { void remove(repository); }} onRename={setRename}
         onOpenFolder={(repository) => { api.openFolder(repository.id).catch((error: unknown) => onError(errorMessage(error))); }} onSelect={openProject}
         homeActive={globalScreen} onHome={() => setScreen('home')} waitingCount={waiting.length}
-        globalActions={<><PhoneConnection />{globalScreen && <Settings />}</>} />
+        globalActions={<><SetupChecklist /><PhoneConnection />{globalScreen && <Settings />}</>} />
       <div className="app-content">
         <div className="app-workspace" inert={globalScreen} aria-hidden={globalScreen || undefined}>
           {project ? <ProjectWorkspace key={project.id} repository={project} onError={onError} onNotice={onNotice}
