@@ -10,7 +10,7 @@ import type { Agent, AgentCommands, Repository } from '../../services/tauri/type
 import './settings.css';
 
 const agents: { key: Agent; name: string; command: string }[] = [
-  { key: 'cursor', name: 'Cursor Agent', command: 'agent' },
+  { key: 'cursor', name: 'Cursor Agent', command: 'cursor-agent' },
   { key: 'codex', name: 'Codex', command: 'codex' },
   { key: 'claude', name: 'Claude Code', command: 'claude' },
   { key: 'opencode', name: 'OpenCode', command: 'opencode' },

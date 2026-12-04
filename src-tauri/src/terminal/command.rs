@@ -33,7 +33,8 @@ impl TerminalKind {
 
     fn executables(self) -> &'static [&'static str] {
         match self {
-            Self::Cursor => &["agent", "cursor-agent"],
+            // `agent` is the newer name, but other tools use it too; the Cursor-specific one comes first.
+            Self::Cursor => &["cursor-agent", "agent"],
             Self::Codex => &["codex"],
             Self::Claude => &["claude"],
             Self::Opencode => &["opencode"],

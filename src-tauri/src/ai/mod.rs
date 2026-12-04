@@ -54,7 +54,8 @@ impl Provider {
         match self {
             Self::Codex => &["codex"],
             Self::Claude => &["claude"],
-            Self::Cursor => &["agent", "cursor-agent"],
+            // `agent` is the newer name, but other tools use it too; the Cursor-specific one comes first.
+            Self::Cursor => &["cursor-agent", "agent"],
         }
     }
 }

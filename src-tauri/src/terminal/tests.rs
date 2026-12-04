@@ -139,7 +139,26 @@ fn uses_legacy_cursor_cli_and_honors_explicit_override() {
     );
     assert_eq!(result[0].command, "cursor-agent");
     assert!(result[0].installed);
+}
 
+#[cfg(unix)]
+#[test]
+fn prefers_the_cursor_specific_cli_name_over_the_generic_agent() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let install = |name: &str| {
+        let file = directory.path().join(name);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let path = directory.path().as_os_str();
+    install("agent");
+    let found = |name| agent_executable(TerminalKind::Cursor, "", path, directory.path()).map(|(_, command)| command) == Some(name);
+    assert!(found("agent".to_owned()), "a newer install with only the generic name still works");
+    install("cursor-agent");
+    assert!(found("cursor-agent".to_owned()), "both installed: the Cursor-specific name wins");
+    assert_eq!(detect_agents(path, &HashMap::new())[0].command, "cursor-agent");
 }
 
 #[cfg(unix)]
