@@ -137,9 +137,11 @@ fn program(path: OsString) -> Option<PathBuf> {
     .find(|candidate| candidate.is_file())
 }
 
+// An app opened from Finder has no terminal environment, so the Tailscale.app binary would
+// try to start its GUI instead of answering as the CLI unless asked to.
 fn command(program: &Path) -> Command {
     let mut command = Command::new(program);
-    command.stdin(Stdio::null()).kill_on_drop(true);
+    command.env("TAILSCALE_BE_CLI", "1").stdin(Stdio::null()).kill_on_drop(true);
     command
 }
 
@@ -401,6 +403,7 @@ mod tests {
         let program = directory.path().join("tailscale");
         let script = format!(
             r#"#!/bin/sh
+[ "$TAILSCALE_BE_CLI" = 1 ] || exit 1
 case "$*" in
     "status --json --peers=false") printf '%s\n' '{{"BackendState":"Running","Self":{{"DNSName":"{HOST}."}}}}' ;;
     "serve status --json")
