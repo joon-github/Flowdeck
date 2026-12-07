@@ -105,15 +105,15 @@ export default function FileText({ repositoryId, path, title, text, readOnly, po
 
   useEffect(() => {
     const view = editor.current;
-    const language = lspLanguage(path);
-    if (!view || !nativeAvailable || !language || readOnly) {
+    const target = lspLanguage(path);
+    if (!view || !nativeAvailable || !target || readOnly) {
       onLspStatus(null);
       return;
     }
-    const unsubscribe = subscribeLanguageServer(repositoryId, (state) => {
+    const unsubscribe = subscribeLanguageServer(repositoryId, target.server, (state) => {
       onLspStatus(state.kind === 'ready' ? { kind: 'ready' } : state);
       view.dispatch({ effects: lsp.reconfigure(state.kind === 'ready'
-        ? languageServerExtension(state, repositoryId, path, language,
+        ? languageServerExtension(state, repositoryId, path, target.language,
           (file, target) => latest.current.onDefinition?.(file, target))
         : []) });
     });

@@ -22,7 +22,7 @@ class RepositoryServer {
   private writes = Promise.resolve();
   private closed = false;
 
-  constructor(readonly repositoryId: string) {
+  constructor(readonly repositoryId: string, readonly server: string) {
     void this.connect();
   }
 
@@ -50,25 +50,33 @@ class RepositoryServer {
   private close() {
     this.closed = true;
     clearTimeout(this.idle);
-    if (servers.get(this.repositoryId) === this) servers.delete(this.repositoryId);
+    const key = serverKey(this.repositoryId, this.server);
+    if (servers.get(key) === this) servers.delete(key);
     if (this.state.kind === 'ready') this.state.client.disconnect();
     this.receive = undefined;
     const id = this.id;
-    if (id) void this.writes.then(() => editorLspApi.stop(this.repositoryId, id)).catch(() => {});
+    if (id) void this.writes.then(() => editorLspApi.stop(this.repositoryId, this.server, id)).catch(() => {});
   }
 
   private async connect() {
     try {
-      const { id, rootUri } = await editorLspApi.start(this.repositoryId, (event) => {
+      const info = await editorLspApi.server(this.server);
+      if (this.closed) return;
+      if (!info.installed) {
+        this.close();
+        this.setState({ kind: 'missing', installable: info.installable, note: info.note });
+        return;
+      }
+      const { id, rootUri } = await editorLspApi.start(this.repositoryId, this.server, (event) => {
         if (event.type === 'stopped') {
-          this.fail('언어 서버가 종료되었습니다. Node.js 22.22.2 이상인지 확인한 뒤 다시 연결하세요.');
+          this.fail('언어 서버가 종료되었습니다. 설치 상태와 Node.js 22.22.2 이상인지 확인한 뒤 다시 연결하세요.');
         } else {
           this.receive?.(event.message);
         }
       });
       this.id = id;
       if (this.closed) {
-        await editorLspApi.stop(this.repositoryId, id);
+        await editorLspApi.stop(this.repositoryId, this.server, id);
         return;
       }
       const client = new LSPClient({
@@ -82,7 +90,7 @@ class RepositoryServer {
         unsubscribe: () => { this.receive = undefined; },
         send: (message) => {
           this.writes = this.writes.then(async () => {
-            if (!this.closed) await editorLspApi.send(this.repositoryId, id, message);
+            if (!this.closed) await editorLspApi.send(this.repositoryId, this.server, id, message);
           }).catch((error: unknown) => this.fail(errorMessage(error)));
         },
       });
@@ -94,11 +102,14 @@ class RepositoryServer {
   }
 }
 
-export function subscribeLanguageServer(repositoryId: string, listener: Listener) {
-  let server = servers.get(repositoryId);
+const serverKey = (repositoryId: string, server: string) => JSON.stringify([repositoryId, server]);
+
+export function subscribeLanguageServer(repositoryId: string, serverId: string, listener: Listener) {
+  const key = serverKey(repositoryId, serverId);
+  let server = servers.get(key);
   if (!server) {
-    server = new RepositoryServer(repositoryId);
-    servers.set(repositoryId, server);
+    server = new RepositoryServer(repositoryId, serverId);
+    servers.set(key, server);
   }
   return server.subscribe(listener);
 }

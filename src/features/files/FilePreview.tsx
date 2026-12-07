@@ -4,13 +4,16 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { IconButton } from '../../components/ui/IconButton';
 import { api, errorMessage } from '../../services/tauri/client';
 import type { FilePreviewData } from '../../services/tauri/types';
+import { lspLanguage } from '../editor/lsp-support';
 import type { FilePosition, LspStatus } from '../editor/lsp-support';
 import { ReviewActions } from '../agent-review/ReviewWorkspace';
 import { diskText, editorText, setFileDraft, useFileDrafts } from './drafts';
 import type { FileDraft } from './drafts';
+import { LspInstallNotice } from './LspInstallNotice';
 import './files.css';
 
 const FileText = lazy(() => import('./FileText'));
+const dismissedLspNotices = new Set<string>();
 
 interface Props {
   repositoryId: string;
@@ -35,6 +38,8 @@ function FilePane({ repositoryId, path, position, revision, onDefinition, onHide
   const [savedFile, setSavedFile] = useState<{ text: string }>();
   const [lsp, setLsp] = useState<LspStatus | null>(null);
   const [lspAttempt, setLspAttempt] = useState(0);
+  const lspTarget = path ? lspLanguage(path) : null;
+  const [lspNoticeHidden, setLspNoticeHidden] = useState(() => !!lspTarget && dismissedLspNotices.has(lspTarget.server));
   const discardOnRead = useRef<FileDraft>(undefined);
   const saving = !!draft?.saving;
 
@@ -122,8 +127,14 @@ function FilePane({ repositoryId, path, position, revision, onDefinition, onHide
           {lsp?.kind === 'unavailable' && <button type="button" className="file-lsp-status is-unavailable"
             title={lsp.message} aria-label={`언어 서버 다시 연결. ${lsp.message}`}
             onClick={() => setLspAttempt((attempt) => attempt + 1)}>LSP 다시 연결</button>}
-          {lsp && lsp.kind !== 'unavailable' && <span className="file-lsp-status" role="status"
-            data-ready={lsp.kind === 'ready'} title={lsp.kind === 'ready' ? 'TypeScript 언어 서버 연결됨' : 'TypeScript 언어 서버 연결 중'}>
+          {lsp?.kind === 'missing' && lspNoticeHidden && lspTarget && <button type="button"
+            className="file-lsp-status is-unavailable" title={`${lspTarget.name} 언어 서버가 설치되어 있지 않습니다.`}
+            onClick={() => { dismissedLspNotices.delete(lspTarget.server); setLspNoticeHidden(false); }}>
+            {lsp.installable ? 'LSP 설치' : 'LSP 없음'}
+          </button>}
+          {(lsp?.kind === 'connecting' || lsp?.kind === 'ready') && <span className="file-lsp-status" role="status"
+            data-ready={lsp.kind === 'ready'}
+            title={`${lspTarget?.name ?? ''} 언어 서버 ${lsp.kind === 'ready' ? '연결됨' : '연결 중'}`}>
             {lsp.kind === 'ready' ? 'LSP' : 'LSP 연결 중'}
           </span>}
           {(draft || onDisk !== undefined) && <IconButton label="파일 저장" className="file-save-button"
@@ -145,6 +156,9 @@ function FilePane({ repositoryId, path, position, revision, onDefinition, onHide
       {!draft && data?.kind === 'image' && <div className="file-preview-image">
         <img src={`data:${data.mime};base64,${data.base64}`} alt={name} />
       </div>}
+      {lsp?.kind === 'missing' && lspTarget && !lspNoticeHidden && <LspInstallNotice target={lspTarget} status={lsp}
+        onReady={() => setLspAttempt((attempt) => attempt + 1)}
+        onDismiss={() => { dismissedLspNotices.add(lspTarget.server); setLspNoticeHidden(true); }} />}
       {saveError && <p className="file-preview-note" role="alert">{saveError}</p>}
       {externalChange && !saveError && <p className="file-preview-note" role="alert">
         파일이 다른 곳에서 바뀌었습니다. 편집 내용을 복사한 뒤 새로고침하면 디스크의 최신 내용을 열 수 있습니다.

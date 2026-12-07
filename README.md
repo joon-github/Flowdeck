@@ -43,7 +43,7 @@
 
 - 파일 탐색기에서 텍스트와 이미지를 미리 봅니다. `.git`은 표시하지 않습니다.
 - CodeMirror 기반 에디터로 텍스트 파일을 편집하고 저장합니다. 저장은 임시 파일을 만든 뒤 교체하는 방식이며 파일 권한을 유지합니다.
-- TypeScript와 JavaScript 파일을 열면 로컬 언어 서버가 오류 표시, 자동완성, 타입 정보, 정의 이동을 제공합니다. `F12` 또는 `⌘`(Windows·Linux는 `Ctrl`)를 누른 채 클릭하면 저장소 안의 정의를 엽니다.
+- TypeScript와 JavaScript 파일을 열면 로컬 언어 서버가 오류 표시, 자동완성, 타입 정보, 정의 이동을 제공합니다. Python, CSS, HTML, JSON, YAML, Bash 파일을 처음 열면 편집기 상단에서 해당 언어 서버를 설치할 수 있고, Rust와 Go는 `PATH`의 rust-analyzer와 gopls를 사용합니다. `F12` 또는 `⌘`(Windows·Linux는 `Ctrl`)를 누른 채 클릭하면 저장소 안의 정의를 엽니다.
 - 편집 중 디스크의 내용이 바뀌었으면 저장 전에 충돌을 알려 줍니다.
 - UTF-8 텍스트 파일 512 KB 이하를 대상으로 하며, BOM과 줄바꿈 형식을 보존합니다.
 
@@ -150,7 +150,7 @@ pnpm tauri build --bundles app -- --locked
 - **Session Fork**: 분기 후 실제 대화 동작은 측정하지 않았습니다. Cursor에는 fork 명령이 없습니다.
 - **Agent Handoff**: Cursor 기록은 일부만 읽습니다. Codex의 압축된 세션 파일(`.jsonl.zst`)은 읽지 않습니다.
 - **관리형 Auto Agent**: 사용자 지정 CLI 인수와 일반 PTY 입력은 연결되지 않습니다. 대화형 확인이 필요한 요청은 대화형 CLI에서 처리합니다.
-- **편집기**: TypeScript·JavaScript 언어 서버를 앱에 포함합니다. 실행에는 Node.js 22.22.2 이상이 필요하며 연결 상태는 편집기 헤더에서 확인할 수 있습니다.
+- **편집기**: TypeScript·JavaScript 언어 서버를 앱에 포함합니다. 그 밖의 언어 서버는 `src-tauri/src/lsp/catalog.rs`에 고정한 버전을 앱 데이터 폴더의 `language-servers/`에 npm으로 설치합니다. 실행에는 Node.js 22.22.2 이상이 필요하며 연결 상태는 편집기 헤더에서 확인할 수 있습니다.
 - **PR 기능**: `gh` CLI 설치와 인증이 필요합니다.
 
 ## 문서

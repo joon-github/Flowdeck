@@ -3,14 +3,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
     process::Stdio,
     sync::Mutex,
     time::Duration,
 };
-use tauri::{AppHandle, Manager, State, Url, ipc::Channel, path::BaseDirectory};
+use tauri::{AppHandle, State, Url, ipc::Channel};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -20,6 +20,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+pub mod catalog;
 #[cfg(test)]
 mod tests;
 
@@ -40,13 +41,14 @@ pub struct Connection {
     root_uri: String,
 }
 
+/// Running servers by repository and server id from the catalog.
 #[derive(Default)]
-pub struct LanguageServers(Mutex<HashMap<String, Server>>);
+pub struct LanguageServers(Mutex<HashMap<(String, String), Server>>);
 
 struct Server {
     id: String,
     root: PathBuf,
-    tsserver: PathBuf,
+    options: Value,
     messages: mpsc::Sender<String>,
     _stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -54,7 +56,10 @@ struct Server {
 
 impl LanguageServers {
     pub fn close_repository(&self, repository_id: &str) {
-        self.0.lock().unwrap().remove(repository_id);
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|(repository, _), _| repository != repository_id);
     }
 
     pub fn close_all(&self) {
@@ -74,10 +79,35 @@ impl LanguageServers {
 }
 
 #[tauri::command]
+pub fn editor_lsp_server(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    server: String,
+) -> Result<catalog::ServerInfo, String> {
+    catalog::server_info(&app, &server, state.path_env())
+}
+
+/// Installs a catalog server that ships through npm, reporting npm's output lines.
+#[tauri::command]
+pub async fn editor_lsp_install(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    installs: State<'_, catalog::Installs>,
+    server: String,
+    output: Channel<String>,
+) -> Result<(), String> {
+    catalog::install(&app, &installs, &server, state.path_env(), |line| {
+        let _ = output.send(line);
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn editor_lsp_start(
     app: AppHandle,
     state: State<'_, Workspace>,
     repository_id: String,
+    server: String,
     stream: Channel<ServerEvent>,
 ) -> Result<Connection, String> {
     let _registration = state.registration.lock().await;
@@ -87,20 +117,19 @@ pub async fn editor_lsp_start(
     }
     let root_uri =
         Url::from_directory_path(&root).map_err(|_| "프로젝트 경로를 URI로 변환할 수 없습니다.")?;
-    let (cli, tsserver) = runtime_paths(&app)?;
-    let node = which::which_in("node", Some(state.path_env()), std::env::temp_dir())
-        .map_err(|_| "Node.js 22.22.2 이상을 설치한 뒤 다시 연결하세요.")?;
-    let child = spawn_server(&node, &cli, state.path_env()).map_err(|error| error.to_string())?;
+    let launch = catalog::launch(&app, &server, &root, state.path_env())?;
+    let child = spawn_server(&launch.program, &launch.args, &launch.cwd, state.path_env())
+        .map_err(|error| error.to_string())?;
     let id = Uuid::new_v4().to_string();
     let (messages, incoming) = mpsc::channel(32);
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(serve(child, stream, incoming, stopped));
     state.language_servers.0.lock().unwrap().insert(
-        repository_id,
+        (repository_id, server),
         Server {
             id: id.clone(),
             root,
-            tsserver,
+            options: launch.options,
             messages,
             _stop: stop,
             task,
@@ -116,15 +145,16 @@ pub async fn editor_lsp_start(
 pub fn editor_lsp_send(
     state: State<'_, Workspace>,
     repository_id: String,
+    server: String,
     id: String,
     message: String,
 ) -> Result<(), String> {
     let servers = state.language_servers.0.lock().unwrap();
     let server = servers
-        .get(&repository_id)
+        .get(&(repository_id, server))
         .filter(|server| server.id == id)
         .ok_or("언어 서버 연결이 종료되었습니다.")?;
-    let message = client_message(&server.root, &server.tsserver, &message)?;
+    let message = client_message(&server.root, &server.options, &message)?;
     server
         .messages
         .try_send(message)
@@ -132,13 +162,16 @@ pub fn editor_lsp_send(
 }
 
 #[tauri::command]
-pub fn editor_lsp_stop(state: State<'_, Workspace>, repository_id: String, id: String) {
+pub fn editor_lsp_stop(
+    state: State<'_, Workspace>,
+    repository_id: String,
+    server: String,
+    id: String,
+) {
     let mut servers = state.language_servers.0.lock().unwrap();
-    if servers
-        .get(&repository_id)
-        .is_some_and(|server| server.id == id)
-    {
-        servers.remove(&repository_id);
+    let key = (repository_id, server);
+    if servers.get(&key).is_some_and(|server| server.id == id) {
+        servers.remove(&key);
     }
 }
 
@@ -152,35 +185,11 @@ pub fn editor_lsp_resolve_file(
     repository_file(&root, &uri)
 }
 
-fn runtime_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
-    #[cfg(debug_assertions)]
-    {
-        let dependencies = Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules");
-        let cli = dependencies.join("typescript-language-server/lib/cli.mjs");
-        let tsserver = dependencies.join("flowdeck-typescript/lib/tsserver.js");
-        if cli.is_file() && tsserver.is_file() {
-            return Ok((cli, tsserver));
-        }
-    }
-    let resources = app
-        .path()
-        .resolve("language-servers/typescript", BaseDirectory::Resource)
-        .map_err(|e| e.to_string())?;
-    let cli = resources.join("server/cli.mjs");
-    let tsserver = resources.join("typescript/lib/tsserver.js");
-    if cli.is_file() && tsserver.is_file() {
-        Ok((cli, tsserver))
-    } else {
-        Err("앱의 TypeScript 언어 서버 파일을 찾을 수 없습니다.".into())
-    }
-}
-
-fn spawn_server(node: &Path, cli: &Path, path: &OsStr) -> io::Result<Child> {
-    let mut command = Command::new(node);
+fn spawn_server(program: &Path, args: &[OsString], cwd: &Path, path: &OsStr) -> io::Result<Child> {
+    let mut command = Command::new(program);
     command
-        .arg(cli)
-        .arg("--stdio")
-        .current_dir(cli.parent().ok_or(ErrorKind::NotFound)?)
+        .args(args)
+        .current_dir(cwd)
         .env("PATH", path)
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH")
@@ -232,7 +241,7 @@ async fn serve(
     if !matches!(exited, Ok(Ok(_))) {
         #[cfg(unix)]
         if let Some(pid) = child.id() {
-            // Terminate tsserver children together with the LSP process if it stopped responding.
+            // Terminate server children such as tsserver together with the LSP process if it stopped responding.
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }
@@ -281,7 +290,7 @@ fn repository_file(root: &Path, uri: &str) -> Result<String, String> {
     Ok(file)
 }
 
-fn client_message(root: &Path, tsserver: &Path, message: &str) -> Result<String, String> {
+fn client_message(root: &Path, options: &Value, message: &str) -> Result<String, String> {
     let invalid = "지원하지 않는 언어 서버 메시지입니다.";
     if message.len() > MAX_MESSAGE {
         return Err(invalid.into());
@@ -303,10 +312,7 @@ fn client_message(root: &Path, tsserver: &Path, message: &str) -> Result<String,
                 "processId": std::process::id(),
                 "rootUri": root_uri.as_str(),
                 "capabilities": value["params"]["capabilities"],
-                "initializationOptions": {
-                    "disableAutomaticTypingAcquisition": true,
-                    "tsserver": { "path": tsserver, "useSyntaxServer": "never" }
-                }
+                "initializationOptions": options
             });
             return Ok(value.to_string());
         }

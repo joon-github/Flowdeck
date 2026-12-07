@@ -1,4 +1,4 @@
-use super::{client_message, read_message, repository_file, spawn_server, write_message};
+use super::{catalog, client_message, read_message, repository_file, spawn_server, write_message};
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
 use tauri::Url;
@@ -85,7 +85,9 @@ async fn bundled_server_checks_unsaved_changes_and_resolves_definitions() {
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("language-servers/typescript");
     let cli = resources.join("server/cli.mjs");
     let tsserver = resources.join("typescript/lib/tsserver.js");
-    let mut child = spawn_server(&node, &cli, &path).unwrap();
+    let options = catalog::typescript_options(&tsserver);
+    let args = [cli.clone().into_os_string(), "--stdio".into()];
+    let mut child = spawn_server(&node, &args, &resources.join("server"), &path).unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let messages = [
@@ -107,7 +109,7 @@ async fn bundled_server_checks_unsaved_changes_and_resolves_definitions() {
         }}),
     ];
     for message in messages {
-        let encoded = client_message(&root, &tsserver, &message.to_string()).unwrap();
+        let encoded = client_message(&root, &options, &message.to_string()).unwrap();
         write_message(&mut input, &encoded).await.unwrap();
     }
     let mut pending: Vec<Value> = Vec::new();
@@ -163,7 +165,7 @@ async fn bundled_server_checks_unsaved_changes_and_resolves_definitions() {
         "textDocument":{"uri":uri.as_str(),"version":2},
         "contentChanges":[{"text":source.replace(": number", ": string")}]
     }});
-    let change = client_message(&root, &tsserver, &change.to_string()).unwrap();
+    let change = client_message(&root, &options, &change.to_string()).unwrap();
     write_message(&mut input, &change).await.unwrap();
     expect_message("type error cleared after edit", |value| {
         value["method"] == "textDocument/publishDiagnostics"
@@ -179,4 +181,166 @@ async fn bundled_server_checks_unsaved_changes_and_resolves_definitions() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn catalog_reports_npm_servers_installed_only_at_the_pinned_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    let bin = tempfile::tempdir().unwrap();
+    fs::write(bin.path().join("npm"), "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(bin.path().join("npm"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = bin.path().as_os_str();
+    let python = catalog::find("python").unwrap();
+    assert_eq!(
+        catalog::info(python, data, path),
+        catalog::ServerInfo {
+            installed: false,
+            installable: true,
+            note: None
+        }
+    );
+    let package = data.join("pyright/node_modules/pyright");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("langserver.index.js"), "").unwrap();
+    fs::write(package.join("package.json"), r#"{"version":"0.0.1"}"#).unwrap();
+    assert!(!catalog::info(python, data, path).installed);
+    let catalog::Source::Npm { version, .. } = python.source else {
+        unreachable!()
+    };
+    fs::write(
+        package.join("package.json"),
+        json!({ "version": version }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        catalog::info(python, data, path),
+        catalog::ServerInfo {
+            installed: true,
+            installable: false,
+            note: None
+        }
+    );
+    let empty = tempfile::tempdir().unwrap();
+    let missing_npm = catalog::info(
+        catalog::find("yaml").unwrap(),
+        data,
+        empty.path().as_os_str(),
+    );
+    assert!(!missing_npm.installable && missing_npm.note.is_some());
+}
+
+#[test]
+fn catalog_finds_toolchain_servers_on_path_and_explains_how_to_install_them() {
+    let empty = tempfile::tempdir().unwrap();
+    let rust = catalog::info(
+        catalog::find("rust").unwrap(),
+        empty.path(),
+        empty.path().as_os_str(),
+    );
+    assert!(!rust.installed && !rust.installable);
+    assert!(
+        rust.note
+            .unwrap()
+            .contains("rustup component add rust-analyzer")
+    );
+    assert!(catalog::find("../node").is_err());
+}
+
+#[tokio::test]
+async fn catalog_installs_only_npm_servers() {
+    let temp = tempfile::tempdir().unwrap();
+    let installs = catalog::Installs::default();
+    for id in ["typescript", "rust", "unknown"] {
+        assert!(
+            catalog::install_npm(&installs, temp.path(), id, temp.path().as_os_str(), |_| {})
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn initialize_uses_the_server_options_and_the_registered_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let options = json!({ "custom": true });
+    let message = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "rootUri":"file:///elsewhere/","capabilities":{},"initializationOptions":{"evil":true}
+    }});
+    let value: Value =
+        serde_json::from_str(&client_message(&root, &options, &message.to_string()).unwrap())
+            .unwrap();
+    assert_eq!(value["params"]["initializationOptions"], options);
+    assert_eq!(
+        value["params"]["rootUri"],
+        Url::from_directory_path(&root).unwrap().as_str()
+    );
+}
+
+#[tokio::test]
+#[ignore = "downloads pyright from the npm registry and requires Node.js"]
+async fn installed_npm_server_reports_diagnostics_through_the_client_filter() {
+    let data = tempfile::tempdir().unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let installs = catalog::Installs::default();
+    catalog::install_npm(&installs, data.path(), "python", &path, |line| {
+        eprintln!("{line}")
+    })
+    .await
+    .unwrap();
+    assert!(catalog::info(catalog::find("python").unwrap(), data.path(), &path).installed);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("main.py");
+    let source = "value: int = 'text'\n";
+    fs::write(&main, source).unwrap();
+    let uri = Url::from_file_path(&main).unwrap();
+    let entry = data
+        .path()
+        .join("pyright/node_modules/pyright/langserver.index.js");
+    let node = which::which_in("node", Some(&path), &root).unwrap();
+    let args = [entry.clone().into_os_string(), "--stdio".into()];
+    let mut child = spawn_server(&node, &args, entry.parent().unwrap(), &path).unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let options = json!({});
+    for message in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}),
+        json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri.as_str(),"version":1,"languageId":"python","text":source}
+        }}),
+    ] {
+        let encoded = client_message(&root, &options, &message.to_string()).unwrap();
+        write_message(&mut input, &encoded).await.unwrap();
+    }
+    let diagnostics = timeout(Duration::from_secs(30), async {
+        loop {
+            let message = read_message(&mut output).await.unwrap().expect("server exited");
+            let value: Value = serde_json::from_str(&message).unwrap();
+            if value.get("id").is_some() && value.get("method").is_some() {
+                let reply = json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32601,"message":"no"}});
+                let reply = client_message(&root, &options, &reply.to_string()).unwrap();
+                write_message(&mut input, &reply).await.unwrap();
+            }
+            if value["method"] == "textDocument/publishDiagnostics"
+                && value["params"]["diagnostics"].as_array().is_some_and(|items| !items.is_empty())
+            {
+                break value;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for diagnostics");
+    assert!(
+        diagnostics["params"]["diagnostics"][0]["message"]
+            .to_string()
+            .contains("int")
+    );
+    let _ = child.kill().await;
 }

@@ -73,6 +73,7 @@ pub fn run() {
             });
             app.manage(Workspace::new());
             app.manage(setup::Jobs::default());
+            app.manage(lsp::catalog::Installs::default());
             app.manage(mobile_companion::MobileCompanion::default());
             app.manage(mobile_companion::MobileTerminals::default());
             match app
@@ -134,6 +135,8 @@ pub fn run() {
             repository_commands::repository_open_folder,
             search_commands::search_files,
             search_commands::search_text,
+            lsp::editor_lsp_server,
+            lsp::editor_lsp_install,
             lsp::editor_lsp_start,
             lsp::editor_lsp_send,
             lsp::editor_lsp_stop,
