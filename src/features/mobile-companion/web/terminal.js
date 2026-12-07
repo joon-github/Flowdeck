@@ -7,6 +7,10 @@
   ])
   const statusLabels = new Map([['running', '실행 중'], ['exited', '종료됨'], ['error', '오류']])
   const activeKey = 'flowdeck-mobile-terminal'
+  // A drag shorter than this is still a tap that focuses the terminal and opens the keyboard.
+  const DRAG_START_PX = 8
+  const MOMENTUM_DECAY = 0.95
+  const MOMENTUM_STOP = 0.03
   // Each UTF-16 unit is at most 3 UTF-8 bytes, so this stays under the 8KB input limit.
   const INPUT_UNITS = 2600
 
@@ -42,6 +46,7 @@
     let generation = 0
     let sessions = []
     let places = []
+    let limit = 8
     let activeId = null
     let term = null
     let fitter = null
@@ -70,6 +75,8 @@
 
     const current = () => sessions.find((session) => session.id === activeId)
     const running = () => current()?.status === 'running'
+    // The Mac drops ended shells to make room, so only running ones count toward the limit.
+    const full = () => sessions.filter((session) => session.status === 'running').length >= limit
 
     function theme() {
       const style = getComputedStyle(document.documentElement)
@@ -147,6 +154,9 @@
 
     function renderTabs() {
       tabs.replaceChildren(...sessions.map((session) => {
+        const item = document.createElement('div')
+        item.className = 'terminal-tab-item'
+        item.setAttribute('role', 'presentation')
         const tab = document.createElement('button')
         tab.type = 'button'
         tab.className = 'terminal-tab'
@@ -159,21 +169,36 @@
         state.textContent = session.status === 'running' ? session.title : statusLabels.get(session.status)
         tab.append(name, state)
         tab.addEventListener('click', () => { if (session.id !== activeId || stage.hidden) attach(session.id) })
-        return tab
+        const close = document.createElement('button')
+        close.type = 'button'
+        close.className = 'terminal-tab-close'
+        close.textContent = '×'
+        close.setAttribute('aria-label', `${session.placeName} 터미널 닫기`)
+        close.addEventListener('click', () => {
+          if (session.status === 'running'
+            && !window.confirm(`${session.placeName} 터미널을 종료할까요? 실행 중인 명령도 함께 종료됩니다.`)) return
+          void closeSession(session.id)
+        })
+        item.append(tab, close)
+        return item
       }))
       tabs.hidden = sessions.length === 0
       newButton.hidden = sessions.length === 0
-      newButton.disabled = sessions.length >= 4
     }
 
     function showPicker() {
       stopPoll()
       setError('')
+      const limited = full()
+      const limitNote = byId('terminal-limit')
+      limitNote.hidden = !limited
+      limitNote.textContent = limited
+        ? `터미널은 최대 ${limit}개까지 열 수 있습니다. 위 탭의 ×로 쓰지 않는 터미널을 닫으세요.` : ''
       placeList.replaceChildren(...places.map((place) => {
         const option = document.createElement('button')
         option.type = 'button'
         option.className = 'terminal-place'
-        option.disabled = opening
+        option.disabled = opening || limited
         option.textContent = place.name
         option.addEventListener('click', () => { void open(place.id) })
         return option
@@ -201,6 +226,7 @@
         setError('')
         sessions = data.sessions
         places = data.places
+        if (Number.isInteger(data.limit) && data.limit > 0) limit = data.limit
         const target = current() ?? sessions[sessions.length - 1]
         renderTabs()
         if (target) attach(target.id)
@@ -223,7 +249,8 @@
       try {
         const session = await api('/api/terminal/open', { place, cols, rows })
         if (mine !== generation) return
-        sessions = [...sessions, session]
+        const kept = sessions.length >= limit ? sessions.filter((item) => item.status === 'running') : sessions
+        sessions = [...kept, session]
         attach(session.id)
       } catch (reason) {
         if (mine !== generation) return
@@ -293,6 +320,94 @@
         }
       }
     }
+
+    // xterm.js only scrolls with a wheel or its scrollbar, so a finger drag becomes line scrolls.
+    // Full-screen apps (vim, less, tmux) get wheel events instead, which xterm turns into the
+    // mouse reports or arrow keys those apps expect.
+    let touch = null
+    let glide = 0
+
+    const lineHeight = () => term?._core?._renderService?.dimensions?.css?.cell?.height || 15
+    const fullScreenApp = () => term?.buffer?.active?.type === 'alternate' || (term?.modes?.mouseTrackingMode ?? 'none') !== 'none'
+
+    function scrollLines(lines, x, y) {
+      if (!term || !lines) return
+      if (!fullScreenApp()) {
+        term.scrollLines(lines)
+        return
+      }
+      const target = term.element?.querySelector('.xterm-screen') ?? term.element
+      for (let count = 0; count < Math.abs(lines); count += 1) {
+        target?.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: Math.sign(lines), deltaMode: 1, clientX: x, clientY: y, bubbles: true, cancelable: true,
+        }))
+      }
+    }
+
+    // Keeps the part of the drag that did not fill a whole line for the next move.
+    function scrollPixels(pixels, x, y) {
+      touch.rest += pixels
+      const lines = Math.trunc(touch.rest / lineHeight())
+      if (!lines) return
+      touch.rest -= lines * lineHeight()
+      scrollLines(lines, x, y)
+    }
+
+    function stopGlide() {
+      cancelAnimationFrame(glide)
+      glide = 0
+    }
+
+    screenNode.addEventListener('touchstart', (event) => {
+      stopGlide()
+      if (event.touches.length !== 1 || !term) {
+        touch = null
+        return
+      }
+      const { clientX, clientY } = event.touches[0]
+      touch = { x: clientX, y: clientY, startY: clientY, time: event.timeStamp, rest: 0, moved: false, velocity: 0 }
+    }, { passive: true })
+
+    screenNode.addEventListener('touchmove', (event) => {
+      if (!touch || event.touches.length !== 1) return
+      const { clientX, clientY } = event.touches[0]
+      if (!touch.moved && Math.abs(clientY - touch.startY) < DRAG_START_PX) return
+      touch.moved = true
+      event.preventDefault()
+      const moved = touch.y - clientY
+      const elapsed = Math.max(1, event.timeStamp - touch.time)
+      touch.velocity = 0.8 * (moved / elapsed) + 0.2 * touch.velocity
+      Object.assign(touch, { x: clientX, y: clientY, time: event.timeStamp })
+      scrollPixels(moved, clientX, clientY)
+    }, { passive: false })
+
+    function endTouch() {
+      const last = touch
+      touch = null
+      // Arrow keys sent to a full-screen app would overshoot, so only the scrollback glides.
+      if (!last?.moved || fullScreenApp() || Math.abs(last.velocity) < 0.2) return
+      let velocity = last.velocity
+      let previous = performance.now()
+      touch = last
+      const step = (now) => {
+        if (touch !== last) return
+        scrollPixels(velocity * (now - previous), last.x, last.y)
+        previous = now
+        velocity *= MOMENTUM_DECAY
+        if (Math.abs(velocity) < MOMENTUM_STOP) {
+          touch = null
+          glide = 0
+          return
+        }
+        glide = requestAnimationFrame(step)
+      }
+      glide = requestAnimationFrame(step)
+    }
+    screenNode.addEventListener('touchend', endTouch)
+    screenNode.addEventListener('touchcancel', () => {
+      stopGlide()
+      touch = null
+    })
 
     function setCtrl(active) {
       ctrl = active
@@ -368,11 +483,17 @@
         }
       }
       sessions = sessions.filter((session) => session.id !== id)
-      if (activeId === id) {
+      const wasActive = activeId === id
+      if (wasActive) {
         activeId = null
         remember()
       }
       renderTabs()
+      if (!picker.hidden) {
+        showPicker()
+        return
+      }
+      if (!wasActive) return
       const next = sessions[sessions.length - 1]
       if (next) attach(next.id)
       else showPicker()

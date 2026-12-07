@@ -41,6 +41,13 @@ impl Browser {
         self.login.is_some()
     }
 
+    /// Previews run on other ports of the same Tailscale host, so the app may frame only those.
+    pub fn preview_frames(&self) -> Option<String> {
+        let authority = self.origin.strip_prefix("https://").filter(|_| self.secure())?;
+        let host = authority.split_once(':').map_or(authority, |(host, _)| host);
+        Some(format!("https://{host}:*"))
+    }
+
     pub fn accepts_api(&self, headers: &HeaderMap, changing: bool) -> bool {
         if header(headers, "sec-fetch-site").is_some_and(|site| site != "same-origin") {
             return false;

@@ -429,6 +429,7 @@ class FakeTerminal {
   write(bytes) { this.output += new TextDecoder().decode(bytes) }
   reset() { this.output = '' }
   resize(cols, rows) { Object.assign(this, { cols, rows }) }
+  scrollLines(lines) { this.scrolled = (this.scrolled ?? 0) + lines }
   focus() {}
 }
 
@@ -567,7 +568,7 @@ it('explains why a stopped task needs the desktop, on the home list and in the c
   fireEvent.click(row)
   await waitFor(() => expect(document.getElementById('chat-notice').textContent).toBe(notice))
   expect(document.getElementById('chat-notice').hidden).toBe(false)
-  expect(screen.getByText('PC의 Flowdeck에서 위 안내를 확인한 뒤 이어갈 수 있습니다.')).toBeTruthy()
+  expect(screen.getByText('위 안내를 확인한 뒤 이어갈 수 있습니다.')).toBeTruthy()
 })
 
 it('closes the conversation panel when it is dragged to the left', async () => {
@@ -657,6 +658,49 @@ it('resumes a task stopped on a changed HEAD from the phone after showing the ch
   }))
 })
 
+it('confirms the masked handoff on the phone before continuing, as on the desktop', async () => {
+  const notice = '민감정보를 발견했습니다. 마스킹된 인계 기록을 확인한 후 재개하세요.'
+  const stopped = { ...task, title: '민감정보 작업', status: 'awaiting_user', canFollowup: false, canResume: true, contextReview: true, notice }
+  const submit = vi.fn()
+  open(async (url, options) => {
+    if (url === '/api/overview') return json({ tasks: [stopped], requests: [] })
+    if (url.startsWith('/api/context?')) return json({ text: '요청 [redacted]' })
+    if (url === '/api/prompt') {
+      submit(JSON.parse(options.body))
+      return json({ taskId: stopped.id, repositoryId: stopped.repositoryId })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 민감정보 작업' }))
+  const panel = within(await screen.findByRole('region', { name: '확인 필요' }))
+  fireEvent.click(panel.getByRole('button', { name: '작업 이어서 진행' }))
+  expect(await screen.findByText('인계 기록을 확인하고 전달 동의에 체크하세요.')).toBeTruthy()
+  expect(submit).not.toHaveBeenCalled()
+
+  fireEvent.click(panel.getByRole('button', { name: '인계 기록 보기' }))
+  await waitFor(() => expect(document.getElementById('context-text').textContent).toBe('요청 [redacted]'))
+  fireEvent.click(panel.getByRole('checkbox', { name: /전달에 동의합니다/ }))
+  fireEvent.click(panel.getByRole('button', { name: '작업 이어서 진행' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'resume', repositoryId: stopped.repositoryId, taskId: stopped.id, confirmWorktree: false, confirmContext: true,
+  }))
+})
+
+it('says why a finished conversation cannot be continued now', async () => {
+  const blocked = '이 프로젝트에서 다른 Agent가 작업 중입니다. 그 작업이 끝나면 이어갈 수 있습니다.'
+  const done = { ...task, title: '완료 작업', status: 'completed', canFollowup: false, canResume: false, blocked }
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [done], requests: [] })
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 완료 작업' }))
+  expect(await screen.findByText(blocked)).toBeTruthy()
+  expect(screen.queryByText(/지금 이어갈 수 없습니다/)).toBeNull()
+})
+
 it('sends a typed message along when resuming a stopped task', async () => {
   const stopped = { ...task, title: '일시 중지 작업', status: 'awaiting_user', canFollowup: false, canResume: true }
   const submit = vi.fn()
@@ -681,6 +725,46 @@ it('sends a typed message along when resuming a stopped task', async () => {
     prompt: '테스트부터 다시 실행해줘',
   }))
   expect(await screen.findByText('테스트부터 다시 실행해줘')).toBeTruthy()
+})
+
+it('pauses a running Agent from the composer instead of sending', async () => {
+  const running = { ...task, title: '실행 작업', status: 'running', canFollowup: false, canStop: true }
+  const stop = vi.fn()
+  let overview = { tasks: [running], requests: [] }
+  open(async (url, options) => {
+    if (url === '/api/overview') return json(overview)
+    if (url === '/api/task/stop') {
+      stop(JSON.parse(options.body))
+      overview = { tasks: [{ ...running, status: 'paused', canStop: undefined, canResume: true }], requests: [] }
+      return json({ ok: true })
+    }
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 실행 작업' }))
+  expect(document.getElementById('prompt-send').hidden).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Agent 중지' }))
+  expect(screen.getByRole('button', { name: 'Agent 중지하는 중' }).disabled).toBe(true)
+  await waitFor(() => expect(stop).toHaveBeenCalledWith({ repositoryId: running.repositoryId, taskId: running.id }))
+  expect(await screen.findByRole('button', { name: '작업 이어서 진행' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Agent 중지/ })).toBeNull()
+  expect(screen.getByRole('button', { name: '프롬프트 보내기' })).toBeTruthy()
+})
+
+it('shows why the Agent could not be stopped and lets the phone try again', async () => {
+  const running = { ...task, title: '실행 작업', status: 'running', canFollowup: false, canStop: true }
+  open(async (url) => {
+    if (url === '/api/overview') return json({ tasks: [running], requests: [] })
+    if (url === '/api/task/stop') return json({ error: '제어할 실행 중인 Auto Agent가 없습니다.' }, 409)
+    if (url.startsWith('/api/output?')) return new Promise(() => {})
+    throw new Error(url)
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 실행 작업' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Agent 중지' }))
+  expect(await screen.findByText('제어할 실행 중인 Auto Agent가 없습니다.')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Agent 중지' }).disabled).toBe(false)
 })
 
 it('keeps the conversation panel open when it is reopened after a timed close', async () => {
@@ -1005,4 +1089,85 @@ it('starts a new task in its own worktree when the project is busy', async () =>
   await waitFor(() => expect(submit).toHaveBeenCalledWith({
     kind: 'new', repositoryId: 'workspace', provider: null, prompt: '테스트 고쳐줘', isolate: true,
   }))
+})
+
+it('closes any terminal from its tab and explains the limit instead of hiding the new button', async () => {
+  const server = terminalServer()
+  server.state.sessions = Array.from({ length: 8 }, (_, index) => ({
+    id: `shell-${index}`, placeId: 'home', placeName: `셸 ${index}`, title: 'zsh', status: 'running',
+  }))
+  const confirm = vi.fn(() => true)
+  vi.stubGlobal('confirm', confirm)
+  openWithTerminal(server.fetch)
+  fireEvent.click(await screen.findByRole('button', { name: '터미널' }))
+  await screen.findByRole('tab', { name: /셸 7/ })
+
+  fireEvent.click(screen.getByRole('button', { name: '새 터미널' }))
+  expect(await screen.findByText(/터미널은 최대 8개까지 열 수 있습니다/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Flowdeck' }).disabled).toBe(true)
+
+  fireEvent.click(screen.getByRole('button', { name: '셸 2 터미널 닫기' }))
+  expect(confirm).toHaveBeenCalledWith('셸 2 터미널을 종료할까요? 실행 중인 명령도 함께 종료됩니다.')
+  await waitFor(() => expect(server.posts.at(-1)).toEqual(['/api/terminal/close', { id: 'shell-2' }]))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Flowdeck' }).disabled).toBe(false))
+  expect(screen.queryByRole('tab', { name: /셸 2/ })).toBeNull()
+  expect(screen.getByRole('heading', { name: '어디에서 셸을 열까요?' }), 'the picker stays open').toBeTruthy()
+  expect(screen.queryByText(/터미널은 최대 8개까지/)).toBeNull()
+})
+
+it('closes an ended terminal from its tab without asking and keeps the one being used', async () => {
+  const server = terminalServer()
+  server.state.sessions = [
+    { id: 'shell-1', placeId: 'home', placeName: '홈 폴더', title: 'zsh', status: 'running' },
+    { id: 'shell-2', placeId: 'repo', placeName: 'Flowdeck', title: 'zsh', status: 'exited' },
+  ]
+  sessionStorage.setItem('flowdeck-mobile-terminal', 'shell-1')
+  const confirm = vi.fn(() => true)
+  vi.stubGlobal('confirm', confirm)
+  openWithTerminal(server.fetch)
+  fireEvent.click(await screen.findByRole('button', { name: '터미널' }))
+  await screen.findByRole('tab', { name: /Flowdeck/ })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Flowdeck 터미널 닫기' }))
+  await waitFor(() => expect(server.posts.at(-1)).toEqual(['/api/terminal/close', { id: 'shell-2' }]))
+  expect(confirm).not.toHaveBeenCalled()
+  await waitFor(() => expect(screen.queryByRole('tab', { name: /Flowdeck/ })).toBeNull())
+  expect(screen.getByRole('tab', { name: /홈 폴더/ }).getAttribute('aria-selected')).toBe('true')
+})
+
+it('scrolls the terminal with a finger drag and leaves taps for the keyboard', async () => {
+  const server = terminalServer({
+    chunks: [{ data: encode('$ '), offset: 2, reset: false, status: 'running', title: 'zsh' }],
+  })
+  openWithTerminal(server.fetch)
+  fireEvent.click(await screen.findByRole('button', { name: '터미널' }))
+  fireEvent.click(await screen.findByRole('button', { name: '홈 폴더' }))
+  await waitFor(() => expect(FakeTerminal.last.output).toBe('$ '))
+  const surface = document.getElementById('terminal-screen')
+  const term = FakeTerminal.last
+  const at = (clientY) => ({ touches: [{ clientX: 40, clientY }] })
+
+  fireEvent.touchStart(surface, at(300))
+  fireEvent.touchMove(surface, at(297))
+  fireEvent.touchEnd(surface, { touches: [] })
+  expect(term.scrolled, 'a tap does not scroll').toBeUndefined()
+
+  fireEvent.touchStart(surface, at(300))
+  fireEvent.touchMove(surface, at(330))
+  fireEvent.touchMove(surface, at(390))
+  expect(term.scrolled, 'dragging down shows older lines').toBe(-6)
+  fireEvent.touchCancel(surface)
+
+  const screenLayer = document.createElement('div')
+  screenLayer.className = 'xterm-screen'
+  term.element = document.createElement('div')
+  term.element.append(screenLayer)
+  term.buffer = { active: { type: 'alternate' } }
+  const wheels = []
+  term.element.addEventListener('wheel', (event) => wheels.push([event.deltaY, event.deltaMode]))
+  fireEvent.touchStart(surface, at(300))
+  fireEvent.touchMove(surface, at(270))
+  fireEvent.touchEnd(surface, { touches: [] })
+  expect(wheels, 'full-screen apps such as vim get wheel steps instead').toEqual([[1, 1], [1, 1]])
+  expect(term.scrolled).toBe(-6)
 })

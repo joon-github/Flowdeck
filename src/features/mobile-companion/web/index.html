@@ -18,6 +18,7 @@
     <script src="./terminal.js" defer></script>
     <script src="./push.js" defer></script>
     <script src="./preview.js" defer></script>
+    <script src="./git.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
@@ -121,6 +122,10 @@
                 <dt>이전</dt><dd id="worktree-before"></dd>
                 <dt>현재</dt><dd id="worktree-after"></dd>
               </dl>
+              <div id="chat-context" class="context-review" hidden>
+                <button id="context-open" class="quiet" type="button">인계 기록 보기</button>
+                <label><input id="context-confirm" type="checkbox"> 민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다</label>
+              </div>
               <button id="chat-resume" class="primary" type="button" hidden>작업 이어서 진행</button>
             </section>
             <section id="chat-requests-panel" class="chat-requests" aria-label="이 대화의 응답 요청" hidden>
@@ -154,6 +159,7 @@
                 <textarea id="prompt-text" aria-label="프롬프트" placeholder="Agent에게 메시지 보내기"
                   rows="1" maxlength="12000" required></textarea>
                 <button id="prompt-send" class="primary icon-action" type="submit" aria-label="프롬프트 보내기" disabled><span aria-hidden="true">↑</span></button>
+                <button id="prompt-stop" class="icon-action" type="button" aria-label="Agent 중지" hidden><span aria-hidden="true">■</span></button>
               </div>
               <p id="prompt-error" class="error" role="alert" hidden></p>
             </form>
@@ -200,6 +206,7 @@
           <section id="terminal-picker" class="terminal-panel" aria-labelledby="terminal-picker-title" hidden>
             <h2 id="terminal-picker-title">어디에서 셸을 열까요?</h2>
             <p class="intro">Mac에서 로그인 셸을 열고 이 화면으로 입력과 출력을 주고받습니다.</p>
+            <p id="terminal-limit" class="notice" role="status" hidden></p>
             <div id="terminal-places" class="terminal-places"></div>
             <button id="terminal-picker-cancel" class="quiet" type="button" hidden>취소</button>
           </section>
@@ -227,12 +234,58 @@
             <button type="button" data-key="end-session" class="terminal-key-close">종료</button>
           </div>
         </section>
+        <section id="git-view" class="home-view git-view" aria-labelledby="git-title" hidden>
+          <header class="home-header git-header">
+            <button id="git-back" class="icon-action quiet" type="button" aria-label="저장소 목록" hidden><span aria-hidden="true">←</span></button>
+            <div class="home-heading">
+              <h1 id="git-title" tabindex="-1">Git</h1>
+              <p id="git-subtitle" class="home-status"></p>
+            </div>
+            <button id="git-refresh" class="quiet" type="button">새로고침</button>
+          </header>
+          <div id="git-error" class="notice git-error" role="alert" hidden></div>
+          <div id="git-repos" class="card git-repos"></div>
+          <div id="git-repo" hidden>
+            <section class="card git-branch-card" aria-label="브랜치와 원격 동기화">
+              <button id="git-branch" class="git-branch quiet" type="button" aria-haspopup="dialog" aria-label="브랜치 바꾸기">
+                <span class="git-branch-icon" aria-hidden="true"></span>
+                <strong id="git-branch-label"></strong>
+                <span class="git-branch-caret" aria-hidden="true">▾</span>
+              </button>
+              <p id="git-upstream" class="meta"></p>
+              <div id="git-sync" class="git-sync"></div>
+            </section>
+            <section id="git-progress" class="notice git-progress" aria-live="polite" hidden></section>
+            <p id="git-busy" class="notice git-busy" hidden>이 저장소에서 Agent가 작업 중입니다. 커밋하기 전에 Agent 작업이 끝났는지 확인하세요.</p>
+            <div class="git-tabs" role="tablist" aria-label="저장소 보기">
+              <button class="git-tab" type="button" role="tab" data-tab="changes">변경 사항 <span class="git-tab-count"></span></button>
+              <button class="git-tab" type="button" role="tab" data-tab="history">히스토리</button>
+              <button class="git-tab" type="button" role="tab" data-tab="stash">스태시</button>
+            </div>
+            <div id="git-changes-panel" role="tabpanel" aria-label="변경 사항"></div>
+            <div id="git-history-panel" role="tabpanel" aria-label="히스토리" hidden></div>
+            <div id="git-stash-panel" class="git-stash-panel" role="tabpanel" aria-label="스태시" hidden></div>
+          </div>
+          <form id="git-commit" class="git-commit" aria-label="커밋" hidden>
+            <textarea id="git-message" rows="1" maxlength="8000" placeholder="커밋 메시지" aria-label="커밋 메시지"></textarea>
+            <p id="git-commit-hint" class="meta"></p>
+            <div class="git-commit-actions">
+              <button id="git-ai" class="quiet" type="button" aria-label="AI로 커밋 메시지 만들기">AI</button>
+              <label class="git-check"><input id="git-commit-push" type="checkbox"> 푸시까지</label>
+              <button id="git-commit-submit" class="primary" type="submit" disabled>커밋</button>
+            </div>
+          </form>
+          <p id="git-toast" class="git-toast" role="status" hidden></p>
+        </section>
         <nav class="bottom-nav" aria-label="모바일 메뉴">
           <button id="nav-home" class="nav-tab" type="button" aria-current="page">
             <span class="nav-icon nav-icon-home" aria-hidden="true"></span>홈<span id="nav-pending" class="nav-pending" hidden></span>
           </button>
           <button id="nav-agent" class="nav-tab" type="button">
             <span class="nav-icon nav-icon-agent" aria-hidden="true"></span>Agent
+          </button>
+          <button id="nav-git" class="nav-tab" type="button">
+            <span class="nav-icon nav-icon-git" aria-hidden="true"></span>Git
           </button>
           <button id="nav-preview" class="nav-tab" type="button">
             <span class="nav-icon nav-icon-preview" aria-hidden="true"></span>미리보기
@@ -241,6 +294,62 @@
             <span class="nav-icon nav-icon-terminal" aria-hidden="true"></span>터미널
           </button>
         </nav>
+        <section id="preview-viewer" class="preview-viewer" aria-labelledby="viewer-name" hidden>
+          <header class="viewer-bar">
+            <button id="viewer-minimize" class="icon-action quiet" type="button" aria-label="미리보기 최소화">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <span id="viewer-pending" class="nav-pending viewer-pending" hidden></span>
+            </button>
+            <button id="viewer-back" class="icon-action quiet" type="button" aria-label="미리보기 뒤로 가기">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+            </button>
+            <div class="viewer-heading">
+              <strong id="viewer-name"></strong>
+              <span id="viewer-port"></span>
+            </div>
+            <button id="viewer-reload" class="icon-action quiet" type="button" aria-label="미리보기 새로고침">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            </button>
+            <a id="viewer-external" class="icon-action quiet viewer-external" target="_blank" rel="noopener" aria-label="새 탭에서 열기" aria-disabled="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="m20 4-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+            </a>
+            <button id="viewer-close" class="icon-action quiet" type="button" aria-label="미리보기 화면 닫기"><span aria-hidden="true">×</span></button>
+          </header>
+          <div id="viewer-body" class="viewer-body">
+            <p id="viewer-status" class="viewer-status" role="status" hidden></p>
+            <p id="viewer-toast" class="viewer-toast" role="status" hidden></p>
+          </div>
+        </section>
+        <button id="preview-bubble" class="preview-bubble" type="button" data-side="right" hidden>
+          <span class="nav-icon nav-icon-preview" aria-hidden="true"></span><span id="bubble-label"></span>
+        </button>
+        <dialog id="git-diff" class="git-diff-sheet" aria-labelledby="git-diff-title">
+          <header class="git-diff-header">
+            <button id="git-diff-back" class="icon-action quiet" type="button" aria-label="이전" hidden><span aria-hidden="true">←</span></button>
+            <div class="git-diff-heading">
+              <h2 id="git-diff-title"></h2>
+              <p id="git-diff-meta" class="meta"></p>
+            </div>
+            <button id="git-diff-close" class="icon-action quiet" type="button" aria-label="닫기"><span aria-hidden="true">×</span></button>
+          </header>
+          <div id="git-diff-body" class="git-diff-body"></div>
+          <div id="git-diff-actions" class="git-diff-actions" hidden></div>
+        </dialog>
+        <dialog id="git-branches" class="action-sheet git-branch-sheet" aria-labelledby="git-branches-title">
+          <div class="sheet-heading">
+            <h2 id="git-branches-title">브랜치</h2>
+            <button id="git-branches-close" class="icon-action quiet" type="button" aria-label="브랜치 목록 닫기">×</button>
+          </div>
+          <form id="git-branch-create" class="git-branch-create">
+            <input id="git-branch-name-input" type="text" placeholder="새 브랜치 이름" aria-label="새 브랜치 이름"
+              autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" maxlength="200">
+            <button class="primary" type="submit">만들고 전환</button>
+          </form>
+          <input id="git-branch-filter" class="git-branch-filter" type="search" placeholder="브랜치 검색" aria-label="브랜치 검색"
+            autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p id="git-branch-error" class="error" role="alert" hidden></p>
+          <div id="git-branch-list" class="git-branch-list"></div>
+        </dialog>
         <dialog id="task-sheet" class="task-sheet" aria-labelledby="task-sheet-title">
           <div class="sheet-heading">
             <h2 id="task-sheet-title">대화 목록</h2>
@@ -265,6 +374,11 @@
           <button id="image-viewer-close" class="image-viewer-close" type="button" aria-label="이미지 닫기">×</button>
           <img id="image-viewer-image" alt="">
           <p id="image-viewer-name" class="image-viewer-name"></p>
+        </dialog>
+        <dialog id="context-sheet" class="action-sheet" aria-labelledby="context-sheet-title">
+          <h2 id="context-sheet-title" class="action-sheet-title">인계 기록</h2>
+          <pre id="context-text" class="context-text"></pre>
+          <button id="context-close" class="quiet action-sheet-cancel" type="button">닫기</button>
         </dialog>
         <dialog id="message-sheet" class="action-sheet" aria-labelledby="message-sheet-title">
           <h2 id="message-sheet-title" class="action-sheet-title">메시지</h2>

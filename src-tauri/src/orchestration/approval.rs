@@ -85,7 +85,10 @@ impl SessionApprovals {
     }
 }
 
-const HIDDEN: &str = "CLI가 확인 가능한 실행 정보를 제공하지 않았거나 민감정보가 포함되어 있습니다. 이 요청은 현재 화면에서 거절할 수 있습니다.";
+const HIDDEN: &str = "CLI가 실행할 내용을 알려주지 않아 이 요청을 허용할 수 없습니다. 거절한 뒤 Agent에게 다시 요청하세요.";
+const PREVIEW_TEXT: usize = 2_000;
+const PREVIEW_ITEMS: usize = 40;
+const PREVIEW_TOTAL: usize = 12_000;
 
 pub(super) fn display(action: Option<&Value>) -> Option<String> {
     let action = action?;
@@ -104,6 +107,55 @@ pub(super) fn display(action: Option<&Value>) -> Option<String> {
                 || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         }))
     .then_some(detail)
+}
+
+/// What the person reads before allowing a request: secrets are masked, long values are
+/// shortened and invisible characters are spelled out, so a large edit or a command that
+/// mentions a key can still be reviewed and allowed. `display` stays exact for grant keys.
+pub(super) fn preview(action: Option<&Value>) -> Option<String> {
+    let action = action.filter(|value| !value.is_null())?;
+    let text = match action {
+        Value::String(text) => clip(text, PREVIEW_TEXT),
+        _ => serde_json::to_string_pretty(&abridge(action)).ok()?,
+    };
+    let text = clip(&visible(&redact(&text)), PREVIEW_TOTAL);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn abridge(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(clip(text, PREVIEW_TEXT)),
+        Value::Array(items) => {
+            let mut list: Vec<_> = items.iter().take(PREVIEW_ITEMS).map(abridge).collect();
+            if items.len() > PREVIEW_ITEMS {
+                list.push(json!(format!("… {}개 항목 생략", items.len() - PREVIEW_ITEMS)));
+            }
+            Value::Array(list)
+        }
+        Value::Object(map) => Value::Object(map.iter().map(|(key, value)| (key.clone(), abridge(value))).collect()),
+        other => other.clone(),
+    }
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}\n… {}자 생략", &text[..end], text[end..].chars().count()),
+        None => text.to_owned(),
+    }
+}
+
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+                || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                format!("\\u{{{:04x}}}", ch as u32)
+            } else {
+                ch.to_string()
+            }
+        })
+        .collect()
 }
 
 fn rpc_id(event: &Value) -> Option<Value> {
@@ -259,9 +311,9 @@ pub(super) fn claude_request(event: &Value) -> Option<Request> {
             .and_then(|v| v.get("command"))
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .and_then(|_| display(input))
+            .and_then(|_| preview(input))
     } else {
-        input.and_then(|input| display(Some(&json!({"tool":tool,"input":input}))))
+        input.and_then(|input| preview(Some(&json!({"tool":tool,"input":input}))))
     };
     let reply = |result: Value| {
         json!({"type":"control_response","response":{
@@ -337,11 +389,11 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
                 let detail = network["host"]
                     .as_str()
                     .filter(|host| !host.trim().is_empty())
-                    .and_then(|_| display(Some(network)));
+                    .and_then(|_| preview(Some(network)));
                 ("네트워크 접근", detail)
             } else {
                 let detail = command.filter(|command| !command.trim().is_empty())
-                    .and_then(|_| display(Some(&json!({
+                    .and_then(|_| preview(Some(&json!({
                         "command":command,"cwd":cwd,"additionalPermissions":params.get("additionalPermissions"),
                     }))));
                 ("명령 실행", detail)
@@ -354,7 +406,7 @@ pub(super) fn codex_request(event: &Value, item: Option<&Value>) -> Option<Reque
             (
                 "파일 변경",
                 changes.and_then(|changes| {
-                    display(Some(&json!({
+                    preview(Some(&json!({
                         "changes": changes, "grantRoot":params.get("grantRoot"),
                     })))
                 }),
@@ -438,21 +490,21 @@ pub(super) fn cursor_request(event: &Value, previous: Option<&Value>) -> Option<
             .and_then(|item| item.get("rawInput"))
             .filter(has_input)
     });
-    let detail = input
-        .filter(|input| {
-            let identified = title.is_some() || kind.is_some_and(|kind| kind != "other");
-            identified
-                && (kind != Some("execute")
-                    || input["command"]
-                        .as_str()
-                        .is_some_and(|command| !command.trim().is_empty()))
+    let command = input
+        .and_then(|input| input["command"].as_str())
+        .is_some_and(|command| !command.trim().is_empty());
+    // Without its input a call is still known by the title Cursor shows for it, except a
+    // command, whose title alone does not say exactly what would run.
+    let identified = (title.is_some() || (input.is_some() && kind.is_some_and(|kind| kind != "other")))
+        && (kind != Some("execute") || command);
+    let shown = identified.then(|| {
+        json!({
+            "title":title,"kind":kind,"input":input,
+            "locations":field("locations"),"content":field("content"),
         })
-        .and_then(|input| {
-            display(Some(&json!({
-                "title":title,"kind":kind,"input":input,
-                "locations":field("locations"),"content":field("content"),
-            })))
-        });
+    });
+    let exact = shown.as_ref().and_then(|shown| display(Some(shown)));
+    let detail = exact.clone().or_else(|| preview(shown.as_ref()));
     let reply = |selected: Option<&str>| {
         json!({
             "jsonrpc":"2.0","id":id,"result":{"outcome": selected.map_or_else(
@@ -478,7 +530,7 @@ pub(super) fn cursor_request(event: &Value, previous: Option<&Value>) -> Option<
             Some(kind.key)
         }
         // Unclassified tools keep the narrow grant: the same call only.
-        None => detail
+        None => exact
         .as_deref()
         .filter(|_| allowed.is_some())
         .and_then(|detail| {

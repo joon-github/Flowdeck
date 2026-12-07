@@ -1292,7 +1292,7 @@ fn emit_task(app: &AppHandle, task: &Task) {
     }
 }
 
-fn in_progress(status: TaskStatus) -> bool {
+pub(crate) fn in_progress(status: TaskStatus) -> bool {
     matches!(
         status,
         TaskStatus::Running

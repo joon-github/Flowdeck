@@ -33,7 +33,12 @@ fn secret_at(bytes: &[u8], index: usize) -> Option<usize> {
     let marker = MARKERS.iter().find(|marker| rest.starts_with(marker))?;
     let mut length = marker.len();
     let tail = &rest[length..];
-    if marker.ends_with(b" ") || marker.ends_with(b"=") {
+    let assignment = marker.ends_with(b" ") || marker.ends_with(b"=");
+    // A key starts its own word, so `task-management_service` is not an `sk-` key.
+    if !assignment && index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_') {
+        return None;
+    }
+    if assignment {
         length += tail.iter().take_while(|byte| !byte.is_ascii_whitespace()).count();
         return (length > marker.len()).then_some(length);
     }

@@ -150,8 +150,21 @@ fn rejects_oversized_input_and_too_many_shells() {
         terminals
             .open(1, place(&dir), 80, 24)
             .unwrap_err()
-            .contains("최대 4개")
+            .contains(&format!("최대 {MAX_SESSIONS}개"))
     );
+
+    terminals
+        .write(1, &InputRequest { id: first.id.clone(), data: "exit\r".into() })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while terminals.read(1, &first.id, 0).unwrap().0.status == Status::Running {
+        assert!(Instant::now() < deadline, "the shell did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let replacement = terminals.open(1, place(&dir), 80, 24).unwrap();
+    let open: Vec<_> = terminals.list(1).into_iter().map(|session| session.id).collect();
+    assert_eq!(open.len(), MAX_SESSIONS, "an ended shell makes room for a new one");
+    assert!(!open.contains(&first.id) && open.contains(&replacement.id));
     terminals.close_all();
     assert!(terminals.list(1).is_empty());
 }

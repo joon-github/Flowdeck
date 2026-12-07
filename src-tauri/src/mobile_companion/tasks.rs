@@ -2,8 +2,8 @@ use crate::{
     commands::failover::{TaskStart, create_registered_task},
     context::{AgentProvider, redact},
     orchestration::{
-        ActivityPhase, Approval, Attachment, ImageInput, Launch, Manager, ModelOption, OutputKind, Settings, StoredOutput, Task,
-        TaskStatus, Usage, UsageState,
+        ActivityPhase, Approval, Attachment, ImageInput, Launch, Manager, ModelOption, OutputKind, Settings, Stop, StoredOutput,
+        Task, TaskStatus, Usage, UsageState, in_progress,
     },
     repository::Repository,
     state::Workspace,
@@ -115,6 +115,15 @@ struct TaskSummary {
     notice: Option<String>,
     /// The task stopped for the user and can be continued from the phone.
     can_resume: bool,
+    /// The running Agent can be paused from the phone, as the desktop's pause button does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    can_stop: bool,
+    /// The masked handoff must be confirmed before the next run, as on the desktop.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    context_review: bool,
+    /// Why the phone cannot continue the task now, when it is not running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<String>,
     /// The branch and HEAD the task started on and the ones it found, to confirm before resuming.
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree_change: Option<WorktreeChange>,
@@ -201,6 +210,8 @@ pub enum PromptRequest {
         model: Option<String>,
         #[serde(default)]
         images: Vec<ImageInput>,
+        #[serde(default)]
+        confirm_context: bool,
     },
     /// Continues a task that stopped for the user, as the desktop's resume button does.
     Resume {
@@ -208,6 +219,8 @@ pub enum PromptRequest {
         task_id: String,
         #[serde(default)]
         confirm_worktree: bool,
+        #[serde(default)]
+        confirm_context: bool,
         #[serde(default)]
         prompt: Option<String>,
         #[serde(default)]
@@ -228,10 +241,24 @@ pub struct OutputQuery {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContextQuery {
+    pub repository_id: String,
+    pub task_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeleteTaskRequest {
     pub repository_id: String,
     pub task_id: String,
     pub confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StopTaskRequest {
+    pub repository_id: String,
+    pub task_id: String,
 }
 
 #[derive(Serialize)]
@@ -362,7 +389,6 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
                 .collect(),
             });
         }
-        let can_use_worktree = enabled && !busy;
         let registered_tasks = manager.tasks(&repository.id);
         for approval in manager.pending_approvals(&repository.id).requests {
             if let Some(task) = registered_tasks
@@ -380,7 +406,8 @@ fn workspace_overview(manager: &Manager, workspace: &Workspace) -> Overview {
                 &task,
                 repository,
                 &settings,
-                can_use_worktree,
+                enabled,
+                busy,
                 manager.can_delete(&task),
             ));
         }
@@ -435,16 +462,41 @@ fn permits_followup(task: &Task, repository: &Repository) -> bool {
         task.status,
         TaskStatus::Idle | TaskStatus::Paused | TaskStatus::Completed | TaskStatus::Failed
     ) && task.worktree_path == repository.root_path
-        && !task.context_requires_review
         && task.worktree_review.is_none()
 }
 
-// Resuming re-runs the saved request in the task's checkout. Handoffs that need the
-// sensitive-information review stay on the desktop, where the masked record is shown.
+// Resuming re-runs the saved request in the task's checkout. A handoff that needs the
+// sensitive-information review is confirmed with the request, as on the desktop.
 fn permits_resume(task: &Task, repository: &Repository) -> bool {
     matches!(task.status, TaskStatus::AwaitingUser | TaskStatus::Paused)
         && task.worktree_path == repository.root_path
-        && !task.context_requires_review
+}
+
+fn blocked_reason(task: &Task, repository: &Repository, enabled: bool, busy: bool) -> Option<&'static str> {
+    if !matches!(
+        task.status,
+        TaskStatus::Idle
+            | TaskStatus::AwaitingUser
+            | TaskStatus::Paused
+            | TaskStatus::Completed
+            | TaskStatus::Failed
+            | TaskStatus::Cancelled
+    ) {
+        return None;
+    }
+    Some(if task.status == TaskStatus::Cancelled {
+        "취소된 작업은 이어갈 수 없습니다. 새 요청으로 시작하세요."
+    } else if !enabled {
+        "PC 설정에서 이 프로젝트의 Auto Agent 사용이 꺼져 있습니다."
+    } else if busy {
+        "이 프로젝트에서 다른 Agent가 작업 중입니다. 그 작업이 끝나면 이어갈 수 있습니다."
+    } else if task.worktree_path != repository.root_path {
+        "작업한 Worktree가 프로젝트와 다릅니다. PC에서 프로젝트를 확인하세요."
+    } else if task.worktree_review.is_some() && task.status != TaskStatus::Paused {
+        "브랜치 또는 HEAD가 바뀌었습니다. PC에서 Git 상태를 확인하세요."
+    } else {
+        return None;
+    })
 }
 
 fn check_resume(
@@ -493,9 +545,11 @@ fn summarize_task(
     task: &Task,
     repository: &Repository,
     settings: &Settings,
-    can_use_worktree: bool,
+    enabled: bool,
+    busy: bool,
     can_delete: bool,
 ) -> TaskSummary {
+    let can_use_worktree = enabled && !busy;
     let paths = private_paths(repository, &task.worktree_path);
     let can_followup = can_use_worktree && permits_followup(task, repository);
     let can_resume = can_use_worktree && permits_resume(task, repository);
@@ -541,6 +595,12 @@ fn summarize_task(
             .map(|message| visible_text(message, &paths).chars().take(300).collect())
             .filter(|message: &String| !message.trim().is_empty()),
         can_resume,
+        can_stop: in_progress(task.status),
+        context_review: task.context_requires_review && (can_followup || can_resume),
+        blocked: (!can_followup && !can_resume)
+            .then(|| blocked_reason(task, repository, enabled, busy))
+            .flatten()
+            .map(str::to_owned),
         worktree_change: task.worktree_review.as_ref().map(|after| {
             let mask = |label: &str| visible_text(label, &paths).chars().take(160).collect();
             let before = task.anchor.as_ref().map_or_else(
@@ -572,6 +632,19 @@ pub fn delete_task(app: &AppHandle, request: DeleteTaskRequest) -> Result<(), St
         &request.task_id,
         request.confirmed,
     )
+}
+
+/// Pauses the running Agent so the task can be resumed later, from the phone or the desktop.
+pub fn stop_task(app: &AppHandle, request: StopTaskRequest) -> Result<(), String> {
+    let manager = app
+        .try_state::<Manager>()
+        .ok_or("Agent 작업을 열 수 없습니다.")?;
+    app.state::<Workspace>().repository(&request.repository_id)?;
+    let task = find_task(&manager, &request.repository_id, &request.task_id)?;
+    if !in_progress(task.status) {
+        return Err("실행 중인 Agent 작업이 아닙니다.".into());
+    }
+    manager.stop(app, &request.repository_id, &request.task_id, Stop::Pause)
 }
 
 fn repository_roots(settings: &crate::orchestration::Settings) -> Vec<std::path::PathBuf> {
@@ -647,6 +720,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             provider,
             model,
             images,
+            confirm_context,
         } => {
             let repository = workspace.repository(&repository_id)?.snapshot();
             let task = find_task(&manager, &repository_id, &task_id)?;
@@ -667,6 +741,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                     provider,
                     model,
                     manual: true,
+                    confirm_context,
                     mobile_prompt: true,
                     ..Launch::default()
                 },
@@ -678,6 +753,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             repository_id,
             task_id,
             confirm_worktree,
+            confirm_context,
             prompt,
             provider,
             model,
@@ -702,6 +778,7 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                     model,
                     manual: true,
                     confirm_worktree,
+                    confirm_context,
                     mobile_prompt: prompt.is_some() || !images.is_empty(),
                     ..Launch::default()
                 },
@@ -867,6 +944,23 @@ struct Validated {
     session_grantable: bool,
 }
 
+/// The latest masked handoff record, which the desktop shows before the next run.
+pub fn context(app: &AppHandle, query: &ContextQuery) -> Result<String, String> {
+    let manager = app
+        .try_state::<Manager>()
+        .ok_or("Agent 작업을 열 수 없습니다.")?;
+    let repository = app.state::<Workspace>().repository(&query.repository_id)?.snapshot();
+    let task = find_task(&manager, &query.repository_id, &query.task_id)?;
+    let handoff = task
+        .attempts
+        .iter()
+        .rev()
+        .find_map(|attempt| attempt.handoff_id.as_deref())
+        .ok_or("이 작업에는 인계 기록이 없습니다.")?;
+    let text = manager.context(&query.repository_id, &query.task_id, handoff)?;
+    Ok(visible_text(&text, &private_paths(&repository, &task.worktree_path)))
+}
+
 pub fn attachment(app: &AppHandle, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
     let manager = app
         .try_state::<Manager>()
@@ -893,15 +987,15 @@ pub fn output(app: &AppHandle, query: &OutputQuery) -> Result<Output, String> {
     let paths = private_paths(&repository, &task.worktree_path);
     let mut output = summarize_output(entries, &paths);
     let settings = manager.settings();
-    let available = settings.enabled_for(&repository.id)
-        && !settings.enabled_providers.is_empty()
-        && !manager.reserves(&repository.root_path)
-        && !workspace.terminals.has_agent_in(&repository.root_path);
+    let enabled = settings.enabled_for(&repository.id) && !settings.enabled_providers.is_empty();
+    let busy = manager.reserves(&repository.root_path)
+        || workspace.terminals.has_agent_in(&repository.root_path);
     output.task = Some(summarize_task(
         &task,
         &repository,
         &settings,
-        available,
+        enabled,
+        busy,
         manager.can_delete(&task),
     ));
     output.phase = manager.chat_phase(&task);
@@ -960,7 +1054,7 @@ fn summarize_output(history: Vec<StoredOutput>, paths: &[&Path]) -> Output {
     }
 }
 
-fn private_paths<'a>(repository: &'a Repository, worktree: &'a Path) -> [&'a Path; 5] {
+pub(super) fn private_paths<'a>(repository: &'a Repository, worktree: &'a Path) -> [&'a Path; 5] {
     let mut paths = [
         repository.root_path.as_path(),
         repository.path.as_path(),
@@ -990,7 +1084,7 @@ fn visible_preview(text: &str, paths: &[&Path]) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-fn visible_text(text: &str, paths: &[&Path]) -> String {
+pub(super) fn visible_text(text: &str, paths: &[&Path]) -> String {
     let mut safe = redact(text);
     for path in paths {
         let path = path.to_string_lossy();

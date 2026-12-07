@@ -19,6 +19,7 @@
   const promptAgent = byId('prompt-agent')
   const promptText = byId('prompt-text')
   const promptSend = byId('prompt-send')
+  const promptStop = byId('prompt-stop')
   const promptSwitch = byId('prompt-switch')
   const promptSwitchField = byId('prompt-switch-field')
   const promptRun = byId('prompt-run')
@@ -54,14 +55,26 @@
   const deleteSubmit = byId('delete-submit')
   const deleteError = byId('delete-error')
   const messageSheet = byId('message-sheet')
+  const contextSheet = byId('context-sheet')
+  const contextConfirm = byId('context-confirm')
+  let contextConfirmedFor = null
   const messageEdit = byId('message-edit')
   const messageStatus = byId('message-sheet-status')
   const messageEntries = new WeakMap()
   const viewer = byId('image-viewer')
   const viewerImage = byId('image-viewer-image')
   const terminal = window.FlowdeckTerminal?.create({ api, onUnauthorized: () => sessionExpired() })
+  const git = window.FlowdeckGit?.create({ api, onUnauthorized: () => sessionExpired() })
+  const gitView = byId('git-view')
   const push = window.FlowdeckPush?.create({ api, onUnauthorized: () => sessionExpired() })
-  const preview = window.FlowdeckPreview?.create({ api, onUnauthorized: () => sessionExpired() })
+  // Minimizing the preview returns to the screen it was opened from, usually the Agent chat.
+  let screenBeforePreview = 'agent'
+  const preview = window.FlowdeckPreview?.create({
+    api,
+    onUnauthorized: () => sessionExpired(),
+    onViewerChange: () => updateViewport(),
+    onMinimize: () => { if (screen === 'preview') showScreen(screenBeforePreview) },
+  })
   const previewView = byId('preview-view')
   const promptDrafts = new Map()
   const connectionError = 'PC에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.'
@@ -102,6 +115,7 @@
   let questionNumber = 0
   let promptTarget = null
   let sendingPrompt = false
+  let stoppingKey = null
   let promptOptionsKey = ''
   let screen = 'home'
   let chatFeed
@@ -190,6 +204,7 @@
     terminal?.reset()
     push?.reset()
     preview?.reset()
+    git?.reset()
     closeSheet()
     closeMessageSheet()
     hideViewer()
@@ -204,6 +219,7 @@
     resetChat()
     setScreenStyle()
     sendingPrompt = false
+    stoppingKey = null
     promptDrafts.clear()
     for (const list of [attachments, ...imageDrafts.values()]) for (const image of list) URL.revokeObjectURL(image.url)
     attachments = []
@@ -271,11 +287,13 @@
     setMessage(byId('prompt-unavailable'), available
       ? busyProject ? '이 프로젝트에서 다른 Agent가 작업 중입니다. 보내면 새 Worktree에서 동시에 실행합니다.' : ''
       : promptTarget
-      ? task?.notice
-        ? 'PC의 Flowdeck에서 위 안내를 확인한 뒤 이어갈 수 있습니다.'
+      ? task?.blocked
+        ? task.blocked
+        : task?.notice
+        ? '위 안내를 확인한 뒤 이어갈 수 있습니다.'
         : activeStatuses.has(task?.status) || task?.status === 'idle'
           ? 'Agent 작업이 끝나면 이 대화를 이어갈 수 있습니다.'
-          : '이 대화는 지금 모바일에서 이어갈 수 없습니다.'
+          : '이 대화는 지금 이어갈 수 없습니다.'
       : 'PC에서 프로젝트를 추가하고 설정에서 Auto Agent 사용을 허용하세요.')
     promptProject.required = !promptTarget
     promptProject.disabled = Boolean(promptTarget) || !available || sendingPrompt
@@ -291,6 +309,13 @@
     promptSend.disabled = !available || sendingPrompt || addingImages || (!promptTarget && !promptProject.value)
       || (!promptText.value.trim() && !attachments.length)
     promptSend.setAttribute('aria-label', sendingPrompt ? '프롬프트 보내는 중' : '프롬프트 보내기')
+    const canStop = Boolean(promptTarget && task?.canStop)
+    if (!canStop) stoppingKey = null
+    const stopping = canStop && stoppingKey === promptKey(promptTarget)
+    promptSend.hidden = canStop
+    promptStop.hidden = !canStop
+    promptStop.disabled = stopping
+    promptStop.setAttribute('aria-label', stopping ? 'Agent 중지하는 중' : 'Agent 중지')
   }
 
   // A finished or stopped conversation can continue on another Agent the PC's transfer rules allow.
@@ -389,10 +414,11 @@
     home.hidden = screen !== 'home'
     agent.hidden = screen !== 'agent'
     terminalView.hidden = screen !== 'terminal'
+    gitView.hidden = screen !== 'git'
     previewView.hidden = screen !== 'preview'
     document.body.classList.toggle('show-agent', (screen === 'agent' || screen === 'terminal') && !dashboard.hidden)
     document.body.classList.toggle('show-terminal', screen === 'terminal' && !dashboard.hidden)
-    for (const name of ['home', 'agent', 'preview', 'terminal']) {
+    for (const name of ['home', 'agent', 'git', 'preview', 'terminal']) {
       const tab = byId(`nav-${name}`)
       if (name === screen) tab.setAttribute('aria-current', 'page')
       else tab.removeAttribute('aria-current')
@@ -403,6 +429,7 @@
     const changedTask = promptKey(target) !== promptKey(promptTarget)
     const moved = screen !== next
     if (moved && screen === 'home') homeScroll = window.scrollY
+    if (moved && next === 'preview') screenBeforePreview = screen
     if (changedTask) {
       stopChatFeed()
       const key = promptKey(promptTarget)
@@ -430,12 +457,18 @@
     else terminal?.hide()
     if (next === 'preview') preview?.show()
     else preview?.hide()
+    if (next === 'git') git?.show()
+    else git?.hide()
     if (next === 'agent') {
       byId('agent-title').focus({ preventScroll: true })
       startChatFeed()
     } else if (next === 'terminal') {
       stopChatFeed()
       byId('terminal-title').focus({ preventScroll: true })
+    } else if (next === 'git') {
+      stopChatFeed()
+      byId('git-title').focus({ preventScroll: true })
+      if (moved) document.scrollingElement?.scrollTo?.(0, 0)
     } else if (next === 'preview') {
       stopChatFeed()
       byId('preview-title').focus({ preventScroll: true })
@@ -496,7 +529,11 @@
     resume.hidden = !task?.canResume
     resume.disabled = sendingPrompt
     resume.textContent = change ? '변경 확인 후 재개' : '작업 이어서 진행'
-    byId('chat-attention').hidden = !task?.notice && !task?.canResume
+    const review = Boolean(task?.contextReview)
+    byId('chat-context').hidden = !review
+    if (contextConfirmedFor !== promptKey(promptTarget)) contextConfirm.checked = false
+    contextConfirm.disabled = sendingPrompt
+    byId('chat-attention').hidden = !task?.notice && !task?.canResume && !review
   }
 
   function renderPreview(text) {
@@ -937,6 +974,7 @@
     byId('inbox').hidden = !requestList.childElementCount
     setMessage(byId('request-count'), requestList.childElementCount ? String(requestList.childElementCount) : '')
     setMessage(byId('nav-pending'), count ? String(count) : '')
+    preview?.setAttention(count)
     byId('chat-requests-panel').hidden = !chatRequests.childElementCount
   }
 
@@ -1153,6 +1191,7 @@
   byId('nav-home').addEventListener('click', () => showScreen('home'))
   byId('nav-agent').addEventListener('click', () => showScreen('agent'))
   byId('nav-terminal').addEventListener('click', () => showScreen('terminal'))
+  byId('nav-git').addEventListener('click', () => showScreen('git'))
   byId('nav-preview').addEventListener('click', () => showScreen('preview'))
   byId('task-picker').addEventListener('click', openSheet)
   byId('sheet-close').addEventListener('click', () => { if (!deletingTask) closeSheet() })
@@ -1392,7 +1431,46 @@
     if (!press?.fired) cancelPress()
     if (nearLatest()) chatLatest.hidden = true
   })
+  contextConfirm.addEventListener('change', () => {
+    contextConfirmedFor = contextConfirm.checked ? promptKey(promptTarget) : null
+    if (contextConfirm.checked) setMessage(promptError, '')
+  })
+  byId('context-open').addEventListener('click', async () => {
+    const target = promptTarget
+    if (!target) return
+    const query = new URLSearchParams({ repositoryId: target.repositoryId, taskId: target.id })
+    try {
+      const data = await api(`/api/context?${query}`)
+      byId('context-text').textContent = data.text
+      contextSheet.showModal()
+    } catch (error) {
+      setMessage(promptError, error.message)
+    }
+  })
+  byId('context-close').addEventListener('click', () => contextSheet.close())
   byId('chat-resume').addEventListener('click', () => { void sendPrompt(promptText.value.trim(), true) })
+  // Pauses rather than cancels, so the conversation can be resumed from the phone afterwards.
+  promptStop.addEventListener('click', async () => {
+    const target = promptTarget
+    if (!target || stoppingKey || disconnectButton.disabled) return
+    const key = promptKey(target)
+    const before = session
+    stoppingKey = key
+    setMessage(promptError, '')
+    renderComposer()
+    try {
+      await api('/api/task/stop', { repositoryId: target.repositoryId, taskId: target.id })
+      if (before === session) void refresh()
+    } catch (reason) {
+      if (before !== session) return
+      if (stoppingKey === key) stoppingKey = null
+      if (reason.status === 401) sessionExpired()
+      else {
+        setMessage(promptError, reason.message)
+        renderComposer()
+      }
+    }
+  })
 
   promptForm.addEventListener('submit', (event) => {
     event.preventDefault()
@@ -1522,13 +1600,14 @@
     const provider = chosenAgent()
     const model = chosenModel(task)
     const choice = { ...(provider && { provider }), ...(model !== undefined && { model }) }
+    const review = task?.contextReview ? { confirmContext: contextConfirm.checked } : {}
     if (resume || (!task?.canFollowup && task?.canResume)) {
       return {
         kind: 'resume', repositoryId: target.repositoryId, taskId: target.id,
-        confirmWorktree: Boolean(task?.worktreeChange), ...(prompt && { prompt }), ...choice,
+        confirmWorktree: Boolean(task?.worktreeChange), ...review, ...(prompt && { prompt }), ...choice,
       }
     }
-    return { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt, ...choice }
+    return { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt, ...review, ...choice }
   }
 
   async function sendPrompt(prompt, resume = false) {
@@ -1539,6 +1618,10 @@
     }
     const target = promptTarget
     const request = promptRequest(prompt, resume)
+    if (request.confirmContext === false) {
+      setMessage(promptError, '인계 기록을 확인하고 전달 동의에 체크하세요.')
+      return
+    }
     if (request.isolate && !window.confirm('이 프로젝트에서 다른 Agent가 작업 중입니다.\n\n새 Worktree와 브랜치를 만들어 동시에 실행할까요? 커밋하지 않은 변경은 포함되지 않습니다.')) return
     const sent = attachments
     const before = session
@@ -1665,7 +1748,7 @@
 
   function updateViewport() {
     const viewport = window.visualViewport
-    if (!viewport || screen === 'home' || screen === 'preview') {
+    if (!viewport || screen === 'home' || screen === 'preview' || screen === 'git' || preview?.expanded()) {
       document.body.classList.remove('keyboard-open')
       return
     }
@@ -1699,11 +1782,13 @@
       stopChatFeed()
       terminal?.hide()
       preview?.hide()
+      git?.hide()
     } else {
       void refreshWhileVisible()
       startChatFeed()
       if (screen === 'terminal' && !dashboard.hidden) terminal?.show()
       if (screen === 'preview' && !dashboard.hidden) preview?.show()
+      if (screen === 'git' && !dashboard.hidden) git?.show()
       // The notification permission may have changed in the phone's settings meanwhile.
       if (!dashboard.hidden) void push?.sync()
     }

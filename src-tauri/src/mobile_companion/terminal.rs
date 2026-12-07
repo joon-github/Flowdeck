@@ -13,7 +13,7 @@ use tokio::sync::watch;
 mod tests;
 
 const OWNER: &str = "mobile";
-const MAX_SESSIONS: usize = 4;
+pub const MAX_SESSIONS: usize = 8;
 const BUFFER_BYTES: usize = 256 * 1024;
 const READ_BYTES: usize = 48 * 1024;
 const INPUT_BYTES: usize = 8 * 1024;
@@ -232,6 +232,19 @@ impl MobileTerminals {
         rows: u16,
     ) -> Result<SessionView, String> {
         let mut sessions = self.current(epoch);
+        // Shells that already ended only keep their last output, so they make room for a new one.
+        if sessions.feeds.len() >= MAX_SESSIONS {
+            let ended: Vec<String> = sessions
+                .feeds
+                .iter()
+                .filter(|(_, feed)| feed.output.lock().unwrap().view.status != Status::Running)
+                .map(|(id, _)| id.clone())
+                .collect();
+            sessions.feeds.retain(|(id, _)| !ended.contains(id));
+            for id in &ended {
+                let _ = self.manager.close(OWNER, id);
+            }
+        }
         if sessions.feeds.len() >= MAX_SESSIONS {
             return Err(format!(
                 "터미널은 최대 {MAX_SESSIONS}개까지 열 수 있습니다. 사용하지 않는 터미널을 닫으세요."

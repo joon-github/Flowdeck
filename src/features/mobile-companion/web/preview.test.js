@@ -116,3 +116,91 @@ it('opens a running preview on the path typed for it and remembers that path', a
   await waitFor(() => expect(link().getAttribute('href')).toBe('https://mac.example.ts.net:15173/__flowdeck/enter?code=c1&next=%2Fdocs'))
   expect(JSON.parse(localStorage.getItem('flowdeck-preview-paths'))).toEqual({ 5173: '/docs' })
 })
+
+const running = (code = 'abc') => ({
+  available: true,
+  allowed: true,
+  servers: [{ port: 5173, name: 'git-workspace', command: 'node', url: 'https://mac.example.ts.net:15173',
+    entry: `https://mac.example.ts.net:15173/__flowdeck/enter?code=${code}` }],
+})
+
+it('opens a preview inside the app and minimizes it to a bubble that brings back the same page', async () => {
+  open(() => running())
+  fireEvent.click(await screen.findByRole('button', { name: '미리보기' }))
+  fireEvent.click(await screen.findByRole('link', { name: 'git-workspace 미리보기 열기' }))
+
+  const viewer = document.getElementById('preview-viewer')
+  const frame = viewer.querySelector('iframe')
+  expect(viewer.hidden).toBe(false)
+  expect(frame.getAttribute('src')).toBe('https://mac.example.ts.net:15173/__flowdeck/enter?code=abc')
+  expect(frame.getAttribute('sandbox')).not.toContain('allow-top-navigation')
+  expect(within(viewer).getByText('localhost:5173')).toBeTruthy()
+  expect(document.body.classList.contains('preview-open')).toBe(true)
+
+  fireEvent.click(within(viewer).getByRole('button', { name: '미리보기 최소화' }))
+  expect(viewer.dataset.state).toBe('minimized')
+  expect(document.body.classList.contains('preview-open')).toBe(false)
+  expect(document.getElementById('home-view').hidden, 'minimizing returns to the screen the preview was opened from').toBe(false)
+  const bubble = screen.getByRole('button', { name: 'git-workspace 미리보기 펼치기' })
+  expect(bubble.textContent.trim()).toBe(':5173')
+
+  fireEvent.click(bubble)
+  expect(viewer.dataset.state).toBe('expanded')
+  expect(bubble.hidden).toBe(true)
+  expect(viewer.querySelector('iframe'), 'the page stays loaded while minimized').toBe(frame)
+})
+
+it('keeps the bubble where it is dragged and does not open it at the end of a drag', async () => {
+  open(() => running())
+  fireEvent.click(await screen.findByRole('button', { name: '미리보기' }))
+  fireEvent.click(await screen.findByRole('link', { name: 'git-workspace 미리보기 열기' }))
+  fireEvent.click(screen.getByRole('button', { name: '미리보기 최소화' }))
+  const bubble = screen.getByRole('button', { name: 'git-workspace 미리보기 펼치기' })
+
+  fireEvent.pointerDown(bubble, { pointerId: 1, clientX: 300, clientY: 400 })
+  fireEvent.pointerMove(bubble, { pointerId: 1, clientX: 40, clientY: 200 })
+  fireEvent.pointerUp(bubble, { pointerId: 1, clientX: 40, clientY: 200 })
+  fireEvent.click(bubble)
+  expect(document.getElementById('preview-viewer').dataset.state).toBe('minimized')
+  expect(bubble.dataset.side).toBe('left')
+  expect(JSON.parse(localStorage.getItem('flowdeck-preview-bubble')).side).toBe('left')
+})
+
+it('signs the preview in again after the app reloads and closes it when the preview stops', async () => {
+  let previews = running('fresh')
+  sessionStorage.setItem('flowdeck-preview-viewer', JSON.stringify({ port: 5173, name: 'git-workspace' }))
+  open(() => previews)
+  const bubble = await screen.findByRole('button', { name: 'git-workspace 미리보기 펼치기', hidden: true })
+  fireEvent.click(bubble)
+  const viewer = document.getElementById('preview-viewer')
+  await waitFor(() => expect(viewer.querySelector('iframe')?.getAttribute('src'))
+    .toBe('https://mac.example.ts.net:15173/__flowdeck/enter?code=fresh'))
+
+  previews = { ...running(), servers: [{ port: 5173, name: 'git-workspace', command: 'node' }] }
+  fireEvent.click(within(viewer).getByRole('button', { name: '미리보기 새로고침' }))
+  expect(await within(viewer).findByText(/이 미리보기는 닫혔습니다/)).toBeTruthy()
+
+  fireEvent.click(within(viewer).getByRole('button', { name: '미리보기 화면 닫기' }))
+  expect(viewer.hidden).toBe(true)
+  expect(viewer.querySelector('iframe')).toBeNull()
+  expect(sessionStorage.getItem('flowdeck-preview-viewer')).toBeNull()
+})
+
+it('goes back inside the preview and stays on its first page instead of leaving the app', async () => {
+  // Earlier tests leave their own entries in jsdom's history; start from a fresh one.
+  history.pushState({ app: true }, '')
+  open(() => running())
+  fireEvent.click(await screen.findByRole('button', { name: '미리보기' }))
+  fireEvent.click(await screen.findByRole('link', { name: 'git-workspace 미리보기 열기' }))
+  const viewer = document.getElementById('preview-viewer')
+  expect(history.state?.previewViewer).toBe(true)
+
+  fireEvent.click(within(viewer).getByRole('button', { name: '미리보기 뒤로 가기' }))
+  expect(await within(viewer).findByText('첫 페이지입니다.')).toBeTruthy()
+  expect(history.state?.previewViewer, 'the marker comes back for the next tap').toBe(true)
+  expect(viewer.dataset.state).toBe('expanded')
+
+  history.back()
+  await waitFor(() => expect(viewer.dataset.state, 'the system back gesture minimizes the preview').toBe('minimized'))
+  expect(history.state?.previewViewer).toBe(true)
+})

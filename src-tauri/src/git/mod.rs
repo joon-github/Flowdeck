@@ -22,7 +22,8 @@ pub use diff::{DiffKind, GitDiff, diff};
 pub use history::{Commit, HistoryFile, history, history_diff, history_files};
 pub use operations::{GitOperation, OperationResult, operate};
 pub use status::GitStatus;
-pub use advanced::InProgress;
+pub use advanced::{InProgress, Resolution};
+pub use operations::PullStrategy;
 
 pub async fn init_workspace(root: &Path, path_env: &OsStr) -> Result<(), String> {
     if root.join(".git").exists() {

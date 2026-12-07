@@ -3,7 +3,10 @@ use super::{
     deliver,
     preview::Previews,
     push::{Message, Sender, Subscription},
-    tasks::{self, AttachmentQuery, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest},
+    tasks::{
+        self, AttachmentQuery, ContextQuery, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest,
+        StopTaskRequest,
+    },
     terminal::{
         CloseRequest, InputRequest, MobileTerminals, OpenRequest, Place, PlaceSummary,
         ResizeRequest,
@@ -40,6 +43,7 @@ const CHAT: &str = include_str!("../../../src/features/mobile-companion/web/chat
 const TERMINAL: &str = include_str!("../../../src/features/mobile-companion/web/terminal.js");
 const PUSH: &str = include_str!("../../../src/features/mobile-companion/web/push.js");
 const PREVIEW: &str = include_str!("../../../src/features/mobile-companion/web/preview.js");
+const GIT: &str = include_str!("../../../src/features/mobile-companion/web/git.js");
 const WORKER: &str = include_str!("../../../src/features/mobile-companion/web/sw.js");
 const XTERM_JS: &str = include_str!("../../../node_modules/@xterm/xterm/lib/xterm.js");
 const XTERM_FIT: &str = include_str!("../../../node_modules/@xterm/addon-fit/lib/addon-fit.js");
@@ -109,6 +113,7 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err("저장소를 추가할 수 없습니다.".to_owned()) })
     }
     fn delete_task(&self, request: DeleteTaskRequest) -> Result<(), String>;
+    fn stop_task(&self, request: StopTaskRequest) -> Result<(), String>;
     /// Opens a new worktree of the project for a task and returns its project id.
     fn isolate_project<'a>(
         &'a self,
@@ -120,6 +125,9 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn attachment(&self, _query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
         Err("첨부 파일을 찾을 수 없습니다.".into())
+    }
+    fn context(&self, _query: &ContextQuery) -> Result<String, String> {
+        Err("인계 기록을 읽을 수 없습니다.".into())
     }
     fn models<'a>(
         &'a self,
@@ -140,6 +148,12 @@ pub trait Backend: Send + Sync + 'static {
     /// The project a server's working folder belongs to, as the phone may show it.
     fn project_name(&self, _folder: &std::path::Path) -> Option<String> {
         None
+    }
+    fn git<'a>(
+        &'a self,
+        _request: super::git::Request,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>> {
+        Box::pin(async { Err("Git을 사용할 수 없습니다.".to_owned()) })
     }
 }
 
@@ -182,8 +196,16 @@ impl Backend for AppHandle {
         tasks::delete_task(self, request)
     }
 
+    fn stop_task(&self, request: StopTaskRequest) -> Result<(), String> {
+        tasks::stop_task(self, request)
+    }
+
     fn attachment(&self, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
         tasks::attachment(self, query)
+    }
+
+    fn context(&self, query: &ContextQuery) -> Result<String, String> {
+        tasks::context(self, query)
     }
 
     fn isolate_project<'a>(
@@ -221,6 +243,13 @@ impl Backend for AppHandle {
 
     fn project_name(&self, folder: &std::path::Path) -> Option<String> {
         tasks::project_name(self, folder)
+    }
+
+    fn git<'a>(
+        &'a self,
+        request: super::git::Request,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>> {
+        Box::pin(super::git::handle(self, request))
     }
 
     fn terminal_place(&self, id: &str) -> Result<Place, String> {
@@ -293,7 +322,7 @@ async fn route(
     let path = parts.uri.path();
     if !path.starts_with("/api/") {
         return if parts.method == Method::GET {
-            asset(path)
+            asset(path, &browser)
         } else {
             Err(method_not_allowed())
         };
@@ -429,6 +458,11 @@ async fn route(
             );
             Ok(image)
         }
+        (&Method::GET, "/api/context") => {
+            let query = context_query(parts.uri.query())?;
+            let text = backend.context(&query).map_err(agent_error)?;
+            Ok(json_response(StatusCode::OK, json!({ "text": text })))
+        }
         (&Method::GET, "/api/models") => {
             let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
             url.set_query(parts.uri.query());
@@ -497,6 +531,23 @@ async fn route(
                 ));
             }
             backend.delete_task(input).map_err(agent_error)?;
+            Ok(json_response(StatusCode::OK, json!({"ok": true})))
+        }
+        (&Method::POST, "/api/git") => {
+            let input: super::git::Request = read_json(&parts.headers, body).await?;
+            if !access.lock().unwrap().authenticated(&browser, token) {
+                return Err(WebError::unauthorized());
+            }
+            let data = backend.git(input).await.map_err(agent_error)?;
+            Ok(json_response(StatusCode::OK, data))
+        }
+        (&Method::POST, "/api/task/stop") => {
+            let input: StopTaskRequest = read_json(&parts.headers, body).await?;
+            let state = access.lock().unwrap();
+            if !state.authenticated(&browser, token) {
+                return Err(WebError::unauthorized());
+            }
+            backend.stop_task(input).map_err(agent_error)?;
             Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
         (&Method::POST, "/api/disconnect") => {
@@ -716,6 +767,7 @@ async fn terminal_route(
                 "allowed": true,
                 "places": backend.terminal_places(),
                 "sessions": terminals.list(epoch),
+                "limit": super::terminal::MAX_SESSIONS,
             }),
         ));
     }
@@ -850,6 +902,14 @@ fn output_revision(value: &Value) -> String {
     format!("{:016x}", hash.finish())
 }
 
+fn context_query(raw: Option<&str>) -> WebResult<ContextQuery> {
+    let (query, cursor) = output_query(raw)?;
+    if cursor.since.is_some() || cursor.history.is_some() {
+        return Err(WebError::new(StatusCode::BAD_REQUEST, "프로젝트와 Agent 작업을 선택하세요."));
+    }
+    Ok(ContextQuery { repository_id: query.repository_id, task_id: query.task_id })
+}
+
 fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, OutputCursor)> {
     let bad_query = || {
         WebError::new(
@@ -887,7 +947,7 @@ fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, OutputCursor)> {
     ))
 }
 
-fn asset(path: &str) -> WebResult<WebResponse> {
+fn asset(path: &str, browser: &Browser) -> WebResult<WebResponse> {
     let (content_type, data) = match path {
         "/" => (
             "text/html; charset=utf-8",
@@ -917,6 +977,10 @@ fn asset(path: &str) -> WebResult<WebResponse> {
             "text/javascript; charset=utf-8",
             Bytes::from_static(PREVIEW.as_bytes()),
         ),
+        "/git.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(GIT.as_bytes()),
+        ),
         "/sw.js" => (
             "text/javascript; charset=utf-8",
             Bytes::from_static(WORKER.as_bytes()),
@@ -945,7 +1009,11 @@ fn asset(path: &str) -> WebResult<WebResponse> {
             ));
         }
     };
-    Ok(response(StatusCode::OK, content_type, data))
+    let csp = match browser.preview_frames() {
+        Some(frames) if path == "/" => format!("{CSP}; frame-src {frames}"),
+        _ => CSP.to_owned(),
+    };
+    Ok(response_with_policy(StatusCode::OK, content_type, data, &csp))
 }
 
 fn token(headers: &HeaderMap) -> Option<&str> {
@@ -993,11 +1061,15 @@ fn json_response(status: StatusCode, payload: Value) -> WebResponse {
 }
 
 fn response(status: StatusCode, content_type: &'static str, data: Bytes) -> WebResponse {
+    response_with_policy(status, content_type, data, CSP)
+}
+
+fn response_with_policy(status: StatusCode, content_type: &'static str, data: Bytes, csp: &str) -> WebResponse {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "no-store")
-        .header(header::CONTENT_SECURITY_POLICY, CSP)
+        .header(header::CONTENT_SECURITY_POLICY, csp)
         .header("cross-origin-resource-policy", "same-origin")
         .header("referrer-policy", "no-referrer")
         .header("x-content-type-options", "nosniff")

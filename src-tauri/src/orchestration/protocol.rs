@@ -566,7 +566,7 @@ impl Protocol {
     }
 
     fn remember_cursor(&mut self, value: &Value) {
-        let Some(id) = value["toolCallId"].as_str().filter(|id| valid_id(id)) else {
+        let Some(id) = value["toolCallId"].as_str().filter(|id| item_id(id)) else {
             return;
         };
         let mut current = self
@@ -597,7 +597,7 @@ impl Protocol {
         if self.items.len() >= 64 {
             self.items.clear();
         }
-        if let Some(id) = id.filter(|id| valid_id(id)) {
+        if let Some(id) = id.filter(|id| item_id(id)) {
             self.items.insert(id.into(), value.clone());
         }
     }
@@ -634,6 +634,11 @@ fn observe_cursor_model(observation: &mut Observation, value: &Value) {
     } else {
         observation.observe_model(&value["models"]["currentModelId"]);
     }
+}
+
+// Only a lookup key: Cursor's tool call IDs span two lines.
+fn item_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256
 }
 
 fn valid_id(id: &str) -> bool {

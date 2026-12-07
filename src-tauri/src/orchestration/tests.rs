@@ -1312,14 +1312,65 @@ fn cursor_session_grants_follow_the_tool_kind() {
 #[test]
 fn provider_approvals_reject_hidden_or_missing_details() {
     use super::approval::{claude_request, codex_request, cursor_request};
-    let secret = claude_request(&json!({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo token=secret-value"}}})).unwrap();
-    assert!(secret.allowed.is_none());
-    assert!(!secret.detail.contains("secret-value"));
+    let empty = claude_request(&json!({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":" "}}})).unwrap();
+    assert!(empty.allowed.is_none());
     let unknown = codex_request(&json!({"id":8,"method":"item/commandExecution/requestApproval","params":{"reason":"auth"}}), None).unwrap();
     assert!(unknown.allowed.is_none());
     let cursor = cursor_request(&json!({"id":9,"method":"session/request_permission","params":{
         "toolCall":{"kind":"execute","title":"Execute"},"options":[{"kind":"allow_always","optionId":"remember"}]}}), None).unwrap();
     assert!(cursor.allowed.is_none());
+}
+
+#[test]
+fn provider_approvals_mask_secrets_and_shorten_large_input_instead_of_hiding_it() {
+    use super::approval::{claude_request, cursor_request};
+    let secret = claude_request(&json!({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo token=secret-value"}}})).unwrap();
+    assert!(!secret.detail.contains("secret-value") && secret.detail.contains("[redacted]"));
+    assert_eq!(
+        secret.allowed.unwrap()["response"]["response"]["updatedInput"]["command"],
+        "echo token=secret-value",
+        "the Agent runs the original input, only the shown text is masked"
+    );
+
+    let content = format!("\u{1b}[1m{}", "fn task_management_service() {}\n".repeat(2_000));
+    let write = claude_request(&json!({"type":"control_request","request_id":"p2","request":{"subtype":"can_use_tool","tool_name":"Write",
+        "input":{"file_path":"/work/a.rs","content":content}}})).unwrap();
+    assert!(write.allowed.is_some());
+    assert!(write.detail.contains("/work/a.rs") && write.detail.contains("자 생략"));
+    assert!(write.detail.chars().count() < 13_000 && !write.detail.contains('\u{1b}'));
+
+    let options = json!([{"kind":"allow_once","optionId":"once"},{"kind":"reject_once","optionId":"no"}]);
+    let id = "call-1-0\nfc_1_0";
+    let large = cursor_request(&json!({"id":3,"method":"session/request_permission","params":{"sessionId":"s",
+        "toolCall":{"toolCallId":id,"kind":"edit","title":"Write `a.rs`","rawInput":{"file_path":"a.rs","content":content}},
+        "options":options}}), None).unwrap();
+    assert!(large.allowed.is_some() && large.session_key.is_some());
+    let fetch = cursor_request(&json!({"id":4,"method":"session/request_permission","params":{"sessionId":"s",
+        "toolCall":{"toolCallId":id,"kind":"fetch","title":"Fetch: https://example.com"},"options":options}}), None).unwrap();
+    assert!(fetch.allowed.is_some() && fetch.detail.contains("https://example.com"));
+    let other = cursor_request(&json!({"id":5,"method":"session/request_permission","params":{"sessionId":"s",
+        "toolCall":{"toolCallId":id,"kind":"other","title":"Search","rawInput":{"q":content}},"options":options}}), None).unwrap();
+    assert!(other.allowed.is_some() && other.session_key.is_none(), "a shortened call is never granted for the session");
+}
+
+#[test]
+fn cursor_permission_uses_the_input_of_a_tool_call_with_a_multiline_id() {
+    use super::protocol::Protocol;
+    let directory = tempfile::tempdir().unwrap();
+    let mut protocol = Protocol::new(Provider::Cursor, directory.path(), "fixture".into(), None);
+    let mut observation = Observation::default();
+    protocol.receive(&json!({"id":"gw-initialize","result":{"protocolVersion":1}}), &mut observation);
+    protocol.receive(&json!({"id":"gw-session","result":{"sessionId":"s"}}), &mut observation);
+    // Shape captured from cursor-agent 2026.12 (`acp`): the ID spans two lines.
+    let id = "call-53e4-0\nfc_f844_0";
+    protocol.receive(&json!({"method":"session/update","params":{"sessionId":"s","update":{
+        "sessionUpdate":"tool_call","toolCallId":id,"title":"run_terminal_command","rawInput":{"command":"ls -la"}}}}), &mut observation);
+    let update = protocol.receive(&json!({"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"s",
+        "toolCall":{"toolCallId":id,"kind":"execute","title":"Execute `ls -la`"},
+        "options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject-once","name":"No","kind":"reject_once"}]}}), &mut observation);
+    let approval = update.approval.expect("permission request");
+    assert!(approval.allowed.is_some());
+    assert!(approval.detail.contains("ls -la"));
 }
 
 #[test]

@@ -115,6 +115,7 @@ impl Backend for Fixture {
                 provider,
                 model: _,
                 images,
+                confirm_context: _,
             } => {
                 assert!(images.len() <= 1);
                 assert_eq!(repository_id, "repo");
@@ -127,6 +128,7 @@ impl Backend for Fixture {
                 repository_id,
                 task_id,
                 confirm_worktree,
+                confirm_context: _,
                 prompt,
                 provider: _,
                 model: _,
@@ -144,6 +146,13 @@ impl Backend for Fixture {
         assert_eq!(request.repository_id, "repo");
         assert_eq!(request.task_id, "task");
         assert!(request.confirmed);
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn stop_task(&self, request: StopTaskRequest) -> Result<(), String> {
+        assert_eq!(request.repository_id, "repo");
+        assert_eq!(request.task_id, "task");
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -308,6 +317,10 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
     let html = service.request("GET", "/", &phone, "").await;
     assert!(html.starts_with("HTTP/1.1 200"));
     assert!(html.contains("frame-ancestors 'none'"));
+    assert!(
+        html.contains("frame-src https://desktop.example.ts.net:*\r\n"),
+        "the app frames previews on its own Tailscale host only: {html}"
+    );
     assert!(
         service
             .request("GET", "/api/overview", &phone, "")
@@ -515,6 +528,32 @@ async fn phone_can_pair_follow_one_task_answer_and_disconnect_over_private_https
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_eq!(service.backend.0.load(Ordering::SeqCst), 2);
 
+    let stop = "/api/task/stop";
+    let target = r#"{"repositoryId":"repo","taskId":"task"}"#;
+    for (headers, status) in [
+        (&phone, "401"),
+        (&other_user, "401"),
+        (&foreign_origin, "403"),
+    ] {
+        let response = service.request("POST", stop, headers, target).await;
+        assert!(response.starts_with(&format!("HTTP/1.1 {status}")), "{response}");
+    }
+    let unexpected_field = target.replace("}", r#","path":"/tmp"}"#);
+    let response = service.request("POST", stop, &headers, &unexpected_field).await;
+    assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    assert_eq!(service.backend.0.load(Ordering::SeqCst), 2);
+    let response = service.request("POST", stop, &headers, target).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(service.backend.0.load(Ordering::SeqCst), 3);
+
+    let git = r#"{"kind":"status","repositoryId":"repo"}"#;
+    assert!(service.request("POST", "/api/git", &phone, git).await.starts_with("HTTP/1.1 401"));
+    assert!(service.request("POST", "/api/git", &foreign_origin, git).await.starts_with("HTTP/1.1 403"));
+    let forced = r#"{"kind":"operate","repositoryId":"repo","operation":{"type":"forcePush"}}"#;
+    assert!(service.request("POST", "/api/git", &headers, forced).await.starts_with("HTTP/1.1 400"));
+    let unsupported = service.request("POST", "/api/git", &headers, git).await;
+    assert!(unsupported.starts_with("HTTP/1.1 409") && unsupported.contains("Git을 사용할 수 없습니다"), "{unsupported}");
+
     let disconnect = service
         .request("POST", "/api/disconnect", &headers, "{}")
         .await;
@@ -533,6 +572,9 @@ async fn local_preview_rejects_malformed_requests_and_has_no_arbitrary_action_en
     let service = TestService::start().await;
     let code = service.access.lock().unwrap().rotate().code.clone();
     let origin = format!("Origin: http://127.0.0.1:{}\r\n", service.port);
+    let html = service.request("GET", "/", "", "").await;
+    assert!(html.starts_with("HTTP/1.1 200"), "{html}");
+    assert!(!html.contains("frame-src"), "the local address has no previews to frame");
     assert!(
         service
             .request(

@@ -77,7 +77,7 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     assert!(!permits_followup(&task, &repository));
     task.status = TaskStatus::Paused;
     task.context_requires_review = true;
-    assert!(!permits_followup(&task, &repository));
+    assert!(permits_followup(&task, &repository), "the review is confirmed with the request, as on the desktop");
     task.context_requires_review = false;
     task.worktree_path = project.join("other-worktree");
     assert!(!permits_followup(&task, &repository));
@@ -264,6 +264,9 @@ fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary 
         can_delete: true,
         notice: None,
         can_resume: false,
+        can_stop: false,
+        context_review: false,
+        blocked: None,
         worktree_change: None,
         agents: Vec::new(),
     }
@@ -367,7 +370,7 @@ fn a_stopped_task_tells_the_phone_why_with_local_paths_masked() {
         .unwrap()
     };
     let changed = "브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.";
-    let summary = to_value(summarize_task(&task("awaiting_user", changed), &repository, &Settings::default(), true, true)).unwrap();
+    let summary = to_value(summarize_task(&task("awaiting_user", changed), &repository, &Settings::default(), true, false, true)).unwrap();
     assert_eq!(summary["notice"], changed);
 
     let failed = to_value(summarize_task(
@@ -375,13 +378,17 @@ fn a_stopped_task_tells_the_phone_why_with_local_paths_masked() {
         &repository,
         &Settings::default(),
         true,
+        false,
         true,
     ))
     .unwrap();
     assert_eq!(failed["notice"], "실행 실패: [작업 경로]/src/main.rs [redacted]");
 
-    let running = to_value(summarize_task(&task("running", "진행 중"), &repository, &Settings::default(), true, true)).unwrap();
+    let running = to_value(summarize_task(&task("running", "진행 중"), &repository, &Settings::default(), true, false, true)).unwrap();
     assert!(running.get("notice").is_none());
+    assert_eq!(running["canStop"], true, "a running Agent can be paused from the phone");
+    assert!(summary.get("canStop").is_none(), "a task waiting for the user has nothing to stop");
+    assert!(failed.get("canStop").is_none());
 }
 
 #[test]
@@ -408,13 +415,16 @@ fn a_task_waiting_on_a_changed_head_can_be_resumed_from_the_phone_after_review()
         value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
     };
-    let summary = to_value(summarize_task(&task(json!({})), &repository, &Settings::default(), true, true)).unwrap();
+    let summary = to_value(summarize_task(&task(json!({})), &repository, &Settings::default(), true, false, true)).unwrap();
     assert_eq!(summary["canResume"], true);
     assert_eq!(
         summary["worktreeChange"],
         json!({"before":"main · 11111111","after":"분리된 HEAD · 22222222"})
     );
-    assert!(!permits_resume(&task(json!({"contextRequiresReview":true})), &repository));
+    let review = to_value(summarize_task(&task(json!({"contextRequiresReview":true})), &repository, &Settings::default(), true, false, true)).unwrap();
+    assert_eq!(review["canResume"], true);
+    assert_eq!(review["contextReview"], true);
+    assert!(summary.get("contextReview").is_none());
     assert!(!permits_resume(&task(json!({"status":"running"})), &repository));
     assert!(!permits_resume(&task(json!({"worktreePath":"/elsewhere"})), &repository));
     assert!(check_resume(&task(json!({})), &repository, true, false).is_ok());
@@ -424,14 +434,23 @@ fn a_task_waiting_on_a_changed_head_can_be_resumed_from_the_phone_after_review()
     );
     assert!(check_resume(&task(json!({})), &repository, true, true).is_err());
     assert!(check_resume(&task(json!({"worktreeReview":null})), &repository, false, false).is_ok());
-    let busy = to_value(summarize_task(&task(json!({})), &repository, &Settings::default(), false, true)).unwrap();
+    let busy = to_value(summarize_task(&task(json!({})), &repository, &Settings::default(), true, true, true)).unwrap();
     assert_eq!(busy["canResume"], false, "not while the checkout is in use");
+    assert!(busy["blocked"].as_str().unwrap().contains("다른 Agent"));
+    let cancelled = to_value(summarize_task(&task(json!({"status":"cancelled"})), &repository, &Settings::default(), true, false, true)).unwrap();
+    assert!(cancelled["blocked"].as_str().unwrap().contains("취소"));
+    assert!(summary.get("blocked").is_none());
 
     let request: PromptRequest = serde_json::from_value(
         json!({"kind":"resume","repositoryId":"repo","taskId":"task","confirmWorktree":true}),
     )
     .unwrap();
-    assert!(matches!(request, PromptRequest::Resume { confirm_worktree: true, prompt: None, provider: None, .. }));
+    assert!(matches!(request, PromptRequest::Resume { confirm_worktree: true, confirm_context: false, prompt: None, provider: None, .. }));
+    let request: PromptRequest = serde_json::from_value(
+        json!({"kind":"followup","repositoryId":"repo","taskId":"task","prompt":"계속","confirmContext":true}),
+    )
+    .unwrap();
+    assert!(matches!(request, PromptRequest::Followup { confirm_context: true, .. }));
 }
 
 #[test]
@@ -462,13 +481,13 @@ fn the_phone_can_continue_a_conversation_on_another_agent_only_where_transfers_a
         "transfers":[{"source":"claude", "target":"codex", "allowed":true}]
     }))
     .unwrap();
-    let summary = to_value(summarize_task(&task(0), &repository, &settings, true, true)).unwrap();
+    let summary = to_value(summarize_task(&task(0), &repository, &settings, true, false, true)).unwrap();
     assert_eq!(summary["agents"], json!(["claude", "codex"]));
     assert!(summary.get("model").is_none());
     let mut chosen = task(0);
     chosen.models.insert(AgentProvider::Codex, "gpt-6.2-sol".into());
     chosen.models.insert(AgentProvider::Claude, "opus".into());
-    let summary = to_value(summarize_task(&chosen, &repository, &settings, true, true)).unwrap();
+    let summary = to_value(summarize_task(&chosen, &repository, &settings, true, false, true)).unwrap();
     assert_eq!(summary["model"], "opus", "the model of the Agent that ran last");
     assert!(check_agent(&task(0), &settings, Some(AgentProvider::Codex)).is_ok());
     assert!(check_agent(&task(0), &settings, Some(AgentProvider::Cursor)).is_err(), "not enabled");
@@ -476,7 +495,7 @@ fn the_phone_can_continue_a_conversation_on_another_agent_only_where_transfers_a
     assert!(check_agent(&task(2), &settings, Some(AgentProvider::Claude)).is_ok());
     settings.transfers.clear();
     assert!(check_agent(&task(0), &settings, Some(AgentProvider::Codex)).is_err(), "transfer not allowed");
-    let busy = to_value(summarize_task(&task(0), &repository, &settings, false, true)).unwrap();
+    let busy = to_value(summarize_task(&task(0), &repository, &settings, true, true, true)).unwrap();
     assert!(busy.get("agents").is_none());
 
     let request: PromptRequest = serde_json::from_value(

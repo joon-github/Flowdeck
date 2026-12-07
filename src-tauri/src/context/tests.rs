@@ -293,3 +293,13 @@ fn save_note_writes_redacted_markdown_and_rejects_unsafe_paths() {
     assert!(package::save_note(&notes.join("link.md"), "덮어쓰기").is_err());
     assert_eq!(fs::read_to_string(secret).unwrap(), "keep");
 }
+
+#[test]
+fn key_prefixes_inside_ordinary_words_are_not_secrets() {
+    use crate::context::redact;
+    let text = "task-management_service disk-cleanup_scheduler";
+    assert_eq!(redact(text), text);
+    assert_eq!(redact("key: sk-1234567890abcdef"), "key: [redacted]");
+    assert_eq!(redact("KEY=ghp_1234567890abcdef"), "KEY=[redacted]");
+    assert_eq!(redact("access_token=abc"), "access_[redacted]");
+}

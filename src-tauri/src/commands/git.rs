@@ -79,7 +79,7 @@ pub async fn git_operate(
     }).await
 }
 
-pub(super) async fn mutate<T, F, Task>(
+pub(crate) async fn mutate<T, F, Task>(
     app: &AppHandle,
     state: &Workspace,
     repository_id: &str,
