@@ -357,6 +357,25 @@ it('renders agent Markdown and sends a reply in the same tab', async () => {
   expect(screen.getAllByRole('tab')).toHaveLength(1)
 })
 
+it('stops the running Agent from the prompt so the conversation can continue later', async () => {
+  ipc.invoke.mockImplementation(async (command) => {
+    if (command === 'failover_get_settings') return settings
+    if (command === 'failover_list_tasks') return [task]
+    return []
+  })
+  const user = userEvent.setup()
+  render(<TerminalPanel repositoryId={repositoryId} expanded={false} agentCommands={{}}
+    onToggleExpanded={() => undefined} onRunningChange={() => undefined} onNotice={() => undefined} onError={() => undefined} />)
+  const panel = within(await screen.findByRole('tabpanel'))
+  expect(panel.queryByRole('button', { name: '보내기' })).toBeNull()
+  await user.click(panel.getByRole('button', { name: '중지' }))
+  expect(ipc.invoke).toHaveBeenCalledWith('failover_pause', { repositoryId, taskId: task.id })
+
+  act(() => ipc.listeners.get('task:updated')?.({ payload: { ...task, status: 'paused', hasPrompt: true, revision: 2 } }))
+  expect(panel.queryByRole('button', { name: '중지' })).toBeNull()
+  expect(panel.getByRole('button', { name: '작업 이어서 진행' })).toBeTruthy()
+})
+
 it('resumes a restored paused task in its Auto Agent tab without a new prompt', async () => {
   const paused: ManagedTask = {
     ...task, status: 'paused', hasPrompt: true, activeAgent: null,

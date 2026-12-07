@@ -105,11 +105,11 @@ type QuotaKey = (AgentProvider, Option<String>, String);
 
 #[derive(Default)]
 pub(super) struct Tracker {
-    windows: HashMap<QuotaKey, Period>,
+    windows: HashMap<QuotaKey, WindowAlerts>,
 }
 
 #[derive(Default)]
-struct Period {
+struct WindowAlerts {
     reset_at: Option<u64>,
     exhausted_sent: bool,
     reset_sent: bool,
@@ -118,7 +118,6 @@ struct Period {
 impl Tracker {
     pub fn update(&mut self, statuses: &[Usage], now: u64) -> Vec<Alert> {
         let mut alerts = Vec::new();
-        let mut next = HashMap::new();
         for status in statuses {
             let agent = match status.provider {
                 AgentProvider::Claude => "Claude Code",
@@ -135,32 +134,30 @@ impl Tracker {
                     Some(model) => format!("{agent} {model} {}", window.label),
                     None => format!("{agent} {}", window.label),
                 };
-                let mut period = self.windows.remove(&key).unwrap_or_default();
-                if !period.reset_sent && period.reset_at.is_some_and(|reset| reset <= now) {
+                let state = self.windows.entry(key).or_default();
+                if !state.reset_sent && state.reset_at.is_some_and(|reset| reset <= now) {
                     alerts.push(Alert::ResetDue(label.clone()));
-                    period.reset_sent = true;
+                    state.reset_sent = true;
                 }
-                if period.reset_at != window.reset_at {
-                    period = Period {
-                        reset_at: window.reset_at,
-                        ..Period::default()
-                    };
+                if let Some(reset) = window.reset_at
+                    && state.reset_at != Some(reset)
+                {
+                    state.reset_at = Some(reset);
+                    state.reset_sent = reset <= now;
                 }
                 let active = window.reset_at.is_none_or(|reset| reset > now);
-                if active && window.exhausted && !period.exhausted_sent {
+                if active && window.exhausted && !state.exhausted_sent {
                     alerts.push(Alert::Exhausted(label));
-                    period.exhausted_sent = true;
+                    state.exhausted_sent = true;
                 }
-                if window.reset_at.is_none() && !window.exhausted {
-                    period.exhausted_sent = false;
+                if active
+                    && !window.exhausted
+                    && window.used_percent.is_some_and(|used| used < 100.0)
+                {
+                    state.exhausted_sent = false;
                 }
-                if !active {
-                    period.reset_sent = true;
-                }
-                next.insert(key, period);
             }
         }
-        self.windows = next;
         alerts
     }
 }

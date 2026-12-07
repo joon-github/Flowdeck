@@ -808,6 +808,12 @@ button.gw-terminal-dock-handle:active { cursor: grabbing; }
   font-weight: 620;
 }
 .gw-terminal-managed-prompt button:not(:disabled):hover { background: var(--accent); filter: brightness(.92); }
+.gw-terminal-managed-prompt .gw-terminal-prompt-stop {
+  border-color: var(--gw-terminal-border);
+  background: var(--gw-terminal-bg);
+  color: var(--negative);
+}
+.gw-terminal-managed-prompt .gw-terminal-prompt-stop:not(:disabled):hover { background: var(--gw-terminal-chrome); filter: none; }
 .gw-terminal-managed-prompt .gw-terminal-prompt-attach {
   width: 34px;
   padding: 0;

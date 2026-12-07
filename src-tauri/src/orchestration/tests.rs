@@ -403,7 +403,7 @@ fn claude_cli_usage_reads_subscription_and_model_windows() {
 }
 
 #[test]
-fn model_quotas_keep_separate_windows_and_alert_once_per_period() {
+fn model_quotas_keep_separate_windows_and_alert_once_per_exhaustion() {
     use super::monitor::{Alert, Tracker};
     let fixture = json!({
         "rateLimitsByLimitId": {
@@ -425,15 +425,73 @@ fn model_quotas_keep_separate_windows_and_alert_once_per_period() {
         vec![Alert::ResetDue(spark.clone())]
     );
     assert!(tracker.update(&[status.clone()], 101_000).is_empty());
-    let window = status
+    let spark_index = status
         .windows
-        .iter_mut()
-        .find(|window| window.model_id.is_some())
+        .iter()
+        .position(|window| window.model_id.is_some())
         .unwrap();
-    window.reset_at = Some(200_000);
+    status.windows[spark_index].reset_at = Some(200_000);
     assert_eq!(
-        tracker.update(&[status], 110_000),
-        vec![Alert::ResetDue(account), Alert::Exhausted(spark)]
+        tracker.update(std::slice::from_ref(&status), 110_000),
+        vec![Alert::ResetDue(account)]
+    );
+    status.windows[spark_index].exhausted = false;
+    status.windows[spark_index].used_percent = Some(40.0);
+    assert!(
+        tracker
+            .update(std::slice::from_ref(&status), 120_000)
+            .is_empty()
+    );
+    status.windows[spark_index].exhausted = true;
+    status.windows[spark_index].used_percent = Some(100.0);
+    assert_eq!(
+        tracker.update(&[status], 130_000),
+        vec![Alert::Exhausted(spark)]
+    );
+}
+
+#[test]
+fn exhaustion_alert_survives_incomplete_usage_refreshes_and_reset_estimate_changes() {
+    use super::monitor::{Alert, Tracker};
+    let mut status = codex_usage(&json!({
+        "accountId":"fixture",
+        "rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":300}}
+    }));
+    let mut tracker = Tracker::default();
+    let label = "Codex 5시간 한도".to_owned();
+    assert_eq!(
+        tracker.update(std::slice::from_ref(&status), 60_000),
+        vec![Alert::Exhausted(label.clone())]
+    );
+
+    status.windows[0].reset_at = Some(360_000);
+    assert!(
+        tracker
+            .update(std::slice::from_ref(&status), 120_000)
+            .is_empty()
+    );
+    let mut incomplete = status.clone();
+    incomplete.windows.clear();
+    assert!(tracker.update(&[incomplete], 180_000).is_empty());
+    assert!(
+        tracker
+            .update(std::slice::from_ref(&status), 240_000)
+            .is_empty()
+    );
+
+    let mut reset_only = status.clone();
+    reset_only.windows[0].reset_at = None;
+    reset_only.windows[0].used_percent = None;
+    reset_only.windows[0].exhausted = false;
+    assert!(tracker.update(&[reset_only], 300_000).is_empty());
+    assert!(
+        tracker
+            .update(std::slice::from_ref(&status), 330_000)
+            .is_empty()
+    );
+    assert_eq!(
+        tracker.update(&[status], 360_000),
+        vec![Alert::ResetDue(label)]
     );
 }
 

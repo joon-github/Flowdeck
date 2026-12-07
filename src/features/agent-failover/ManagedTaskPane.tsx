@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import { ask } from '@tauri-apps/plugin-dialog'
-import { ChevronDown, CirclePause, Paperclip, Play, Send, SlidersHorizontal, SquareTerminal } from 'lucide-react'
+import { ChevronDown, CirclePause, Paperclip, Play, Send, SlidersHorizontal, Square, SquareTerminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { failoverApi, providers } from '../../services/tauri/failover'
 import type { AgentUsage, FailoverSettings, ManagedTask, Provider, TaskActivity, WorktreeRef } from '../../services/tauri/failover'
@@ -61,7 +61,7 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
   const canSend = (ready || waiting) && !pending && (!task.contextRequiresReview || confirmContext) &&
     (Boolean(followup.trim()) || images.length > 0 || (waiting && task.hasPrompt !== false))
   const submitLabel = needsWorktreeReview ? (reviewingWorktree ? '변경 확인 후 재개' : '변경 내용 확인')
-    : waiting ? '작업 이어서 진행' : running ? '작업 진행 중' : '보내기'
+    : waiting ? '작업 이어서 진행' : '보내기'
   const outputView = useRef<HTMLDivElement>(null)
   const followOutput = useRef(true)
 
@@ -196,7 +196,6 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
                     onClick={openAgentSettings}>컨텍스트 전달 설정 열기</button></Popover.Close>}
                   {running && (
                     <div className="gw-terminal-managed-controls">
-                      <button type="button" disabled={pending} onClick={() => void act(() => failoverApi.pause(repositoryId, id))}>작업 일시 중지</button>
                       <button type="button" disabled={pending || !target || task.status !== 'running' || (task.contextRequiresReview && !confirmContext)}
                         onClick={() => void move()}>전환</button>
                     </div>
@@ -360,10 +359,17 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
                 <ModelSelect className="gw-terminal-model-choice" provider={modelProvider} value={model}
                   onChange={setModelSelection} disabled={pending} />
               )}
-              <button type="submit" disabled={!canSend}>
-                {waiting ? <Play size={14} aria-hidden="true" /> : !running && <Send size={14} aria-hidden="true" />}
-                {submitLabel}
-              </button>
+              {running ? (
+                <button type="button" className="gw-terminal-prompt-stop" disabled={pending} title="Agent를 멈추고 나중에 이어서 진행합니다"
+                  onClick={() => void act(() => failoverApi.pause(repositoryId, id))}>
+                  <Square size={12} fill="currentColor" aria-hidden="true" />중지
+                </button>
+              ) : (
+                <button type="submit" disabled={!canSend}>
+                  {waiting ? <Play size={14} aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}
+                  {submitLabel}
+                </button>
+              )}
             </form>
           )}
         </div>
