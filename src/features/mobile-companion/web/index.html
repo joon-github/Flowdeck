@@ -19,6 +19,7 @@
     <script src="./push.js" defer></script>
     <script src="./preview.js" defer></script>
     <script src="./git.js" defer></script>
+    <script src="./rtc.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
@@ -28,7 +29,7 @@
       <p id="notice" class="notice" role="alert" hidden></p>
       <section id="pairing" class="pairing" aria-labelledby="pairing-title" hidden>
         <h1 id="pairing-title">휴대폰 연결</h1>
-        <p class="intro">PC의 Flowdeck에서 받은 일회용 연결 코드를 입력하세요.</p>
+        <p id="pair-intro" class="intro">PC의 Flowdeck에서 받은 일회용 연결 코드를 입력하세요.</p>
         <form id="pair-form">
           <label for="pair-code">연결 코드</label>
           <input class="pair-code" id="pair-code" type="text" placeholder="ABCD-1234" maxlength="20"
@@ -36,6 +37,16 @@
           <button class="primary" type="submit">연결하기</button>
           <p id="pair-error" class="error" role="alert" hidden></p>
         </form>
+        <div id="pair-qr" class="pair-qr" hidden>
+          <p id="pair-guide" class="intro">Mac의 Flowdeck에서 모바일 연결 QR을 휴대폰 카메라로 스캔하세요.</p>
+          <p id="pair-status" class="meta pair-status" role="status" hidden></p>
+          <div id="pair-confirm" class="pair-confirm" hidden>
+            <span class="pair-confirm-label">확인 코드</span>
+            <strong id="pair-confirm-code" class="pair-confirm-code"></strong>
+            <p class="intro">Mac 화면의 확인 코드와 같은지 확인한 뒤 Mac에서 승인하세요.</p>
+          </div>
+          <p id="pair-qr-error" class="error" role="alert" hidden></p>
+        </div>
       </section>
       <div id="dashboard" hidden>
         <section id="home-view" class="home-view" aria-labelledby="dashboard-title">

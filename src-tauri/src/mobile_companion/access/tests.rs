@@ -41,7 +41,7 @@ fn one_time_pairing_issues_revocable_identity_bound_access() {
     assert!(access.authenticated(&phone, &token));
     assert!(!access.authenticated(&other, &token));
     assert!(!access.authenticated(&access.browser(&local_headers()).unwrap(), &token));
-    access.revoke();
+    access.revoke().unwrap();
     assert!(!access.authenticated(&phone, &token));
 }
 
@@ -127,7 +127,7 @@ fn terminal_permission_needs_a_paired_phone_and_ends_with_the_pairing() {
     let again = access.terminal_epoch().unwrap();
     assert_ne!(allowed, again, "re-allowing does not revive earlier shells");
 
-    access.revoke();
+    access.revoke().unwrap();
     assert_eq!(access.terminal_epoch(), None);
     let code = access.rotate().code.clone();
     access.pair(&phone, &code).unwrap();
@@ -197,7 +197,7 @@ fn a_paired_phone_survives_a_server_restart_at_the_same_address() {
         "a dropped route keeps the saved phone"
     );
 
-    restarted.revoke();
+    restarted.revoke().unwrap();
     assert!(!file.exists());
 }
 
@@ -260,7 +260,7 @@ fn the_push_subscription_follows_the_paired_phone() {
     assert_eq!(restarted.push(), None, "pairing again starts without a subscription");
 
     restarted.set_push(Some(first));
-    restarted.revoke();
+    restarted.revoke().unwrap();
     assert_eq!(restarted.push(), None);
     assert!(!file.exists());
 }
@@ -306,6 +306,6 @@ fn previews_need_permission_the_paired_login_and_their_own_cookie() {
     assert!(!access.preview_allows(Some("owner@example.com"), Some(&second)));
     access.set_preview(true).unwrap();
     assert!(!access.preview_allows(Some("owner@example.com"), Some(&second)), "allowing again starts over");
-    access.revoke();
+    access.revoke().unwrap();
     assert!(!access.preview());
 }

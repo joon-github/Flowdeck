@@ -2,7 +2,11 @@
 //! server. Each preview is a local proxy served privately over Tailscale on its own
 //! HTTPS port, so the app keeps its absolute paths and its HMR websocket.
 
-use super::{access::Access, tailscale};
+use super::{
+    access::{Access, Caller},
+    rtc::tunnel::{self, Tunnel},
+    tailscale,
+};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
     HeaderMap, Request, Response, StatusCode,
@@ -72,13 +76,17 @@ struct Open {
     address: IpAddr,
     command: String,
     name: String,
-    _serve: Child,
+    _serve: Option<Child>,
+    relay: Option<(Arc<Tunnel>, String)>,
     proxy: JoinHandle<()>,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
         self.proxy.abort();
+        if let Some((tunnel, id)) = &self.relay {
+            tunnel.unexpose(id);
+        }
     }
 }
 
@@ -90,6 +98,8 @@ pub struct Previews {
     open: Mutex<HashMap<u16, Open>>,
     codes: Mutex<HashMap<String, (u16, Instant)>>,
     opening: tokio::sync::Mutex<()>,
+    /// While set, previews are published through the relay for WebRTC phones instead of Tailscale.
+    relay: Mutex<Option<Arc<Tunnel>>>,
 }
 
 impl Previews {
@@ -101,6 +111,38 @@ impl Previews {
             open: Mutex::default(),
             codes: Mutex::default(),
             opening: tokio::sync::Mutex::new(()),
+            relay: Mutex::default(),
+        }
+    }
+
+    pub fn set_relay(&self, relay: Option<Arc<Tunnel>>) {
+        let mut current = self.relay.lock().unwrap();
+        let changed = match (&*current, &relay) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        *current = relay;
+        drop(current);
+        if changed {
+            self.close_all();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn relay_for_test(&self) -> Option<Arc<Tunnel>> {
+        self.relay.lock().unwrap().clone()
+    }
+
+    fn relayed(&self) -> bool {
+        self.relay.lock().unwrap().is_some()
+    }
+
+    /// Tailscale browsers use Tailscale previews; WebRTC phones need the relay's preview tunnel.
+    pub fn serves(&self, caller: &Caller) -> bool {
+        match caller {
+            Caller::Web { .. } => caller.secure() && !self.relayed(),
+            Caller::Device { .. } => self.relayed(),
         }
     }
 
@@ -227,16 +269,27 @@ impl Previews {
             .await
             .map_err(|error| format!("미리보기를 시작할 수 없습니다. {error}"))?;
         let proxy_port = listener.local_addr().map_err(|error| error.to_string())?.port();
-        let tailnet = tailscale::tailnet(self.path.clone()).await?;
-        let candidates = port
-            .checked_add(10_000)
-            .into_iter()
-            .chain(18_000..18_100)
-            .filter(|candidate| !self.own.lock().unwrap().contains(candidate));
-        let (public, serve) =
-            tailscale::expose(&tailnet, candidates, &format!("http://127.0.0.1:{proxy_port}")).await?;
-        let url = format!("https://{}:{public}", tailnet.host);
-        self.own.lock().unwrap().extend([proxy_port, public]);
+        let relay = self.relay.lock().unwrap().clone();
+        let (url, serve, relay) = match relay {
+            Some(tunnel) => {
+                let id = tunnel::preview_id();
+                let url = tunnel.expose(&id, proxy_port).await?;
+                self.own.lock().unwrap().push(proxy_port);
+                (url, None, Some((tunnel, id)))
+            }
+            None => {
+                let tailnet = tailscale::tailnet(self.path.clone()).await?;
+                let candidates = port
+                    .checked_add(10_000)
+                    .into_iter()
+                    .chain(18_000..18_100)
+                    .filter(|candidate| !self.own.lock().unwrap().contains(candidate));
+                let (public, serve) =
+                    tailscale::expose(&tailnet, candidates, &format!("http://127.0.0.1:{proxy_port}")).await?;
+                self.own.lock().unwrap().extend([proxy_port, public]);
+                (format!("https://{}:{public}", tailnet.host), Some(serve), None)
+            }
+        };
         let proxy = tokio::spawn(proxy(listener, Arc::downgrade(self), port, server.address));
         let preview = Open {
             url: url.clone(),
@@ -244,6 +297,7 @@ impl Previews {
             command: server.command.clone(),
             name: name.clone(),
             _serve: serve,
+            relay,
             proxy,
         };
         let entry = self.entry(port, &url);
@@ -537,6 +591,10 @@ async fn handle(
         return page(StatusCode::GONE, "이 미리보기는 닫혔습니다.");
     }
     let headers = request.headers();
+    // Relayed previews have no Tailscale login; the single-use entry code and cookie admit the phone.
+    let relayed = previews.open.lock().unwrap().get(&port).is_some_and(|preview| preview.relay.is_some());
+    let identified = |access: &Access| relayed || access.preview_login(login(headers));
+    let admitted = |access: &Access| identified(access) && access.preview_cookie(cookie(headers));
     if request.uri().path() == ENTER_PATH {
         let mut url = tauri::Url::parse("http://localhost/").expect("localhost URL");
         url.set_query(request.uri().query());
@@ -546,9 +604,9 @@ async fn handle(
         let code = code.as_str();
         let issued = {
             let mut access = previews.access.lock().unwrap();
-            if access.preview_allows(login(headers), cookie(headers)) {
+            if admitted(&access) {
                 Some(None)
-            } else if access.preview_login(login(headers)) && previews.redeem(port, code) {
+            } else if identified(&access) && previews.redeem(port, code) {
                 access.issue_preview_cookie().map(Some)
             } else {
                 None
@@ -572,7 +630,7 @@ async fn handle(
         }
         return response;
     }
-    if !previews.access.lock().unwrap().preview_allows(login(headers), cookie(headers)) {
+    if !admitted(&previews.access.lock().unwrap()) {
         return page(StatusCode::FORBIDDEN, "이 브라우저는 아직 미리보기에 로그인하지 않았습니다.");
     }
     drop(previews);

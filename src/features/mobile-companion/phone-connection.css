@@ -111,3 +111,10 @@
 .phone-connection-terminal > span { display: grid; gap: 3px; min-width: 0; }
 .phone-connection-terminal strong { font-weight: 600; }
 .phone-connection-push { margin: 0; font-size: 12px; }
+
+.phone-connection-relay code { overflow-wrap: anywhere; }
+.phone-connection-relay[data-state="online"] { color: var(--positive); }
+.phone-connection-devices, .phone-connection-log { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.phone-connection-devices li { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.phone-connection-devices li > span:first-child { display: grid; min-width: 0; }
+.phone-connection-log li { font-size: 12px; overflow-wrap: anywhere; }

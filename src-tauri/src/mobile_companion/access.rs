@@ -1,4 +1,4 @@
-use super::push::Subscription;
+use super::{push::Subscription, rtc::devices::Devices};
 use hyper::HeaderMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -58,6 +58,23 @@ impl Browser {
     }
 }
 
+/// Who sent an `/api` request: a browser signed in with the Tailscale cookie, or a phone whose
+/// WebRTC connection proved its registered device key.
+#[derive(Clone)]
+pub enum Caller {
+    Web { browser: Browser, token: String },
+    Device { id: String },
+}
+
+impl Caller {
+    pub fn secure(&self) -> bool {
+        match self {
+            Self::Web { browser, .. } => browser.secure(),
+            Self::Device { .. } => true,
+        }
+    }
+}
+
 struct Session {
     browser: Browser,
     token_hash: String,
@@ -97,6 +114,9 @@ pub struct Access {
     preview: Option<String>,
     epoch: u64,
     store: Option<PathBuf>,
+    devices: Devices,
+    /// The fixed HTTPS address of the mobile web app that WebRTC phones use.
+    web: Option<String>,
 }
 
 impl Access {
@@ -111,11 +131,14 @@ impl Access {
             preview: None,
             epoch: 0,
             store: None,
+            devices: Devices::default(),
+            web: None,
         }
     }
 
     pub fn with_store(port: u16, file: PathBuf) -> Self {
         Self {
+            devices: Devices::load(file.with_file_name("devices.json")),
             store: Some(file),
             ..Self::new(port)
         }
@@ -133,7 +156,7 @@ impl Access {
             return;
         }
         if self.origin.is_some() && origin.is_some() {
-            self.revoke();
+            self.revoke_session();
         } else {
             self.forget();
         }
@@ -249,9 +272,70 @@ impl Access {
     }
 
     pub fn paired(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| Instant::now() < session.deadline)
+        !self.devices.is_empty()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|session| Instant::now() < session.deadline)
+    }
+
+    pub fn devices(&self) -> &Devices {
+        &self.devices
+    }
+
+    pub fn devices_mut(&mut self) -> &mut Devices {
+        &mut self.devices
+    }
+
+    pub fn set_web(&mut self, web: Option<String>) {
+        self.web = web;
+    }
+
+    pub fn allows(&self, caller: &Caller) -> bool {
+        match caller {
+            Caller::Web { browser, token } => self.authenticated(browser, token),
+            Caller::Device { id } => self.active && self.devices.get(id).is_some(),
+        }
+    }
+
+    /// The phone signs itself out: the browser session, or this device's registration.
+    pub fn disconnect(&mut self, caller: &Caller) -> Result<(), String> {
+        match caller {
+            Caller::Web { .. } => {
+                self.revoke_session();
+                Ok(())
+            }
+            Caller::Device { id } => {
+                let removed = self.devices.remove(id);
+                if !self.paired() {
+                    self.forget_permissions();
+                }
+                removed.map(drop)
+            }
+        }
+    }
+
+    pub fn push_for(&self, caller: &Caller) -> Option<&Subscription> {
+        match caller {
+            Caller::Web { .. } => self.push(),
+            Caller::Device { id } => self.devices.get(id)?.push.as_ref(),
+        }
+    }
+
+    pub fn set_push_for(&mut self, caller: &Caller, push: Option<Subscription>) {
+        match caller {
+            Caller::Web { .. } => self.set_push(push),
+            Caller::Device { id } => {
+                if let Err(error) = self.devices.set_push(id, push) {
+                    tracing::warn!(%error, "mobile devices store");
+                }
+            }
+        }
+    }
+
+    /// Web Push names the sender by the address the phone subscribed on.
+    pub fn push_subject(&self) -> Option<&str> {
+        self.origin.as_deref().or(self.web.as_deref())
     }
 
     pub fn rotate(&mut self) -> &PairingView {
@@ -333,9 +417,17 @@ impl Access {
         if self.push().is_some_and(|push| push.endpoint == endpoint) {
             self.set_push(None);
         }
+        self.devices.drop_push(endpoint);
     }
 
-    pub fn revoke(&mut self) {
+    /// Signs out every phone: the browser session and all registered devices.
+    pub fn revoke(&mut self) -> Result<(), String> {
+        self.revoke_session();
+        self.forget_permissions();
+        self.devices.clear()
+    }
+
+    fn revoke_session(&mut self) {
         self.forget();
         self.persist();
     }
@@ -343,6 +435,10 @@ impl Access {
     fn forget(&mut self) {
         self.session = None;
         self.pairing = None;
+        self.forget_permissions();
+    }
+
+    pub fn forget_permissions(&mut self) {
         self.terminal = false;
         self.preview = None;
         self.epoch += 1;
@@ -395,10 +491,14 @@ impl Access {
 
     /// Preview pages are served on other ports of the same Tailscale name, so they check
     /// the Tailscale login of the paired phone and their own cookie instead of the session.
+    #[cfg(test)]
     pub fn preview_allows(&self, login: Option<&str>, cookie: Option<&str>) -> bool {
+        self.preview_login(login) && self.preview_cookie(cookie)
+    }
+
+    pub fn preview_cookie(&self, cookie: Option<&str>) -> bool {
         self.active
             && self.preview()
-            && self.preview_login(login)
             && cookie.zip(self.preview.as_deref()).is_some_and(|(cookie, hash)| matches_secret(hash, &digest(cookie)))
     }
 

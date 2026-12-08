@@ -47,7 +47,10 @@
     }
   }
 
-  function create({ api, onUnauthorized, onViewerChange = () => {}, onMinimize = () => {} }) {
+  function create({
+    api, onUnauthorized, onViewerChange = () => {}, onMinimize = () => {},
+    external = () => false, relayAvailable = () => true,
+  }) {
     const byId = (id) => document.getElementById(id)
     const list = byId('preview-list')
     const empty = byId('preview-empty')
@@ -127,7 +130,10 @@
         link.setAttribute('aria-label', `${server.name} 미리보기 열기`)
         link.addEventListener('click', (event) => {
           event.preventDefault()
-          if (current?.port === server.port && frame) expand()
+          if (external()) {
+            window.open(link.href, '_blank', 'noopener')
+            setTimeout(() => void load(), 800)
+          } else if (current?.port === server.port && frame) expand()
           else openViewer(server, link.href)
         })
         const close = element('button', 'quiet preview-close', '닫기')
@@ -188,6 +194,7 @@
         return
       }
       pending = undefined
+      renderMode()
       unavailable.hidden = data.available !== false
       blocked.hidden = data.available === false || data.allowed !== false
       content.hidden = data.available === false || data.allowed === false
@@ -430,8 +437,22 @@
       renderViewer(false)
     }
 
+    // Opened from the relay, previews go to a new tab on the relay's preview domain instead of a frame.
+    function renderMode() {
+      if (!external()) return
+      unavailable.querySelector('h2').textContent = '이 연결에서는 미리보기를 사용할 수 없습니다.'
+      unavailable.querySelector('.intro').hidden = true
+      content.querySelector('.preview-tip').textContent = '미리보기는 새 탭에서 열립니다. 코드를 고치면 개발 서버의 자동 새로고침도 그대로 동작합니다.'
+    }
+
     async function load() {
       const current = ++generation
+      if (external() && !relayAvailable()) {
+        clearTimeout(timer)
+        setError('')
+        render({ available: false })
+        return
+      }
       refreshButton.disabled = true
       try {
         const data = await api('/api/previews')

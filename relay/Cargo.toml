@@ -1,0 +1,32 @@
+[package]
+name = "flowdeck-relay"
+version = "0.1.0"
+description = "Flowdeck mobile web hosting, signaling and preview tunnel relay"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[[bin]]
+name = "flowdeck-relay"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time", "signal"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+p256 = { version = "0.14", features = ["ecdsa"] }
+sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+getrandom = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

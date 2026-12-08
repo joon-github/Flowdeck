@@ -105,6 +105,7 @@ pub fn run() {
             if app.try_state::<scheduler::Scheduler>().is_some() {
                 scheduler::Scheduler::spawn(app.handle().clone());
             }
+            mobile_companion::resume(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -118,6 +119,11 @@ pub fn run() {
             mobile_companion::mobile_companion_set_terminal,
             mobile_companion::mobile_companion_set_preview,
             mobile_companion::mobile_companion_stop,
+            mobile_companion::mobile_companion_set_web,
+            mobile_companion::mobile_companion_set_direct_only,
+            mobile_companion::mobile_companion_invite,
+            mobile_companion::mobile_companion_decide,
+            mobile_companion::mobile_companion_remove_device,
             commands::agent_review::agent_review_load,
             commands::agent_review::agent_review_save,
             commands::agent_review::agent_review_renames,

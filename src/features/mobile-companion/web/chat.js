@@ -146,22 +146,29 @@
     list.className = 'message-attachments'
     for (const [index, file] of attachments.entries()) {
       const name = file.name || `첨부 파일 ${index + 1}`
-      if (!file.url || !String(file.mimeType).startsWith('image/')) {
+      if ((!file.url && typeof file.resolve !== 'function') || !String(file.mimeType).startsWith('image/')) {
         list.append(fileChip(name))
         continue
       }
       const link = node('a')
       link.className = 'message-image'
-      link.href = file.url
       link.target = '_blank'
       link.rel = 'noopener'
       link.setAttribute('aria-label', `${name} 원본 보기`)
       const image = node('img')
-      image.src = file.url
       image.alt = name
       image.loading = 'lazy'
       image.decoding = 'async'
       image.addEventListener('error', () => link.replaceWith(fileChip(name)), { once: true })
+      if (file.url) {
+        link.href = file.url
+        image.src = file.url
+      } else {
+        file.resolve().then((url) => {
+          link.href = url
+          image.src = url
+        }, () => link.replaceWith(fileChip(name)))
+      }
       link.append(image)
       list.append(link)
     }

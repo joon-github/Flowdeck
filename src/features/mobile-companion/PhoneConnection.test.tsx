@@ -162,3 +162,56 @@ describe('모바일 연결', () => {
     expect(dialog.getByRole('button', { name: '연결 코드 생성' })).toBeTruthy()
   })
 })
+
+describe('WebRTC connection', () => {
+  const rtc = {
+    relay: { state: 'online' as const }, web: 'https://m.example.com', directOnly: false, previewRelay: true,
+    invite: null, pending: null, devices: [], log: [],
+  }
+  const base: MobileCompanionStatus = {
+    running: true, paired: false, settings: { enabled: true, web: 'https://m.example.com', directOnly: false }, rtc,
+  }
+
+  it('shows a one-time QR, asks to approve the matching code, and removes a device only after confirmation', async () => {
+    let status: MobileCompanionStatus = base
+    native.invoke.mockImplementation(async (command: string, args?: { approve?: boolean; id?: string }) => {
+      switch (command) {
+        case 'mobile_companion_status': return status
+        case 'mobile_companion_invite':
+          return status = { ...status, rtc: { ...rtc, invite: { link: 'https://m.example.com/#pair=abc', expiresAt: Date.now() + 300_000 } } }
+        case 'mobile_companion_decide':
+          expect(args?.approve).toBe(true)
+          return status = { ...status, paired: true, rtc: { ...rtc, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: true, path: 'relay' }] } }
+        case 'mobile_companion_remove_device':
+          expect(args?.id).toBe('d1')
+          return status = { ...status, paired: false, rtc }
+        default: throw new Error(`Unexpected command ${command}`)
+      }
+    })
+    const { user, dialog } = await openConnection()
+    await user.click(await dialog.findByRole('button', { name: '휴대폰 추가' }))
+    expect(await dialog.findByAltText('휴대폰 연결 QR 코드')).toBeTruthy()
+
+    status = { ...status, rtc: { ...rtc, pending: { name: 'iPhone', code: '123456' } } }
+    expect(await dialog.findByText('123 456', {}, { timeout: 3_000 })).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '승인' }))
+    expect(await dialog.findByText(/연결됨 · TURN 중계/)).toBeTruthy()
+
+    await user.click(dialog.getByRole('button', { name: '제거' }))
+    expect(native.invoke).not.toHaveBeenCalledWith('mobile_companion_remove_device', expect.anything())
+    await user.click(dialog.getByRole('button', { name: '제거 확인' }))
+    expect(await dialog.findByText('아직 등록된 휴대폰이 없습니다.')).toBeTruthy()
+  })
+
+  it('explains that previews pass through the relay and turns them off in direct-only mode', async () => {
+    serve({ ...base, paired: true, rtc: { ...rtc, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: false }] } })
+    const { dialog } = await openConnection()
+    expect(await dialog.findByText(/운영 서버가 내용을 볼 수 있습니다/)).toBeTruthy()
+    cleanup()
+    serve({ ...base, paired: true, rtc: { ...rtc, directOnly: true, previewRelay: false, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: false }] } })
+    const second = await openConnection()
+    const preview = await second.dialog.findByRole('checkbox', { name: /개발 서버 미리보기/ })
+    expect((preview as HTMLInputElement).disabled).toBe(true)
+  })
+})
+

@@ -71,10 +71,22 @@
     onUnauthorized: () => sessionExpired(),
     onViewerChange: () => updateViewport(),
     onMinimize: () => { if (screen === 'preview') showScreen(screenBeforePreview) },
+    external: () => Boolean(rtc),
+    relayAvailable: () => previewRelay,
   })
   const previewView = byId('preview-view')
   const promptDrafts = new Map()
   const connectionError = 'PC에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.'
+  const rtcLabels = new Map([
+    ['idle', 'Mac 확인 중'], ['connecting', 'Mac 연결 중'], ['direct', '직접 연결'], ['relay', 'TURN 중계'],
+    ['reconnecting', '재연결 중'], ['waiting-mac', 'Mac 연결 대기'], ['failed', '연결 실패'], ['unpaired', '연결되지 않음'],
+  ])
+  const attachmentTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+  const attachmentUrls = new Map()
+  let rtc = null
+  let previewRelay = true
+  let resyncOnWelcome = false
+  let checkedAt = null
   const taskRows = new Map()
   const requestRows = new Map()
   const answered = new Set()
@@ -133,8 +145,10 @@
   let messageTarget
   const chatLocationKey = 'flowdeck-mobile-chat'
   let linkedCode = null
+  let pairLink = null
   if (location.hash.startsWith('#pair=')) {
-    const code = location.hash.slice(6).toUpperCase()
+    pairLink = location.hash.slice(6)
+    const code = pairLink.toUpperCase()
     if (/^[0-9A-F]{4}-[0-9A-F]{4}$/.test(code)) linkedCode = code
     history.replaceState(history.state, '', location.pathname + location.search)
   }
@@ -164,6 +178,7 @@
   }
 
   async function api(path, body, signal) {
+    if (rtc) return rtcApi(path, body, signal)
     const response = await fetch(path, {
       cache: 'no-store',
       credentials: 'same-origin',
@@ -182,6 +197,66 @@
       throw Object.assign(new Error(message), { status: response.status })
     }
     return data
+  }
+
+  async function rtcApi(path, body, signal) {
+    let result
+    try {
+      result = await rtc.request(body === undefined ? 'GET' : 'POST', path, body ?? null, signal)
+    } catch (reason) {
+      if (reason.uncertain) resyncOnWelcome = true
+      throw reason
+    }
+    if (result.status < 200 || result.status >= 300) {
+      const message = typeof result.body?.error === 'string' ? result.body.error : connectionError
+      throw Object.assign(new Error(message), { status: result.status })
+    }
+    return result.body
+  }
+
+  // Attachments come over the data channel, so the chat shows them from Blob URLs made here.
+  function attachmentUrl(path) {
+    const known = attachmentUrls.get(path)
+    if (known) return known.promise
+    const record = { url: null }
+    record.promise = rtc.request('GET', path, null).then((result) => {
+      if (result.status !== 200 || typeof result.base64 !== 'string' || !attachmentTypes.has(result.type)) throw new Error(connectionError)
+      const bytes = Uint8Array.from(atob(result.base64), (char) => char.charCodeAt(0))
+      const url = URL.createObjectURL(new Blob([bytes], { type: result.type }))
+      if (attachmentUrls.get(path) !== record) {
+        URL.revokeObjectURL(url)
+        throw new Error(connectionError)
+      }
+      record.url = url
+      return url
+    })
+    record.promise.catch(() => { if (attachmentUrls.get(path) === record) attachmentUrls.delete(path) })
+    attachmentUrls.set(path, record)
+    return record.promise
+  }
+
+  function clearAttachmentUrls() {
+    for (const record of attachmentUrls.values()) if (record.url) URL.revokeObjectURL(record.url)
+    attachmentUrls.clear()
+  }
+
+  const rtcNotices = new Map([
+    ['waiting-mac', 'Mac의 Flowdeck이 꺼져 있거나 모바일 연결이 중지되어 있습니다. Mac이 다시 연결되면 자동으로 이어집니다.'],
+    ['failed', 'Mac과 직접 연결할 경로를 찾지 못했습니다. 같은 네트워크에 연결하거나 Mac의 모바일 연결 설정에서 중계 사용을 허용하세요.'],
+  ])
+
+  function renderRtcState(state = rtc.state()) {
+    setConnection(state, rtcLabels.get(state) ?? rtcLabels.get('idle'))
+    renderChecked()
+    if (!pairing.hidden) return
+    if (rtcNotices.has(state)) setMessage(notice, rtcNotices.get(state))
+    else if ([...rtcNotices.values()].includes(notice.textContent)) setMessage(notice, '')
+  }
+
+  function renderChecked() {
+    const time = checkedAt ? `${clockFormat.format(checkedAt)} 확인` : ''
+    const path = rtc && ['direct', 'relay'].includes(rtc.state()) ? rtcLabels.get(rtc.state()) : ''
+    setMessage(lastUpdated, [path, time].filter(Boolean).join(' · '))
   }
 
   const taskKey = (repositoryId, taskId) => JSON.stringify([repositoryId, taskId])
@@ -232,13 +307,31 @@
     linkedCode = null
     setMessage(pairError, '')
     setMessage(notice, message)
+    checkedAt = null
     setMessage(lastUpdated, '')
     setConnection('unpaired', '연결되지 않음')
-    if (wasConnected) pairCode.focus()
+    byId('pair-intro').hidden = Boolean(rtc)
+    pairForm.hidden = Boolean(rtc)
+    byId('pair-qr').hidden = !rtc
+    showPairStep('guide')
+    if (wasConnected && !rtc) pairCode.focus()
   }
 
   function sessionExpired() {
-    showPairing('PC 연결이 만료되었습니다. 새 연결 코드를 입력하세요.')
+    if (!rtc) {
+      showPairing('PC 연결이 만료되었습니다. 새 연결 코드를 입력하세요.')
+      return
+    }
+    if (rtc.state() !== 'unpaired') void rtc.forget()
+    showPairing('Mac 연결이 해제되었습니다. 모바일 연결 QR을 다시 스캔하세요.')
+  }
+
+  function showPairStep(step, text = '') {
+    byId('pair-guide').hidden = step !== 'guide' && step !== 'error'
+    byId('pair-confirm').hidden = step !== 'code'
+    setMessage(byId('pair-status'), step === 'status' ? text : '')
+    setMessage(byId('pair-qr-error'), step === 'error' ? text : '')
+    if (step === 'code') setMessage(byId('pair-confirm-code'), text)
   }
 
   function contextText(repository, provider) {
@@ -484,6 +577,7 @@
   }
 
   function resetChat() {
+    clearAttachmentUrls()
     chatEntries = []
     chatLoaded = false
     chatError = ''
@@ -576,8 +670,11 @@
     const { repositoryId, id: taskId } = promptTarget
     return {
       ...entry,
-      attachments: entry.attachments.map((file) => file.url || typeof file.id !== 'string' ? file
-        : { ...file, url: `/api/attachment?${new URLSearchParams({ repositoryId, taskId, id: file.id })}` }),
+      attachments: entry.attachments.map((file) => {
+        if (file.url || typeof file.id !== 'string') return file
+        const path = `/api/attachment?${new URLSearchParams({ repositoryId, taskId, id: file.id })}`
+        return rtc ? { ...file, resolve: () => attachmentUrl(path) } : { ...file, url: path }
+      }),
     }
   }
 
@@ -1138,9 +1235,13 @@
       if (lastChat) showScreen('agent', lastChat)
       setScreenStyle()
       startChatFeed()
-      setConnection('connected', 'PC 연결됨')
       if (revealed) void push?.sync()
-      setMessage(lastUpdated, `${clockFormat.format(new Date())} 확인`)
+      checkedAt = new Date()
+      if (rtc) renderRtcState()
+      else {
+        setConnection('connected', 'PC 연결됨')
+        renderChecked()
+      }
     } catch (reason) {
       if (before !== session || disconnectButton.disabled) return
       if (reason.status === 401) {
@@ -1148,8 +1249,9 @@
         else sessionExpired()
         return
       }
-      setConnection('offline', 'PC 연결 확인 필요')
       setMessage(notice, reason.message)
+      if (rtc) return
+      setConnection('offline', 'PC 연결 확인 필요')
       if (dashboard.hidden) pairing.hidden = false
     }
   }
@@ -1159,6 +1261,21 @@
       overviewPromise = updateOverview(session).finally(() => { overviewPromise = undefined })
     }
     return overviewPromise
+  }
+
+  // A change reported while an overview request is in flight may be missing from its answer.
+  let refreshQueued = false
+  function refreshAgain() {
+    if (!overviewPromise) {
+      void refresh()
+      return
+    }
+    if (refreshQueued) return
+    refreshQueued = true
+    void overviewPromise.finally(() => {
+      refreshQueued = false
+      void refresh()
+    })
   }
 
   promptText.addEventListener('input', () => {
@@ -1698,10 +1815,13 @@
     setMessage(notice, '')
     try {
       await api('/api/disconnect', {})
+      await rtc?.forget()
       showPairing()
     } catch (reason) {
-      if (reason.status === 401) showPairing()
-      else setMessage(notice, reason.message)
+      if (reason.status === 401) {
+        await rtc?.forget()
+        showPairing()
+      } else setMessage(notice, reason.message)
     } finally {
       disconnectButton.disabled = false
       refreshButton.disabled = false
@@ -1755,6 +1875,7 @@
       preview?.hide()
       git?.hide()
     } else {
+      rtc?.wake()
       void refreshWhileVisible()
       startChatFeed()
       if (screen === 'terminal' && !dashboard.hidden) terminal?.show()
@@ -1765,5 +1886,88 @@
     }
   })
   setInterval(refreshWhileVisible, 4500)
-  void refresh()
+
+  // Visible screens ask the Mac again after it restarted or dropped events this phone missed.
+  function resync() {
+    refreshAgain()
+    if (dashboard.hidden) return
+    stopChatFeed()
+    startChatFeed()
+    for (const [name, view] of [['terminal', terminal], ['git', git], ['preview', preview]]) {
+      if (screen !== name) continue
+      view?.hide()
+      view?.show()
+    }
+    void push?.sync()
+  }
+
+  async function pairWithMac(link) {
+    showPairing()
+    showPairStep('status', 'Mac에 연결하는 중…')
+    setConnection('connecting', 'Mac 연결 중')
+    try {
+      await rtc.pair(link, {
+        onCode: (code) => showPairStep('code', code),
+        onStatus: (status) => {
+          if (status === 'waiting-mac') showPairStep('status', 'Mac의 Flowdeck이 모바일 연결을 켜기를 기다리는 중…')
+        },
+      })
+    } catch (reason) {
+      showPairStep('error', reason.message)
+      setConnection('unpaired', '연결되지 않음')
+      if (rtc.registration()) await connectRegistered()
+      return
+    }
+    showPairStep('status', '연결했습니다. Mac 정보를 불러오는 중…')
+    await connectRegistered()
+  }
+
+  async function connectRegistered() {
+    if (!(await rtc.start())) {
+      showPairing()
+      return
+    }
+    await refresh()
+  }
+
+  async function startRtc() {
+    const config = await window.FlowdeckRtc.loadConfig((...args) => fetch(...args))
+    if (!config) {
+      void refresh()
+      return
+    }
+    rtc = window.FlowdeckRtc.create({ config })
+    document.body.classList.add('rtc-mode')
+    rtc.on('state', (state) => renderRtcState(state))
+    rtc.on('welcome', (welcome) => {
+      previewRelay = welcome.previewRelay !== false
+      if (!resyncOnWelcome) return
+      resyncOnWelcome = false
+      resync()
+    })
+    rtc.on('reset', () => {
+      resyncOnWelcome = false
+      resync()
+    })
+    rtc.on('chat', refreshAgain)
+    rtc.on('permissions', () => {
+      for (const [name, view] of [['terminal', terminal], ['preview', preview]]) {
+        if (screen !== name || dashboard.hidden) continue
+        view?.hide()
+        view?.show()
+      }
+    })
+    rtc.on('unpaired', (reason) => showPairing(reason === 'revoked'
+      ? '이 휴대폰의 연결이 Mac에서 해제되었습니다. 모바일 연결 QR을 다시 스캔하세요.'
+      : 'Mac에서 이 휴대폰의 등록 정보를 찾지 못했습니다. 모바일 연결 QR을 다시 스캔하세요.'))
+    addEventListener('online', () => rtc.wake('online'))
+    renderRtcState()
+    const link = pairLink
+    pairLink = null
+    if (link) await pairWithMac(link)
+    else await connectRegistered()
+  }
+
+  if (window.FlowdeckRtc) void startRtc()
+  else void refresh()
 })()

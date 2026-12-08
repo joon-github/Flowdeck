@@ -1,5 +1,5 @@
 use super::{
-    access::{Access, Browser, PairError, SESSION_COOKIE, SESSION_TTL},
+    access::{Access, Browser, Caller, PairError, SESSION_COOKIE, SESSION_TTL},
     deliver,
     preview::Previews,
     push::{Message, Sender, Subscription},
@@ -44,6 +44,7 @@ const TERMINAL: &str = include_str!("../../../src/features/mobile-companion/web/
 const PUSH: &str = include_str!("../../../src/features/mobile-companion/web/push.js");
 const PREVIEW: &str = include_str!("../../../src/features/mobile-companion/web/preview.js");
 const GIT: &str = include_str!("../../../src/features/mobile-companion/web/git.js");
+const RTC: &str = include_str!("../../../src/features/mobile-companion/web/rtc.js");
 const WORKER: &str = include_str!("../../../src/features/mobile-companion/web/sw.js");
 const XTERM_JS: &str = include_str!("../../../node_modules/@xterm/xterm/lib/xterm.js");
 const XTERM_FIT: &str = include_str!("../../../node_modules/@xterm/addon-fit/lib/addon-fit.js");
@@ -61,7 +62,17 @@ const LONG_POLL: Duration = Duration::from_secs(12);
 // xterm.js injects its own <style> elements for the terminal theme; scripts stay 'self' only.
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-type WebResponse = Response<Full<Bytes>>;
+pub type WebResponse = Response<Full<Bytes>>;
+
+pub trait RequestBody:
+    hyper::body::Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin
+{
+}
+
+impl<T> RequestBody for T where
+    T: hyper::body::Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin
+{
+}
 type WebResult<T> = Result<T, WebError>;
 
 struct WebError {
@@ -362,17 +373,67 @@ async fn route(
     }
 
     let token = token(&parts.headers).ok_or_else(WebError::unauthorized)?;
-    if !access.lock().unwrap().authenticated(&browser, token) {
+    let caller = Caller::Web { browser: browser.clone(), token: token.to_owned() };
+    let response = api(&parts, body, &access, &caller, push, previews, backend).await?;
+    if path == "/api/disconnect" {
+        return Ok(with_cookie(response, &browser, ""));
+    }
+    Ok(response)
+}
+
+/// Answers one `/api` request from a phone that is already signed in, over HTTP or WebRTC.
+#[allow(clippy::too_many_arguments)]
+pub async fn call(
+    method: Method,
+    target: &str,
+    body: Option<Value>,
+    access: &Mutex<Access>,
+    caller: &Caller,
+    push: Option<&Sender>,
+    previews: Option<&Arc<Previews>>,
+    backend: &(impl Backend + ?Sized),
+) -> WebResponse {
+    let request = Request::builder()
+        .method(method)
+        .uri(target)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body.map(|body| body.to_string()).unwrap_or_default())));
+    let Ok(request) = request else {
+        return WebError::new(StatusCode::BAD_REQUEST, "요청 내용을 확인하세요.").response();
+    };
+    let (parts, body) = request.into_parts();
+    if !parts.uri.path().starts_with("/api/") || parts.uri.path() == "/api/pair" {
+        return not_found().response();
+    }
+    if !access.lock().unwrap().allows(caller) {
+        return WebError::unauthorized().response();
+    }
+    api(&parts, body, access, caller, push, previews, backend)
+        .await
+        .unwrap_or_else(WebError::response)
+}
+
+async fn api(
+    parts: &hyper::http::request::Parts,
+    body: impl RequestBody,
+    access: &Mutex<Access>,
+    caller: &Caller,
+    push: Option<&Sender>,
+    previews: Option<&Arc<Previews>>,
+    backend: &(impl Backend + ?Sized),
+) -> WebResult<WebResponse> {
+    let path = parts.uri.path();
+    if !access.lock().unwrap().allows(caller) {
         return Err(WebError::unauthorized());
     }
     if path == "/api/terminal" || path.starts_with("/api/terminal/") {
-        return terminal_route(&parts, body, &access, &browser, token, backend).await;
+        return terminal_route(parts, body, access, caller, backend).await;
     }
     if path == "/api/push" || path.starts_with("/api/push/") {
-        return push_route(&parts, body, &access, &browser, token, push).await;
+        return push_route(parts, body, access, caller, push).await;
     }
     if path == "/api/previews" || path.starts_with("/api/previews/") {
-        return preview_route(&parts, body, &access, &browser, token, previews, backend).await;
+        return preview_route(parts, body, access, caller, previews, backend).await;
     }
     match (&parts.method, path) {
         (&Method::GET, "/api/overview") => Ok(json_response(
@@ -384,7 +445,7 @@ async fn route(
             let mut updates = cursor.since.as_ref().and_then(|_| backend.chat_updates());
             let deadline = tokio::time::Instant::now() + LONG_POLL;
             loop {
-                if !access.lock().unwrap().authenticated(&browser, token) {
+                if !access.lock().unwrap().allows(caller) {
                     return Err(WebError::unauthorized());
                 }
                 let mut data = backend.output(&query).map_err(agent_error)?;
@@ -408,7 +469,7 @@ async fn route(
                     false
                 };
                 if !changed {
-                    if !access.lock().unwrap().authenticated(&browser, token) {
+                    if !access.lock().unwrap().allows(caller) {
                         return Err(WebError::unauthorized());
                     }
                     return Ok(json_response(
@@ -460,7 +521,7 @@ async fn route(
                 .and_then(|(_, value)| serde_json::from_value(json!(value)).ok())
                 .ok_or_else(|| WebError::new(StatusCode::BAD_REQUEST, "Agent를 확인하세요."))?;
             let models = backend.models(provider).await.map_err(agent_error)?;
-            if !access.lock().unwrap().authenticated(&browser, token) {
+            if !access.lock().unwrap().allows(caller) {
                 return Err(WebError::unauthorized());
             }
             Ok(json_response(StatusCode::OK, json!({ "models": models })))
@@ -468,7 +529,7 @@ async fn route(
         (&Method::POST, "/api/respond") => {
             let input: ResponseRequest = read_json(&parts.headers, body).await?;
             let state = access.lock().unwrap();
-            if !state.authenticated(&browser, token) {
+            if !state.allows(caller) {
                 return Err(WebError::unauthorized());
             }
             backend.respond(input).map_err(agent_error)?;
@@ -480,13 +541,13 @@ async fn route(
             if let PromptRequest::New { repository_id, .. } = &mut input
                 && tasks::is_folder_project(repository_id)
             {
-                if !access.lock().unwrap().authenticated(&browser, token) {
+                if !access.lock().unwrap().allows(caller) {
                     return Err(WebError::unauthorized());
                 }
                 *repository_id = backend.register_project(repository_id).await.map_err(agent_error)?;
             }
             if let PromptRequest::New { repository_id, prompt, isolate: true, .. } = &mut input {
-                if !access.lock().unwrap().authenticated(&browser, token) {
+                if !access.lock().unwrap().allows(caller) {
                     return Err(WebError::unauthorized());
                 }
                 *repository_id = backend.isolate_project(repository_id, prompt).await.map_err(agent_error)?;
@@ -497,7 +558,7 @@ async fn route(
                 | PromptRequest::Resume { repository_id, .. } => repository_id.clone(),
             };
             let state = access.lock().unwrap();
-            if !state.authenticated(&browser, token) {
+            if !state.allows(caller) {
                 return Err(WebError::unauthorized());
             }
             let task_id = backend.submit_prompt(input).map_err(agent_error)?;
@@ -509,7 +570,7 @@ async fn route(
         (&Method::POST, "/api/task/delete") => {
             let input: DeleteTaskRequest = read_json(&parts.headers, body).await?;
             let state = access.lock().unwrap();
-            if !state.authenticated(&browser, token) {
+            if !state.allows(caller) {
                 return Err(WebError::unauthorized());
             }
             if !input.confirmed {
@@ -523,7 +584,7 @@ async fn route(
         }
         (&Method::POST, "/api/git") => {
             let input: super::git::Request = read_json(&parts.headers, body).await?;
-            if !access.lock().unwrap().authenticated(&browser, token) {
+            if !access.lock().unwrap().allows(caller) {
                 return Err(WebError::unauthorized());
             }
             let data = backend.git(input).await.map_err(agent_error)?;
@@ -532,7 +593,7 @@ async fn route(
         (&Method::POST, "/api/task/stop") => {
             let input: StopTaskRequest = read_json(&parts.headers, body).await?;
             let state = access.lock().unwrap();
-            if !state.authenticated(&browser, token) {
+            if !state.allows(caller) {
                 return Err(WebError::unauthorized());
             }
             backend.stop_task(input).map_err(agent_error)?;
@@ -547,19 +608,16 @@ async fn route(
                 ));
             }
             let mut state = access.lock().unwrap();
-            if !state.authenticated(&browser, token) {
+            if !state.allows(caller) {
                 return Err(WebError::unauthorized());
             }
-            state.revoke();
+            let outcome = state.disconnect(caller);
             drop(state);
             if let Some(terminals) = backend.terminals() {
                 terminals.close_all();
             }
-            Ok(with_cookie(
-                json_response(StatusCode::OK, json!({"ok": true})),
-                &browser,
-                "",
-            ))
+            outcome.map_err(|message| WebError::new(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+            Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
         _ => Err(WebError::new(
             StatusCode::NOT_FOUND,
@@ -568,13 +626,12 @@ async fn route(
     }
 }
 
-fn authenticated<'a>(
+fn allowed<'a>(
     access: &'a Mutex<Access>,
-    browser: &Browser,
-    token: &str,
+    caller: &Caller,
 ) -> WebResult<std::sync::MutexGuard<'a, Access>> {
     let state = access.lock().unwrap();
-    if !state.authenticated(browser, token) {
+    if !state.allows(caller) {
         return Err(WebError::unauthorized());
     }
     Ok(state)
@@ -595,20 +652,18 @@ struct StopServerRequest {
 
 async fn preview_route(
     parts: &hyper::http::request::Parts,
-    body: Incoming,
+    body: impl RequestBody,
     access: &Mutex<Access>,
-    browser: &Browser,
-    token: &str,
+    caller: &Caller,
     previews: Option<&Arc<Previews>>,
-    backend: &impl Backend,
+    backend: &(impl Backend + ?Sized),
 ) -> WebResult<WebResponse> {
-    // Previews are private Tailscale routes, so they need the phone on the HTTPS address.
-    let previews = previews.filter(|_| browser.secure());
+    let previews = previews.filter(|previews| previews.serves(caller));
     let blocked = || WebError::new(StatusCode::FORBIDDEN, "Mac의 Flowdeck 모바일 연결 창에서 휴대폰 미리보기를 허용하세요.");
     let unavailable = || WebError::new(StatusCode::CONFLICT, "이 연결에서는 미리보기를 사용할 수 없습니다.");
     match (&parts.method, parts.uri.path()) {
         (&Method::GET, "/api/previews") => {
-            let allowed = authenticated(access, browser, token)?.preview();
+            let allowed = allowed(access, caller)?.preview();
             let servers = match previews.filter(|_| allowed) {
                 Some(previews) => previews.list(|folder| backend.project_name(folder?)).await,
                 None => Vec::new(),
@@ -621,7 +676,7 @@ async fn preview_route(
         (&Method::POST, "/api/previews/open") => {
             let input: PreviewRequest = read_json(&parts.headers, body).await?;
             let previews = previews.ok_or_else(unavailable)?;
-            if !authenticated(access, browser, token)?.preview() {
+            if !allowed(access, caller)?.preview() {
                 return Err(blocked());
             }
             let name = previews
@@ -636,7 +691,7 @@ async fn preview_route(
         (&Method::POST, "/api/previews/stop") => {
             let input: StopServerRequest = read_json(&parts.headers, body).await?;
             let previews = previews.ok_or_else(unavailable)?;
-            if !authenticated(access, browser, token)?.preview() {
+            if !allowed(access, caller)?.preview() {
                 return Err(blocked());
             }
             if !input.confirmed {
@@ -647,7 +702,7 @@ async fn preview_route(
         }
         (&Method::POST, "/api/previews/close") => {
             let input: PreviewRequest = read_json(&parts.headers, body).await?;
-            drop(authenticated(access, browser, token)?);
+            drop(allowed(access, caller)?);
             previews.ok_or_else(unavailable)?.close(input.port);
             Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
@@ -657,14 +712,13 @@ async fn preview_route(
 
 async fn push_route(
     parts: &hyper::http::request::Parts,
-    body: Incoming,
+    body: impl RequestBody,
     access: &Mutex<Access>,
-    browser: &Browser,
-    token: &str,
+    caller: &Caller,
     push: Option<&Sender>,
 ) -> WebResult<WebResponse> {
     // Browsers only offer push on the HTTPS address, never on the local preview.
-    let push = push.filter(|_| browser.secure());
+    let push = push.filter(|_| caller.secure());
     let unavailable = || {
         WebError::new(
             StatusCode::CONFLICT,
@@ -673,13 +727,13 @@ async fn push_route(
     };
     match (&parts.method, parts.uri.path()) {
         (&Method::GET, "/api/push") => {
-            let state = authenticated(access, browser, token)?;
+            let state = allowed(access, caller)?;
             Ok(json_response(
                 StatusCode::OK,
                 json!({
                     "available": push.is_some(),
                     "publicKey": push.map(Sender::public_key),
-                    "endpoint": state.push().map(|subscription| &subscription.endpoint),
+                    "endpoint": state.push_for(caller).map(|subscription| &subscription.endpoint),
                 }),
             ))
         }
@@ -689,23 +743,23 @@ async fn push_route(
             let subscription = input
                 .validate()
                 .map_err(|message| WebError::new(StatusCode::BAD_REQUEST, message))?;
-            authenticated(access, browser, token)?.set_push(Some(subscription));
+            allowed(access, caller)?.set_push_for(caller, Some(subscription));
             Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
         (&Method::POST, "/api/push/unsubscribe") => {
             empty_request(&parts.headers, body).await?;
-            authenticated(access, browser, token)?.set_push(None);
+            allowed(access, caller)?.set_push_for(caller, None);
             Ok(json_response(StatusCode::OK, json!({"ok": true})))
         }
         (&Method::POST, "/api/push/test") => {
             empty_request(&parts.headers, body).await?;
             let sender = push.ok_or_else(unavailable)?;
             let (subscription, subject) = {
-                let state = authenticated(access, browser, token)?;
-                let subscription = state.push().cloned().ok_or_else(|| {
+                let state = allowed(access, caller)?;
+                let subscription = state.push_for(caller).cloned().ok_or_else(|| {
                     WebError::new(StatusCode::CONFLICT, "먼저 휴대폰 알림을 켜세요.")
                 })?;
-                (subscription, state.origin().ok_or_else(unavailable)?.to_owned())
+                (subscription, state.push_subject().ok_or_else(unavailable)?.to_owned())
             };
             let message = Message {
                 title: "Flowdeck 알림 테스트",
@@ -723,7 +777,7 @@ async fn push_route(
     }
 }
 
-async fn empty_request(headers: &HeaderMap, body: Incoming) -> WebResult<()> {
+async fn empty_request(headers: &HeaderMap, body: impl RequestBody) -> WebResult<()> {
     let input: Value = read_json(headers, body).await?;
     if input.as_object().is_none_or(|fields| !fields.is_empty()) {
         return Err(WebError::new(StatusCode::BAD_REQUEST, "요청 내용을 확인하세요."));
@@ -739,9 +793,9 @@ fn terminal_forbidden() -> WebError {
 }
 
 // Returns the terminal epoch only while the phone is still paired and allowed.
-fn terminal_epoch(access: &Mutex<Access>, browser: &Browser, token: &str) -> WebResult<u64> {
+fn terminal_epoch(access: &Mutex<Access>, caller: &Caller) -> WebResult<u64> {
     let state = access.lock().unwrap();
-    if !state.authenticated(browser, token) {
+    if !state.allows(caller) {
         return Err(WebError::unauthorized());
     }
     state.terminal_epoch().ok_or_else(terminal_forbidden)
@@ -749,17 +803,16 @@ fn terminal_epoch(access: &Mutex<Access>, browser: &Browser, token: &str) -> Web
 
 async fn terminal_route(
     parts: &hyper::http::request::Parts,
-    body: Incoming,
+    body: impl RequestBody,
     access: &Mutex<Access>,
-    browser: &Browser,
-    token: &str,
-    backend: &impl Backend,
+    caller: &Caller,
+    backend: &(impl Backend + ?Sized),
 ) -> WebResult<WebResponse> {
     let path = parts.uri.path();
     if parts.method == Method::GET && path == "/api/terminal" {
         let epoch = {
             let state = access.lock().unwrap();
-            if !state.authenticated(browser, token) {
+            if !state.allows(caller) {
                 return Err(WebError::unauthorized());
             }
             state.terminal_epoch()
@@ -782,7 +835,7 @@ async fn terminal_route(
         let (id, offset) = terminal_query(parts.uri.query())?;
         let deadline = tokio::time::Instant::now() + LONG_POLL;
         loop {
-            let epoch = terminal_epoch(access, browser, token)?;
+            let epoch = terminal_epoch(access, caller)?;
             let terminals = backend.terminals().ok_or_else(terminal_forbidden)?;
             let (chunk, mut updates) = terminals.read(epoch, &id, offset).map_err(agent_error)?;
             if !chunk.is_empty() {
@@ -792,7 +845,7 @@ async fn terminal_route(
             let slice = deadline.min(tokio::time::Instant::now() + Duration::from_secs(1));
             let woke = tokio::time::timeout_at(slice, updates.changed()).await;
             if matches!(woke, Ok(Err(_))) || (woke.is_err() && slice == deadline) {
-                terminal_epoch(access, browser, token)?;
+                terminal_epoch(access, caller)?;
                 return Ok(json_response(StatusCode::OK, json!(chunk)));
             }
         }
@@ -803,7 +856,7 @@ async fn terminal_route(
     macro_rules! act {
         ($request:ty, |$terminals:ident, $epoch:ident, $input:ident| $action:expr) => {{
             let $input: $request = read_json(&parts.headers, body).await?;
-            let $epoch = terminal_epoch(access, browser, token)?;
+            let $epoch = terminal_epoch(access, caller)?;
             let $terminals = backend.terminals().ok_or_else(terminal_forbidden)?;
             $action.map_err(agent_error)
         }};
@@ -859,13 +912,13 @@ fn not_found() -> WebError {
     WebError::new(StatusCode::NOT_FOUND, "요청한 페이지를 찾을 수 없습니다.")
 }
 
-async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Incoming) -> WebResult<T> {
+async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: impl RequestBody) -> WebResult<T> {
     read_json_within(headers, body, MAX_REQUEST_BYTES, BODY_TIMEOUT).await
 }
 
 async fn read_json_within<T: DeserializeOwned>(
     headers: &HeaderMap,
-    body: Incoming,
+    body: impl RequestBody,
     limit: usize,
     wait: Duration,
 ) -> WebResult<T> {
@@ -979,6 +1032,10 @@ fn asset(path: &str, browser: &Browser) -> WebResult<WebResponse> {
         "/git.js" => (
             "text/javascript; charset=utf-8",
             Bytes::from_static(GIT.as_bytes()),
+        ),
+        "/rtc.js" => (
+            "text/javascript; charset=utf-8",
+            Bytes::from_static(RTC.as_bytes()),
         ),
         "/sw.js" => (
             "text/javascript; charset=utf-8",

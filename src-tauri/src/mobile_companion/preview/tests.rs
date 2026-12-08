@@ -167,7 +167,8 @@ async fn proxies_the_paired_phone_to_the_dev_server_including_websockets() {
         address: IpAddr::V4(Ipv4Addr::LOCALHOST),
         command: "node".into(),
         name: "web".into(),
-        _serve: serve,
+        _serve: Some(serve),
+        relay: None,
         proxy: task,
     });
     let identity = "Host: mac.example.ts.net:15173\r\nTailscale-User-Login: owner@example.com\r\n";

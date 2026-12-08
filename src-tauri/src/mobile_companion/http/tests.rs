@@ -285,7 +285,7 @@ async fn chat_waits_for_new_output_and_checks_that_the_phone_is_still_paired() {
             .await
             .is_err()
     );
-    service.access.lock().unwrap().revoke();
+    service.access.lock().unwrap().revoke().unwrap();
     service.backend.1.send_replace(2);
     let revoked = timeout(Duration::from_secs(1), waiting).await.unwrap();
     assert!(revoked.starts_with("HTTP/1.1 401"));

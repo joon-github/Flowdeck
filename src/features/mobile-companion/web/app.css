@@ -162,6 +162,43 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
 }
 
 .pair-code::placeholder, .answer-text::placeholder { color: var(--muted); opacity: 1; }
+.pair-qr { display: grid; gap: 12px; margin-top: 7px; }
+.pair-qr .intro { margin-top: 0; }
+.pair-confirm {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 18px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--terminal);
+  text-align: center;
+}
+.pair-confirm-label { color: var(--muted); font-size: .78rem; font-weight: 650; }
+.pair-confirm-code { font-family: var(--mono); font-size: 2rem; font-variant-numeric: tabular-nums; letter-spacing: .2em; }
+
+/* The data channel can drop while the phone sleeps or changes networks; the badge says so over any screen. */
+.rtc-mode .connection:is([data-state="connecting"], [data-state="reconnecting"], [data-state="waiting-mac"], [data-state="failed"]) {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 60;
+  width: auto;
+  height: auto;
+  padding: 3px 11px;
+  overflow: visible;
+  clip-path: none;
+  transform: translateX(-50%);
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--line));
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--warning);
+  font-size: .76rem;
+  font-weight: 650;
+  pointer-events: none;
+}
+.rtc-mode .connection[data-state="failed"] { border-color: color-mix(in srgb, var(--negative) 45%, var(--line)); color: var(--negative); }
 /* Home: one column of quiet sections, each a single card with divided rows. */
 .home-header {
   display: grid;
@@ -176,6 +213,9 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .home-status[data-state="connected"] .status-dot { background: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb, var(--positive) 22%, transparent); }
 .home-status[data-state="offline"] .status-dot { background: var(--negative); }
+.home-status:is([data-state="direct"], [data-state="relay"]) .status-dot { background: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb, var(--positive) 22%, transparent); }
+.home-status:is([data-state="connecting"], [data-state="reconnecting"], [data-state="waiting-mac"]) .status-dot { background: var(--warning); }
+.home-status[data-state="failed"] .status-dot { background: var(--negative); }
 .home-header .primary { min-height: 40px; padding-inline: 14px; border-radius: 20px; }
 
 .home-section + .home-section { margin-top: 24px; }

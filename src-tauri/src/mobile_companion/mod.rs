@@ -4,11 +4,13 @@ mod projects;
 mod push;
 mod http;
 mod preview;
+mod rtc;
 mod tailscale;
 mod tasks;
 mod terminal;
 
 use access::{Access, PairingView, https_origin};
+use rtc::{Rtc, RtcStatus, settings::{Settings, SettingsStore, web_origin}};
 use preview::Previews;
 use push::{Delivery, Message, Sender, Subscription};
 use serde::Serialize;
@@ -38,10 +40,13 @@ struct Running {
     serve: Option<JoinHandle<()>>,
     push: Option<Arc<Sender>>,
     previews: Arc<Previews>,
+    rtc: Option<Rtc>,
+    rtc_error: Option<String>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.rtc.take();
         self.previews.close_all();
         self.access.lock().unwrap().shutdown();
         self.task.abort();
@@ -64,6 +69,9 @@ pub struct MobileStatus {
     pairing: Option<PairingView>,
     network: Option<Network>,
     retry_available: bool,
+    settings: Settings,
+    rtc: Option<RtcStatus>,
+    rtc_error: Option<String>,
 }
 
 impl MobileCompanion {
@@ -85,22 +93,43 @@ impl MobileCompanion {
         }
     }
 
-    fn status(&self) -> MobileStatus {
-        status(self.0.lock().unwrap().as_ref())
+    fn status(&self, app: &AppHandle) -> MobileStatus {
+        status(self.0.lock().unwrap().as_ref(), settings(app).get().clone())
     }
 
-    fn update(&self, edit: impl FnOnce(&mut Access)) -> Result<MobileStatus, String> {
+    fn update(&self, app: &AppHandle, edit: impl FnOnce(&mut Access)) -> Result<MobileStatus, String> {
         let running = self.0.lock().unwrap();
         let current = running
             .as_ref()
             .filter(|current| !current.task.is_finished())
             .ok_or("먼저 모바일 연결 서버를 시작하세요.")?;
         edit(&mut current.access.lock().unwrap());
-        Ok(status(Some(current)))
+        if let Some(rtc) = &current.rtc {
+            rtc.permissions_changed();
+            rtc.close_removed();
+        }
+        Ok(status(Some(current), settings(app).get().clone()))
+    }
+
+    fn rtc<T>(&self, use_rtc: impl FnOnce(&Rtc) -> Result<T, String>) -> Result<T, String> {
+        let running = self.0.lock().unwrap();
+        let rtc = running
+            .as_ref()
+            .and_then(|current| current.rtc.as_ref())
+            .ok_or("먼저 모바일 연결을 시작하세요.")?;
+        use_rtc(rtc)
     }
 }
 
-fn status(current: Option<&Running>) -> MobileStatus {
+fn settings(app: &AppHandle) -> SettingsStore {
+    SettingsStore::load(store_folder(app).map(|folder| folder.join("settings.json")))
+}
+
+fn store_folder(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("mobile-companion"))
+}
+
+fn status(current: Option<&Running>, settings: Settings) -> MobileStatus {
     match current.filter(|current| !current.task.is_finished()) {
         Some(current) => {
             let access = current.access.lock().unwrap();
@@ -115,6 +144,9 @@ fn status(current: Option<&Running>) -> MobileStatus {
                 pairing: access.pairing().cloned(),
                 network: Some(current.network.lock().unwrap().clone()),
                 retry_available: current.serve.as_ref().is_none_or(JoinHandle::is_finished),
+                settings,
+                rtc: current.rtc.as_ref().map(Rtc::status),
+                rtc_error: current.rtc_error.clone(),
             }
         }
         None => MobileStatus {
@@ -128,6 +160,9 @@ fn status(current: Option<&Running>) -> MobileStatus {
             pairing: None,
             network: None,
             retry_available: false,
+            settings,
+            rtc: None,
+            rtc_error: None,
         },
     }
 }
@@ -137,7 +172,7 @@ pub fn alert(app: &AppHandle, title: &str, body: &str) {
     let Some(companion) = app.try_state::<MobileCompanion>() else {
         return;
     };
-    let target = {
+    let targets = {
         let running = companion.0.lock().unwrap();
         running
             .as_ref()
@@ -145,12 +180,18 @@ pub fn alert(app: &AppHandle, title: &str, body: &str) {
             .and_then(|current| {
                 let sender = current.push.clone()?;
                 let access = current.access.lock().unwrap();
-                let subscription = access.push()?.clone();
-                let subject = access.origin()?.to_owned();
-                Some((sender, current.access.clone(), subscription, subject))
+                let mut targets = Vec::new();
+                if let (Some(subscription), Some(origin)) = (access.push(), access.origin()) {
+                    targets.push((subscription.clone(), origin.to_owned()));
+                }
+                if let Some(subject) = access.push_subject().filter(|_| current.rtc.is_some()) {
+                    let devices = access.devices().list().iter().filter_map(|device| device.push.clone());
+                    targets.extend(devices.map(|subscription| (subscription, subject.to_owned())));
+                }
+                Some((sender, current.access.clone(), targets))
             })
     };
-    let Some((sender, access, subscription, subject)) = target else {
+    let Some((sender, access, targets)) = targets else {
         return;
     };
     let (title, body) = (title.to_owned(), body.to_owned());
@@ -159,8 +200,10 @@ pub fn alert(app: &AppHandle, title: &str, body: &str) {
             title: &title,
             body: &body,
         };
-        if let Err(error) = deliver(&sender, &access, &subscription, &message, &subject).await {
-            tracing::warn!(%error, "mobile push");
+        for (subscription, subject) in targets {
+            if let Err(error) = deliver(&sender, &access, &subscription, &message, &subject).await {
+                tracing::warn!(%error, "mobile push");
+            }
         }
     });
 }
@@ -182,8 +225,8 @@ async fn deliver(
 }
 
 #[tauri::command]
-pub fn mobile_companion_status(companion: State<'_, MobileCompanion>) -> MobileStatus {
-    companion.status()
+pub fn mobile_companion_status(app: AppHandle, companion: State<'_, MobileCompanion>) -> MobileStatus {
+    companion.status(&app)
 }
 
 #[tauri::command]
@@ -191,29 +234,105 @@ pub async fn mobile_companion_start(
     app: AppHandle,
     companion: State<'_, MobileCompanion>,
 ) -> Result<MobileStatus, String> {
+    let settings = settings(&app).update(|settings| settings.enabled = true)?;
+    start(&app, &companion, settings).await
+}
+
+/// Brings the connection back after the app restarts, unless the person stopped it.
+pub fn resume(app: &AppHandle) {
+    let settings = settings(app).get().clone();
+    if !settings.enabled {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let companion = app.state::<MobileCompanion>();
+        if let Err(error) = start(&app, &companion, settings).await {
+            tracing::warn!(%error, "mobile companion resume");
+        }
+    });
+}
+
+async fn start(app: &AppHandle, companion: &MobileCompanion, settings: Settings) -> Result<MobileStatus, String> {
     app.try_state::<crate::orchestration::Manager>()
         .ok_or("Auto Agent 작업 저장소를 열 수 없습니다.")?;
-    let mut current = companion.0.lock().unwrap();
-    if current
-        .as_ref()
-        .is_none_or(|service| service.task.is_finished())
-    {
-        *current = Some(start_listener(&app)?);
+    let needs_rtc = {
+        let mut current = companion.0.lock().unwrap();
+        if current
+            .as_ref()
+            .is_none_or(|service| service.task.is_finished())
+        {
+            *current = Some(start_listener(app)?);
+        }
+        let service = current.as_mut().unwrap();
+        service.access.lock().unwrap().set_web(settings.web.clone());
+        if settings.web.is_none()
+            && service.access.lock().unwrap().origin().is_none()
+            && service.serve.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            *service.network.lock().unwrap() = Network::Connecting;
+            let path = app.state::<crate::state::Workspace>().path_env().to_owned();
+            service.serve = Some(tokio::spawn(tailscale::run(
+                service.port,
+                path,
+                service.access.clone(),
+                service.network.clone(),
+            )));
+        }
+        settings.web.clone().filter(|_| service.rtc.is_none())
+    };
+    if let Some(web) = needs_rtc {
+        let started = start_rtc(app, companion, web, settings.direct_only).await;
+        if let Some(service) = companion.0.lock().unwrap().as_mut() {
+            match started {
+                Ok(rtc) if service.rtc.is_none() => {
+                    service.rtc = Some(rtc);
+                    service.rtc_error = None;
+                }
+                Ok(_) => {}
+                Err(error) => service.rtc_error = Some(error),
+            }
+        }
     }
-    let service = current.as_mut().unwrap();
-    if service.access.lock().unwrap().origin().is_none()
-        && service.serve.as_ref().is_none_or(JoinHandle::is_finished)
-    {
-        *service.network.lock().unwrap() = Network::Connecting;
-        let path = app.state::<crate::state::Workspace>().path_env().to_owned();
-        service.serve = Some(tokio::spawn(tailscale::run(
-            service.port,
-            path,
-            service.access.clone(),
-            service.network.clone(),
-        )));
+    Ok(companion.status(app))
+}
+
+async fn start_rtc(app: &AppHandle, companion: &MobileCompanion, web: String, direct_only: bool) -> Result<Rtc, String> {
+    let config = rtc::relay_config(&web).await?;
+    let folder = store_folder(app).ok_or("앱 데이터 폴더를 찾을 수 없습니다.")?;
+    let identity = Arc::new(rtc::Identity::load(&folder)?);
+    let running = companion.0.lock().unwrap();
+    let service = running.as_ref().ok_or("모바일 연결이 중지되었습니다.")?;
+    Ok(Rtc::start(rtc::Start {
+        identity,
+        web,
+        config,
+        direct_only,
+        access: service.access.clone(),
+        push: service.push.clone(),
+        previews: service.previews.clone(),
+        backend: Arc::new(app.clone()),
+        log_file: Some(folder.join("connections.json")),
+    }))
+}
+
+/// Restarts the WebRTC side with new settings; registered phones stay registered.
+async fn restart_rtc(app: &AppHandle, companion: &MobileCompanion, settings: Settings) -> Result<MobileStatus, String> {
+    let running = {
+        let mut current = companion.0.lock().unwrap();
+        match current.as_mut() {
+            Some(service) => {
+                service.rtc.take();
+                service.rtc_error = None;
+                true
+            }
+            None => false,
+        }
+    };
+    if running && settings.enabled {
+        return start(app, companion, settings).await;
     }
-    Ok(status(current.as_ref()))
+    Ok(companion.status(app))
 }
 
 fn start_listener(app: &AppHandle) -> Result<Running, String> {
@@ -264,11 +383,76 @@ fn start_listener(app: &AppHandle) -> Result<Running, String> {
         serve: None,
         push,
         previews,
+        rtc: None,
+        rtc_error: None,
     })
 }
 
 #[tauri::command]
+pub async fn mobile_companion_set_web(
+    app: AppHandle,
+    companion: State<'_, MobileCompanion>,
+    web: Option<String>,
+) -> Result<MobileStatus, String> {
+    let web = web.filter(|web| !web.trim().is_empty()).map(|web| web_origin(&web)).transpose()?;
+    if web.is_some() {
+        rtc::relay_config(web.as_deref().unwrap_or_default()).await?;
+    }
+    let settings = settings(&app).update(|settings| settings.web = web)?;
+    restart_rtc(&app, &companion, settings).await
+}
+
+#[tauri::command]
+pub async fn mobile_companion_set_direct_only(
+    app: AppHandle,
+    companion: State<'_, MobileCompanion>,
+    direct_only: bool,
+) -> Result<MobileStatus, String> {
+    let settings = settings(&app).update(|settings| settings.direct_only = direct_only)?;
+    restart_rtc(&app, &companion, settings).await
+}
+
+#[tauri::command]
+pub fn mobile_companion_invite(app: AppHandle, companion: State<'_, MobileCompanion>) -> Result<MobileStatus, String> {
+    companion.rtc(|rtc| {
+        rtc.invite();
+        Ok(())
+    })?;
+    Ok(companion.status(&app))
+}
+
+#[tauri::command]
+pub fn mobile_companion_decide(
+    app: AppHandle,
+    companion: State<'_, MobileCompanion>,
+    approve: bool,
+) -> Result<MobileStatus, String> {
+    companion.rtc(|rtc| rtc.decide(approve).map(drop))?;
+    Ok(companion.status(&app))
+}
+
+#[tauri::command]
+pub fn mobile_companion_remove_device(
+    app: AppHandle,
+    companion: State<'_, MobileCompanion>,
+    terminals: State<'_, MobileTerminals>,
+    id: String,
+) -> Result<MobileStatus, String> {
+    let mut outcome = Ok(());
+    let status = companion.update(&app, |access| {
+        outcome = access.devices_mut().remove(&id).map(drop);
+        if !access.paired() {
+            access.forget_permissions();
+        }
+    })?;
+    terminals.close_all();
+    companion.close_previews();
+    outcome.map(|()| status)
+}
+
+#[tauri::command]
 pub fn mobile_companion_set_origin(
+    app: AppHandle,
     companion: State<'_, MobileCompanion>,
     origin: String,
 ) -> Result<MobileStatus, String> {
@@ -293,7 +477,7 @@ pub fn mobile_companion_set_origin(
         }
     }
     *current.network.lock().unwrap() = Network::Manual;
-    Ok(status(Some(current)))
+    Ok(status(Some(current), settings(&app).get().clone()))
 }
 
 #[tauri::command]
@@ -331,31 +515,35 @@ pub fn mobile_companion_open_tailscale(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn mobile_companion_pair(
+    app: AppHandle,
     companion: State<'_, MobileCompanion>,
 ) -> Result<MobileStatus, String> {
-    companion.update(|access| {
+    companion.update(&app, |access| {
         access.rotate();
     })
 }
 
 #[tauri::command]
 pub fn mobile_companion_revoke(
+    app: AppHandle,
     companion: State<'_, MobileCompanion>,
     terminals: State<'_, MobileTerminals>,
 ) -> Result<MobileStatus, String> {
-    let status = companion.update(Access::revoke);
+    let mut outcome = Ok(());
+    let status = companion.update(&app, |access| outcome = access.revoke());
     terminals.close_all();
     companion.close_previews();
-    status
+    outcome.and(status)
 }
 
 #[tauri::command]
 pub fn mobile_companion_set_preview(
+    app: AppHandle,
     companion: State<'_, MobileCompanion>,
     allowed: bool,
 ) -> Result<MobileStatus, String> {
     let mut outcome = Ok(());
-    let status = companion.update(|access| outcome = access.set_preview(allowed))?;
+    let status = companion.update(&app, |access| outcome = access.set_preview(allowed))?;
     if !allowed {
         companion.close_previews();
     }
@@ -364,24 +552,29 @@ pub fn mobile_companion_set_preview(
 
 #[tauri::command]
 pub fn mobile_companion_set_terminal(
+    app: AppHandle,
     companion: State<'_, MobileCompanion>,
     terminals: State<'_, MobileTerminals>,
     allowed: bool,
 ) -> Result<MobileStatus, String> {
     let mut outcome = Ok(());
-    let status = companion.update(|access| outcome = access.set_terminal(allowed))?;
+    let status = companion.update(&app, |access| outcome = access.set_terminal(allowed))?;
     if !allowed {
         terminals.close_all();
     }
     outcome.map(|()| status).map_err(str::to_owned)
 }
 
+/// Stopping on purpose is saved first, so the next start of the app keeps it off.
 #[tauri::command]
 pub async fn mobile_companion_stop(
+    app: AppHandle,
     companion: State<'_, MobileCompanion>,
     terminals: State<'_, MobileTerminals>,
 ) -> Result<MobileStatus, String> {
+    let saved = settings(&app).update(|settings| settings.enabled = false);
     companion.close().await;
     terminals.close_all();
-    Ok(companion.status())
+    saved?;
+    Ok(companion.status(&app))
 }

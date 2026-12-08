@@ -8,6 +8,7 @@ import { mobileCompanionApi } from '../../services/tauri/mobile-companion'
 import type { MobileCompanionStatus } from '../../services/tauri/mobile-companion'
 import { copyText } from '../source-control/clipboard'
 import { RepositoryFolders } from './RepositoryFolders'
+import { RelayAddress, WebRtcConnection } from './WebRtcConnection'
 import './phone-connection.css'
 
 interface ConnectionView {
@@ -144,6 +145,38 @@ function PhoneConnectionPanel() {
     await open()
     return mobileCompanionApi.status()
   })
+  const settings = status?.settings
+  const relayAddress = settings && (
+    <RelayAddress key={settings.web ?? ''} web={settings.web} directOnly={settings.directOnly} pending={pending} change={(action, message) => void change(action, message)} />
+  )
+
+  if (status && settings?.web) {
+    return (
+      <>
+        <div className="phone-connection-status" data-running={Boolean(running)} role="status">
+          <span aria-hidden="true" />{running ? (status.rtc ? '모바일 연결 켜짐' : '연결 서버 준비 중') : '모바일 연결 꺼짐'}
+        </div>
+        {!running && <p className="muted">시작하면 이 Mac이 연결 서버에 등록되고, 등록한 휴대폰이 WebRTC로 직접 연결합니다. 앱이 다시 시작되어도 켜진 상태를 유지합니다.</p>}
+        {running && status.rtcError && (
+          <section className="phone-connection-setup">
+            <p className="negative">{status.rtcError}</p>
+            <button type="button" className="primary-button" disabled={pending} onClick={() => void change(mobileCompanionApi.start)}>다시 시도</button>
+          </section>
+        )}
+        {running && status.rtc && <WebRtcConnection status={status} rtc={status.rtc} now={now} pending={pending} change={(action, message) => void change(action, message)} copy={(value, message) => void copy(value, message)} />}
+        {relayAddress}
+        {reason && <p role="alert" className="negative">{reason}</p>}
+        <footer className="phone-connection-footer">
+          {feedback && !feedback.error && <span role="status" className="positive">{feedback.message}</span>}
+          {running ? (
+            <button type="button" className="normal-button" disabled={pending} onClick={() => void change(mobileCompanionApi.stop)}>모바일 연결 중지</button>
+          ) : (
+            <button type="button" className="primary-button" disabled={pending} onClick={() => void change(mobileCompanionApi.start)}>모바일 연결 시작</button>
+          )}
+        </footer>
+      </>
+    )
+  }
 
   return (
     <>
@@ -246,6 +279,7 @@ function PhoneConnectionPanel() {
       )}
       {canSetManually && <TailscaleSetup key={origin} localUrl={localUrl} origin={origin} paired={Boolean(paired)} pending={pending}
         onCopy={copy} onSave={(value) => void change(() => mobileCompanionApi.setOrigin(value))} />}
+      {relayAddress}
       {reason && <p role="alert" className="negative">{reason}</p>}
       <footer className="phone-connection-footer">
         {feedback && !feedback.error && <span role="status" className="positive">{feedback.message}</span>}

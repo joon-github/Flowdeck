@@ -228,3 +228,38 @@ it('goes back inside the preview and stays on its first page instead of leaving 
   await waitFor(() => expect(viewer.dataset.state, 'the system back gesture minimizes the preview').toBe('minimized'))
   expect(history.state?.previewViewer).toBe(true)
 })
+
+function openExternal(relayAvailable) {
+  const markup = new DOMParser().parseFromString(readFileSync(resolve(assets, 'index.html'), 'utf8'), 'text/html')
+  document.body.replaceChildren(...markup.body.childNodes)
+  document.getElementById('dashboard').hidden = false
+  document.getElementById('preview-view').hidden = false
+  window.eval(readFileSync(resolve(assets, 'preview.js'), 'utf8'))
+  const api = vi.fn(async () => ({
+    available: true, allowed: true,
+    servers: [{ port: 5173, name: 'web', command: 'node', url: 'https://abc.preview.test', entry: 'https://abc.preview.test/__flowdeck/enter?code=x' }],
+  }))
+  const preview = window.FlowdeckPreview.create({ api, onUnauthorized: vi.fn(), external: () => true, relayAvailable: () => relayAvailable })
+  preview.show()
+  return api
+}
+
+it('opens relay previews in a new tab instead of the in-app frame', async () => {
+  const openWindow = vi.fn()
+  vi.stubGlobal('open', openWindow)
+  const api = openExternal(true)
+  const link = await screen.findByRole('link', { name: 'web 미리보기 열기' })
+  fireEvent.click(link)
+  expect(openWindow).toHaveBeenCalledWith('https://abc.preview.test/__flowdeck/enter?code=x', '_blank', 'noopener')
+  expect(document.querySelector('.viewer-frame')).toBeNull()
+  expect(document.getElementById('preview-viewer').hidden).toBe(true)
+  expect(api).toHaveBeenCalledWith('/api/previews')
+})
+
+it('says previews are unavailable when the relay has no preview domain', async () => {
+  const api = openExternal(false)
+  expect(await screen.findByRole('heading', { name: '이 연결에서는 미리보기를 사용할 수 없습니다.' })).toBeTruthy()
+  expect(document.getElementById('preview-unavailable').hidden).toBe(false)
+  expect(document.getElementById('preview-content').hidden).toBe(true)
+  expect(api).not.toHaveBeenCalled()
+})
