@@ -152,7 +152,10 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   async function resolveConflict(snapshot: string, resolution: ConflictResolution) {
     if (!selection || selection.kind !== 'conflict') return false;
     const success = await runMutation(() => api.resolveConflict(id, selection.path, snapshot, resolution));
-    if (success) onNotice('충돌을 해결하고 스테이징했습니다.');
+    if (!success) return success;
+    const next = status?.conflicts.find((file) => file.path !== selection.path);
+    if (next) useWorkspace.getState().editProject(id, { selection: { path: next.path, originalPath: next.originalPath, kind: 'conflict' } });
+    onNotice(next ? `충돌을 해결하고 스테이징했습니다. 다음 충돌 파일 ${next.path}을(를) 엽니다.` : '충돌을 해결하고 스테이징했습니다.');
     return success;
   }
 
