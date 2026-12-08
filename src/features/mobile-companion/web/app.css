@@ -324,6 +324,7 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
   text-decoration: none;
 }
 .preview-close { color: var(--muted); border-color: transparent; }
+.preview-stop { color: var(--negative); border-color: transparent; }
 .preview-start { border-color: var(--accent); color: var(--accent); }
 .preview-tip { margin: 10px 2px 0; }
 .home-view { padding-bottom: calc(var(--nav-height) + 18px + env(safe-area-inset-bottom)); }
@@ -1001,7 +1002,7 @@ body.preview-open { overflow: hidden; transform: none; }
 .git-branch-pick { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 46px; padding: 0 8px; border: 0; text-align: start; }
 .git-branch-pick span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-branch-check { flex: none; width: 16px; color: var(--accent); font-weight: 700; }
-.git-branch-delete { flex: none; min-height: 40px; border: 0; font-size: .82rem; }
+.git-branch-delete, .git-branch-merge { flex: none; min-height: 40px; border: 0; font-size: .82rem; }
 
 .nav-icon-git::before { position: absolute; top: 2px; bottom: 2px; left: 5px; border-left: 1.5px solid currentColor; content: ""; }
 .nav-icon-git::after { position: absolute; top: 3px; left: 5px; width: 8px; height: 8px; border: 1.5px solid currentColor; border-left: 0; border-bottom: 0; border-radius: 0 7px 0 0; content: ""; }

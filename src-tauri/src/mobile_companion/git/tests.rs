@@ -29,6 +29,7 @@ fn destructive_operations_need_the_phone_to_confirm_them() {
     for unconfirmed in [
         json!({"type": "discard", "path": "src/main.rs", "confirmed": false}),
         json!({"type": "deleteBranch", "name": "feature", "confirmed": false}),
+        json!({"type": "merge", "reference": "develop", "confirmed": false}),
         json!({"type": "resolve", "resolution": "abort"}),
     ] {
         assert!(operation(unconfirmed).unwrap_err().contains("확인하세요"));
@@ -37,6 +38,11 @@ fn destructive_operations_need_the_phone_to_confirm_them() {
         operation(json!({"type": "discard", "path": "src/main.rs", "confirmed": true})),
         Ok(GitOperation::Discard { .. })
     ));
+    assert!(matches!(
+        operation(json!({"type": "merge", "reference": "develop", "confirmed": true})),
+        Ok(GitOperation::Merge { ref reference, no_ff: false }) if reference == "develop"
+    ));
+    assert!(from_value::<Operation>(json!({"type": "merge", "reference": "develop", "noFf": true, "confirmed": true})).is_err());
     assert!(matches!(
         operation(json!({"type": "resolve", "resolution": "continue"})),
         Ok(GitOperation::Resolve { resolution: Resolution::Continue })

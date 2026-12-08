@@ -17,6 +17,7 @@ function open(previews) {
     if (url === '/api/previews') return json(previews())
     if (url === '/api/previews/open') return json({ port: 5173 })
     if (url === '/api/previews/close') return json({ ok: true })
+    if (url === '/api/previews/stop') return json({ stopped: true })
     return json({}, 404)
   }))
   vi.stubGlobal('setInterval', vi.fn())
@@ -77,6 +78,29 @@ it('starts a preview for a running dev server and links to it until it is closed
   fireEvent.click(screen.getByRole('button', { name: 'git-workspace 미리보기 닫기' }))
   await waitFor(() => expect(screen.queryByRole('link', { name: 'git-workspace 미리보기 열기' })).toBeNull())
   expect(posts).toContainEqual(['/api/previews/close', { port: 5173 }])
+})
+
+it('stops a listed server on the Mac only after the phone confirms', async () => {
+  let running = true
+  const posts = open(() => ({
+    available: true,
+    allowed: true,
+    servers: running ? [{ port: 5173, name: 'git-workspace', command: 'node' }] : [],
+  }))
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('confirm', confirm)
+  fireEvent.click(await screen.findByRole('button', { name: '미리보기' }))
+  const stop = await screen.findByRole('button', { name: 'git-workspace 서버 종료' })
+
+  fireEvent.click(stop)
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('node · :5173'))
+  expect(posts.some(([url]) => url === '/api/previews/stop')).toBe(false)
+
+  confirm.mockReturnValue(true)
+  running = false
+  fireEvent.click(stop)
+  expect(await screen.findByText(/실행 중인 웹 서버가 없습니다/)).toBeTruthy()
+  expect(posts).toContainEqual(['/api/previews/stop', { port: 5173, confirmed: true }])
 })
 
 it('tells the phone to use the Tailscale address when previews cannot run here', async () => {

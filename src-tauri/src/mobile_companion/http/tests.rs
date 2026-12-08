@@ -831,8 +831,16 @@ async fn previews_need_the_paired_phone_on_https_and_desktop_permission() {
         .request("POST", "/api/previews/open", &headers, r#"{"port":5173,"host":"10.0.0.1"}"#)
         .await;
     assert!(invalid.starts_with("HTTP/1.1 400"), "{invalid}");
+    let stop = service
+        .request("POST", "/api/previews/stop", &headers, r#"{"port":5173,"confirmed":true}"#)
+        .await;
+    assert!(stop.starts_with("HTTP/1.1 403"), "stopping a server needs the desktop's permission: {stop}");
 
     service.access.lock().unwrap().set_preview(true).unwrap();
+    for body in [r#"{"port":5173}"#, r#"{"port":5173,"confirmed":false}"#] {
+        let unconfirmed = service.request("POST", "/api/previews/stop", &headers, body).await;
+        assert!(unconfirmed.starts_with("HTTP/1.1 400"), "{body}: {unconfirmed}");
+    }
     let listed = service.request("GET", "/api/previews", &headers, "").await;
     assert!(listed.contains(r#""allowed":true"#), "{listed}");
     let closed = service

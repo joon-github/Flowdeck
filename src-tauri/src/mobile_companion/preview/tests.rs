@@ -242,3 +242,48 @@ async fn proxies_the_paired_phone_to_the_dev_server_including_websockets() {
     .expect("closing a preview stops its proxy");
 }
 
+
+// A web server in another process, as the phone sees a dev server started in a terminal.
+#[cfg(target_os = "macos")]
+async fn spawn_web_server() -> (tokio::process::Child, u16) {
+    use tokio::io::AsyncBufReadExt;
+    let script = r#"use IO::Socket::INET; $|=1;
+my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => 0, ReuseAddr => 1) or die;
+print $s->sockport, "\n";
+while (my $c = $s->accept) { while (defined(my $l = <$c>)) { last if $l eq "\r\n" } print $c "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"; close $c }"#;
+    let mut child = tokio::process::Command::new("/usr/bin/perl")
+        .args(["-e", script])
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    tokio::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
+    (child, line.trim().parse().unwrap())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn stops_the_listed_web_server_but_never_flowdeck_itself() {
+    let (previews, access) = paired_previews();
+    let (mut server, port) = spawn_web_server().await;
+
+    access.lock().unwrap().set_preview(false).unwrap();
+    assert!(previews.stop(port).await.is_err(), "stopping follows the desktop's preview permission");
+    access.lock().unwrap().set_preview(true).unwrap();
+
+    assert_eq!(previews.stop(port).await, Ok(true));
+    let status = timeout(Duration::from_secs(3), server.wait()).await.unwrap().unwrap();
+    assert!(!status.success(), "the server ended on SIGTERM");
+    assert!(previews.stop(port).await.is_err(), "a released port has nothing to stop");
+
+    let own = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let own_port = own.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = own.accept().await {
+            let _ = socket.write_all(b"HTTP/1.0 200 OK\r\n\r\n").await;
+        }
+    });
+    let refused = previews.stop(own_port).await.unwrap_err();
+    assert!(refused.contains("Flowdeck"), "{refused}");
+}

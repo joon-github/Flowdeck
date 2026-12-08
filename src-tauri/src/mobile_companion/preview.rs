@@ -42,6 +42,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 256;
 const MAX_CODES: usize = 32;
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 /// A web server listening on the Mac's loopback interface.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +251,38 @@ impl Previews {
         Ok(ServerView { port, name, command: server.command, url: Some(url), entry: Some(entry) })
     }
 
+    /// Ends the web server the phone's list shows on `port`, closing its preview. Only the
+    /// current user's HTTP servers other than Flowdeck qualify, and they get SIGTERM so they
+    /// can clean up. Returns whether the port was released before the wait ran out.
+    pub async fn stop(self: &Arc<Self>, port: u16) -> Result<bool, String> {
+        if !self.allowed() {
+            return Err("Mac에서 휴대폰 미리보기를 허용하세요.".into());
+        }
+        let own = self.own.lock().unwrap().clone();
+        let server = tokio::task::spawn_blocking(move || listening(&own))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|server| server.port == port)
+            .ok_or("이 포트에서 실행 중인 서버를 찾을 수 없습니다. 목록을 새로고침하세요.")?;
+        if server.pid == std::process::id() {
+            return Err("Flowdeck이 사용하는 포트는 종료할 수 없습니다.".into());
+        }
+        if !responds(server.address, port).await {
+            return Err("웹 요청에 응답하는 서버만 종료할 수 있습니다.".into());
+        }
+        terminate(server.pid)?;
+        self.close(port);
+        let deadline = Instant::now() + STOP_WAIT;
+        while Instant::now() < deadline {
+            if TcpStream::connect(SocketAddr::new(server.address, port)).await.is_err() {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(false)
+    }
+
     fn target(&self, port: u16) -> Option<IpAddr> {
         self.open.lock().unwrap().get(&port).map(|preview| preview.address)
     }
@@ -296,6 +329,14 @@ fn lsof(args: &[&str]) -> String {
         .output()
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default()
+}
+
+fn terminate(pid: u32) -> Result<(), String> {
+    let pid = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 1).ok_or("서버 프로세스를 확인할 수 없습니다.")?;
+    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+        return Err("서버를 종료할 수 없습니다.".into());
+    }
+    Ok(())
 }
 
 /// Only the current user's servers are listed.

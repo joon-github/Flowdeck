@@ -205,6 +205,26 @@ it('switches, creates and deletes branches from the branch sheet', async () => {
   await waitFor(() => expect(server.writes().at(-1).operation).toEqual({ type: 'createBranch', name: 'fix/mobile' }))
 })
 
+it('merges another branch into the current one after the phone confirms', async () => {
+  const server = gitServer()
+  await openRepository(server)
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('confirm', confirm)
+  const sheet = document.getElementById('git-branches')
+
+  fireEvent.click(screen.getByRole('button', { name: '브랜치 바꾸기' }))
+  expect(within(sheet).queryByRole('button', { name: 'main을(를) main에 병합' })).toBeNull()
+  fireEvent.click(await within(sheet).findByRole('button', { name: 'feature/login을(를) main에 병합' }))
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('현재 브랜치(main)'))
+  expect(server.writes().some((write) => write.operation?.type === 'merge')).toBe(false)
+
+  confirm.mockReturnValue(true)
+  fireEvent.click(screen.getByRole('button', { name: '브랜치 바꾸기' }))
+  fireEvent.click(await within(sheet).findByRole('button', { name: 'origin/main을(를) main에 병합' }))
+  await waitFor(() => expect(server.writes().at(-1).operation).toEqual({ type: 'merge', reference: 'origin/main', confirmed: true }))
+  expect(await screen.findByText('origin/main을(를) main에 병합했습니다.')).toBeTruthy()
+})
+
 it('asks before sending changes to AI and fills in the commit message', async () => {
   const server = gitServer()
   await openRepository(server)

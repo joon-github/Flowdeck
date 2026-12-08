@@ -763,6 +763,14 @@
           pick.append(element('span', 'git-branch-check', branch.current ? '✓' : ''), element('span', '', branch.name))
           pick.setAttribute('aria-label', branch.current ? `${branch.name} (현재 브랜치)` : `${branch.name}(으)로 전환`)
           row.append(pick)
+          const into = state?.status?.branch
+          if (!branch.current && into) {
+            row.append(button('병합', 'quiet git-branch-merge', async () => {
+              if (!window.confirm(`${branch.name}을(를) 현재 브랜치(${into})에 병합할까요? 충돌이 나면 Git 화면에서 해결하거나 병합을 중단할 수 있습니다.`)) return
+              closeBranches()
+              if (await operate('merge', { type: 'merge', reference: branch.name, confirmed: true }, `${branch.name}을(를) ${into}에 병합했습니다.`)) history = null
+            }, `${branch.name}을(를) ${into}에 병합`))
+          }
           if (!branch.remote && !branch.current) {
             row.append(button('삭제', 'quiet danger-text git-branch-delete', async () => {
               if (!window.confirm(`${branch.name} 브랜치를 삭제할까요? 병합되지 않은 커밋은 Git이 삭제를 거부합니다.`)) return

@@ -93,6 +93,7 @@ pub enum Operation {
     SwitchBranch { name: String, remote: bool },
     CreateBranch { name: String },
     DeleteBranch { name: String, confirmed: bool },
+    Merge { reference: String, confirmed: bool },
     Resolve { resolution: Step, #[serde(default)] confirmed: bool },
 }
 
@@ -141,6 +142,10 @@ impl Operation {
             Self::DeleteBranch { name, confirmed } => {
                 confirm(confirmed, "브랜치 삭제")?;
                 GitOperation::DeleteBranch { name }
+            }
+            Self::Merge { reference, confirmed } => {
+                confirm(confirmed, "병합")?;
+                GitOperation::Merge { reference, no_ff: false }
             }
             Self::Resolve { resolution, confirmed } => GitOperation::Resolve {
                 resolution: match resolution {

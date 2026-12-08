@@ -98,12 +98,26 @@
       if (visible) timer = setTimeout(() => void load(), REFRESH_MS)
     }
 
+    function stopButton(server) {
+      const stop = element('button', 'quiet preview-stop', '종료')
+      stop.type = 'button'
+      stop.setAttribute('aria-label', `${server.name} 서버 종료`)
+      stop.disabled = busy.has(server.port)
+      stop.addEventListener('click', () => {
+        if (!window.confirm(`${server.name} 서버(${server.command} · :${server.port})를 종료할까요? Mac에서 실행 중인 프로세스가 종료됩니다.`)) return
+        if (current?.port === server.port) closeViewer()
+        void act('/api/previews/stop', server.port, { confirmed: true })
+      })
+      return stop
+    }
+
     function row(server) {
       const item = element('article', 'preview-row')
       item.dataset.port = String(server.port)
       const info = element('div', 'preview-info')
       info.append(element('strong', '', server.name), element('span', 'meta', `${server.command} · :${server.port}`))
       const actions = element('div', 'preview-actions')
+      actions.append(stopButton(server))
       if (server.entry) {
         item.dataset.open = 'true'
         const link = element('a', 'primary preview-open', '열기')
@@ -437,12 +451,13 @@
       }
     }
 
-    async function act(path, port) {
+    async function act(path, port, extra = {}) {
       busy.add(port)
       list.replaceChildren(...servers.map(row))
       setError('')
       try {
-        await api(path, { port })
+        const result = await api(path, { port, ...extra })
+        if (result?.stopped === false) setError('종료 신호를 보냈지만 서버가 아직 실행 중입니다. 잠시 후 목록을 새로고침하세요.')
       } catch (reason) {
         if (reason.status === 401) {
           onUnauthorized()

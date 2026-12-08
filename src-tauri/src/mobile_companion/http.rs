@@ -598,6 +598,13 @@ struct PreviewRequest {
     port: u16,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopServerRequest {
+    port: u16,
+    confirmed: bool,
+}
+
 async fn preview_route(
     parts: &hyper::http::request::Parts,
     body: Incoming,
@@ -637,6 +644,18 @@ async fn preview_route(
                 .map_or_else(|| format!("localhost:{}", input.port), |server| server.name);
             let opened = previews.open(input.port, name).await.map_err(agent_error)?;
             Ok(json_response(StatusCode::OK, serializable(opened).map_err(agent_error)?))
+        }
+        (&Method::POST, "/api/previews/stop") => {
+            let input: StopServerRequest = read_json(&parts.headers, body).await?;
+            let previews = previews.ok_or_else(unavailable)?;
+            if !authenticated(access, browser, token)?.preview() {
+                return Err(blocked());
+            }
+            if !input.confirmed {
+                return Err(WebError::new(StatusCode::BAD_REQUEST, "서버 종료를 확인하세요."));
+            }
+            let stopped = previews.stop(input.port).await.map_err(agent_error)?;
+            Ok(json_response(StatusCode::OK, json!({"stopped": stopped})))
         }
         (&Method::POST, "/api/previews/close") => {
             let input: PreviewRequest = read_json(&parts.headers, body).await?;

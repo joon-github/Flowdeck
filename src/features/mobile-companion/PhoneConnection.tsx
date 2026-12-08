@@ -217,7 +217,7 @@ function PhoneConnectionPanel() {
                   }} />
                 <span>
                   <strong>휴대폰에서 개발 서버 미리보기</strong>
-                  <span className="muted">켜면 연결된 휴대폰이 이 Mac에서 실행 중인 웹 서버(예: localhost:5173)를 Tailscale 비공개 주소로 열 수 있습니다. 끄면 열린 미리보기가 모두 닫힙니다.</span>
+                  <span className="muted">켜면 연결된 휴대폰이 이 Mac에서 실행 중인 웹 서버(예: localhost:5173)를 Tailscale 비공개 주소로 열거나 종료할 수 있습니다. 끄면 열린 미리보기가 모두 닫힙니다.</span>
                 </span>
               </label>
               <p className="phone-connection-push muted">
