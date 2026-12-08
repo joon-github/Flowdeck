@@ -2,10 +2,10 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { buildCommitGraph } from './commit-graph';
-import { HistoryList } from './History';
+import { HistoryDiff, HistoryList } from './History';
 
 const history = vi.hoisted(() => vi.fn());
-vi.mock('../../services/tauri/client', () => ({ api: { history }, errorMessage: String }));
+vi.mock('../../services/tauri/client', () => ({ api: { history, historyFiles: () => new Promise(() => {}) }, errorMessage: String }));
 const base = { author: 'Git Test', date: '2026-12-01T01:00:00Z', refs: [] };
 
 afterEach(() => {
@@ -57,4 +57,11 @@ it('splits merge parents and reconnects them at a shared ancestor', () => {
     { section: 'outgoing', from: 1, to: 0, color: rows[3].color },
   ]);
   expect(rows[3].edges.every((edge) => edge.section === 'incoming')).toBe(true);
+});
+
+it('closes the commit diff from its header', async () => {
+  const onHide = vi.fn();
+  render(<HistoryDiff id="project" hash="abcdef1234567890" onHide={onHide} />);
+  await userEvent.click(screen.getByRole('button', { name: '커밋 Diff 닫기' }));
+  expect(onHide).toHaveBeenCalledOnce();
 });

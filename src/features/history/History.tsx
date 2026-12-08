@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { FileDiff, GitGraph, History as HistoryIcon, List } from 'lucide-react';
+import { FileDiff, GitGraph, History as HistoryIcon, List, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/IconButton';
 import { api, errorMessage } from '../../services/tauri/client';
 import type { Commit, GitDiff, HistoryFile } from '../../services/tauri/types';
@@ -80,7 +80,7 @@ export function HistoryList({ id, revision, selected, onSelect, git }: {
           <li key={commit.hash} style={graphLayout ? { minWidth: width + 132 } : undefined} data-head={head || undefined}
             data-menu={menu === commit.hash || undefined}
             onContextMenu={actions ? (event) => { event.preventDefault(); onSelect(commit.hash); setMenu(commit.hash); } : undefined}>
-            <button type="button" className={graphLayout ? 'history-graph-row' : undefined}
+            <button type="button" className={graphLayout ? 'history-commit-row history-graph-row' : 'history-commit-row'}
               style={graphLayout ? { gridTemplateColumns: `${width}px minmax(0, 1fr)` } : undefined}
               title={commit.hash} aria-pressed={selected === commit.hash} onClick={() => onSelect(commit.hash)}>
               {graphLayout && <CommitGraphCell row={graphLayout.rows[index]} width={width} />}
@@ -108,7 +108,9 @@ export function HistoryList({ id, revision, selected, onSelect, git }: {
   );
 }
 
-export function HistoryDiff({ id, hash, reviewTarget }: { id: string; hash: string | null; reviewTarget?: { hash: string, path: string } }) {
+export function HistoryDiff({ id, hash, reviewTarget, onHide }: {
+  id: string; hash: string | null; reviewTarget?: { hash: string, path: string }; onHide?: () => void
+}) {
   const [files, setFiles] = useState<Result<HistoryFile[]>>();
   const [selected, setSelected] = useState<{ hash: string; file: HistoryFile }>();
   const [response, setResponse] = useState<Result<GitDiff>>();
@@ -146,7 +148,10 @@ export function HistoryDiff({ id, hash, reviewTarget }: { id: string; hash: stri
         }}>
           {current.data.map((item) => <option key={item.path} value={item.path}>{item.status}　{item.path}</option>)}
         </select> : null}
-        <ReviewActions />
+        <div className="history-diff-actions">
+          <ReviewActions />
+          {onHide && <IconButton label="커밋 Diff 닫기" onClick={onHide}><X size={16} aria-hidden="true" /></IconButton>}
+        </div>
       </header>
       <div className="history-diff-body">
         {!hash && <p>이력을 보려면 커밋을 선택하세요.</p>}

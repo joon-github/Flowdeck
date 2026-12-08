@@ -20,7 +20,7 @@
 }
 .history-list ul, .history-diff-body { min-height: 0; overflow: auto; }
 .history-list p, .history-diff p { padding: 12px; color: var(--muted); }
-.history-list li button {
+.history-commit-row {
   display: grid;
   width: 100%;
   gap: 3px;
@@ -28,11 +28,13 @@
   border-bottom: 1px solid var(--line);
   text-align: left;
 }
-.history-list li button:hover, .history-list li button[aria-pressed="true"] { background: var(--selection); }
+.history-commit-row:hover, .history-commit-row[aria-pressed="true"] { background: var(--selection); }
 .history-commit-info > span { font-size: 11px; color: var(--muted); }
 .history-refs { display: flex; flex-wrap: wrap; gap: 4px; }
 .history-refs span { padding: 0 4px; background: var(--raised); color: var(--accent); }
 .history-diff header select { max-width: 68%; min-width: 0; color: var(--muted); }
+.history-diff-actions { display: inline-flex; flex: none; align-items: center; gap: 2px; margin-inline-start: auto; }
+.history-diff-actions .icon-button { width: 26px; height: 26px; }
 .history-diff-body { flex: 1; position: relative; }
 .history-diff-body pre { padding: 9px; }
 
@@ -72,30 +74,30 @@
 }
 
 .history-list li { position: relative; }
-.history-list li[data-head] > button { box-shadow: inset 2px 0 0 var(--accent); }
-.history-list li[data-menu] > button { background: var(--selection); }
+.history-list li[data-head] > .history-commit-row { box-shadow: inset 2px 0 0 var(--accent); }
+.history-list li[data-menu] > .history-commit-row,
+.history-list li:hover > .history-commit-row { background: var(--selection); }
 .history-commit-more {
   position: absolute;
-  top: 6px;
+  top: 5px;
   right: 6px;
   display: grid;
   width: 24px;
-  height: 22px;
+  height: 24px;
   place-items: center;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: var(--raised);
+  border-radius: 4px;
   color: var(--muted);
   cursor: pointer;
   opacity: 0;
-  transition: opacity .12s ease;
+  transition: opacity .12s ease, background-color .12s ease;
 }
 .history-list li:hover .history-commit-more,
 .history-list li:focus-within .history-commit-more,
 .history-commit-more[data-state='open'] { opacity: 1; }
 .history-commit-more:hover,
-.history-commit-more[data-state='open'] { border-color: var(--line); color: var(--text); }
+.history-commit-more[data-state='open'] { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+.history-commit-more:focus-visible { opacity: 1; outline: 1px solid var(--accent); outline-offset: -1px; }
 
 .history-refs .history-ref {
   padding: 0 5px;

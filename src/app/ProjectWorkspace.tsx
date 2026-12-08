@@ -290,7 +290,7 @@ export function ProjectWorkspace({ repository, onError, onNotice, workspaceHidde
   const diffContent = previewing
     ? <FilePreview repositoryId={id} path={file} position={filePosition} revision={status?.revision}
         onDefinition={openWorkspaceFile} onHide={hideDiff} />
-    : activity === 'history' ? <HistoryDiff id={id} hash={commit} reviewTarget={historyReviewTarget} />
+    : activity === 'history' ? <HistoryDiff id={id} hash={commit} reviewTarget={historyReviewTarget} onHide={hideDiff} />
     : selection?.kind === 'conflict'
       ? <Suspense fallback={<div className="panel-loading" role="status">충돌 편집기를 여는 중</div>}>
           <ConflictPanel key={selection.path} repositoryId={id} path={selection.path} revision={status?.revision}
