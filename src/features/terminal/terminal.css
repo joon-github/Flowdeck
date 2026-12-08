@@ -759,15 +759,12 @@ button.gw-terminal-dock-handle:active { cursor: grabbing; }
 }
 .gw-terminal-managed-feedback:empty { display: none; }
 
-.gw-terminal-worktree-review,
-.gw-terminal-context-review {
+.gw-terminal-worktree-review {
   padding: 6px 8px;
   border-inline-start: 2px solid var(--warning);
   background: var(--gw-terminal-bg);
   overflow-wrap: anywhere;
 }
-.gw-terminal-context-review { display: flex; align-items: center; gap: 6px; }
-.gw-terminal-context-review input { flex: none; accent-color: var(--accent); }
 .gw-terminal-selected-agent { color: var(--gw-terminal-muted); font-size: 12px; }
 
 .gw-terminal-worktree-review dl {

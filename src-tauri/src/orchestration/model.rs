@@ -346,8 +346,6 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_review: Option<Anchor>,
     pub process_group: Option<u32>,
-    #[serde(default)]
-    pub context_requires_review: bool,
     /// The model chosen for each Agent; a missing entry runs the CLI's own default.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub models: HashMap<Provider, String>,
@@ -398,7 +396,6 @@ pub struct Launch {
     #[serde(default)]
     pub model: Option<String>,
     pub confirm_worktree: bool,
-    pub confirm_context: bool,
     #[serde(default)]
     pub omit_saved_images: bool,
     #[serde(skip)]

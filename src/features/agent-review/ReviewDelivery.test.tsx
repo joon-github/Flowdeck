@@ -31,7 +31,7 @@ const task: ManagedTask = {
   attempts: [{ id: 'attempt', provider: 'codex', sessionId: 'native-session', startedAt: 0, endedAt: 1,
     outcome: 'completed', handoffId: null, usage: null }],
   failoverCount: 0, autoFailoverEnabled: true, message: null, createdAt: 0, updatedAt: 1,
-  revision: 1, contextRequiresReview: false,
+  revision: 1,
 }
 
 function setup(tasks: ManagedTask[] = [], respond: () => Promise<ManagedTask> = () => Promise.resolve(task), reviewPrompt = prompt,

@@ -49,7 +49,6 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
   const [imageError, setImageError] = useState('')
   const [omitSavedImages, setOmitSavedImages] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const [confirmContext, setConfirmContext] = useState(false)
   const [context, setContext] = useState<string | null>(null)
   const running = runningTask(task)
   const finished = task.status === 'cancelled'
@@ -58,7 +57,7 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
   const reviewingWorktree = waiting && task.worktreeReview != null
   const needsWorktreeReview = reviewingWorktree ||
     (task.status === 'awaiting_user' && task.message === worktreeChangedMessage)
-  const canSend = (ready || waiting) && !pending && (!task.contextRequiresReview || confirmContext) &&
+  const canSend = (ready || waiting) && !pending &&
     (Boolean(followup.trim()) || images.length > 0 || (waiting && task.hasPrompt !== false))
   const submitLabel = needsWorktreeReview ? (reviewingWorktree ? '변경 확인 후 재개' : '변경 내용 확인')
     : waiting ? '작업 이어서 진행' : '보내기'
@@ -70,7 +69,7 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
     if (view && followOutput.current) view.scrollTop = view.scrollHeight
   }, [output])
   const interactive = task.attachmentSet && waiting ? undefined : interactiveResume(task)
-  const showInteractiveFallback = task.status === 'awaiting_user' && !needsWorktreeReview && !task.contextRequiresReview && !task.attachmentSet
+  const showInteractiveFallback = task.status === 'awaiting_user' && !needsWorktreeReview && !task.attachmentSet
   const source = task.attempts.at(-1)?.provider
   const order = settings?.priority ?? providers
   const choices = order.map((provider) => {
@@ -135,7 +134,7 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
     }
     const uploads = await Promise.all(images.map(readImage))
     remember(await failoverApi.resume(repositoryId, id, {
-      provider: target || undefined, confirmContext, confirmWorktree: reviewingWorktree,
+      provider: target || undefined, confirmWorktree: reviewingWorktree,
       ...(omitSavedImages && { omitSavedImages: true }), ...modelChange,
     }, followup, uploads))
     setTaskPrompt(id, '', followup)
@@ -144,7 +143,6 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
     setOmitSavedImages(false)
     setSelection('')
     setModelSelection(null)
-    setConfirmContext(false)
   })
 
   const resumeInTerminal = interactive && <button type="button" disabled={pending} onClick={() => void act(() =>
@@ -196,7 +194,7 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
                     onClick={openAgentSettings}>컨텍스트 전달 설정 열기</button></Popover.Close>}
                   {running && (
                     <div className="gw-terminal-managed-controls">
-                      <button type="button" disabled={pending || !target || task.status !== 'running' || (task.contextRequiresReview && !confirmContext)}
+                      <button type="button" disabled={pending || !target || task.status !== 'running'}
                         onClick={() => void move()}>전환</button>
                     </div>
                   )}
@@ -305,12 +303,6 @@ export function ManagedTaskPane({ task, activity, usage, settings, remember, onD
                   {task.worktreeReview && <><dt>현재</dt><dd title={task.worktreeReview.head ?? undefined}>{worktreeLabel(task.worktreeReview)}</dd></>}
                 </dl>
               </section>
-            )}
-            {!finished && !running && task.contextRequiresReview && (
-              <label className="gw-terminal-context-review">
-                <input type="checkbox" checked={confirmContext} onChange={(event) => setConfirmContext(event.target.checked)} />
-                민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다
-              </label>
             )}
             {!finished && !running && target && <p className="gw-terminal-selected-agent">선택한 Agent · <ProviderLabel provider={target} /></p>}
             {waiting && task.attachmentSet && (

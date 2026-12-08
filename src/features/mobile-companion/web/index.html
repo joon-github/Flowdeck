@@ -122,10 +122,6 @@
                 <dt>이전</dt><dd id="worktree-before"></dd>
                 <dt>현재</dt><dd id="worktree-after"></dd>
               </dl>
-              <div id="chat-context" class="context-review" hidden>
-                <button id="context-open" class="quiet" type="button">인계 기록 보기</button>
-                <label><input id="context-confirm" type="checkbox"> 민감정보를 가린 인계 내용을 확인했고 전달에 동의합니다</label>
-              </div>
               <button id="chat-resume" class="primary" type="button" hidden>작업 이어서 진행</button>
             </section>
             <section id="chat-requests-panel" class="chat-requests" aria-label="이 대화의 응답 요청" hidden>
@@ -374,11 +370,6 @@
           <button id="image-viewer-close" class="image-viewer-close" type="button" aria-label="이미지 닫기">×</button>
           <img id="image-viewer-image" alt="">
           <p id="image-viewer-name" class="image-viewer-name"></p>
-        </dialog>
-        <dialog id="context-sheet" class="action-sheet" aria-labelledby="context-sheet-title">
-          <h2 id="context-sheet-title" class="action-sheet-title">인계 기록</h2>
-          <pre id="context-text" class="context-text"></pre>
-          <button id="context-close" class="quiet action-sheet-cancel" type="button">닫기</button>
         </dialog>
         <dialog id="message-sheet" class="action-sheet" aria-labelledby="message-sheet-title">
           <h2 id="message-sheet-title" class="action-sheet-title">메시지</h2>

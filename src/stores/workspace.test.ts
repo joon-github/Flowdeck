@@ -95,4 +95,22 @@ describe('project Agent CLI settings', () => {
     store.saveProjectAgents(first.rootPath, {});
     expect(store.agentCommandsFor(first.rootPath)).toEqual(defaults);
   });
+
+  it('reorders project tabs and restores the saved order with new projects last', () => {
+    const repo = (id: string) => ({ id, name: id, path: `/${id}`, rootPath: `/${id}`, gitDir: `/${id}/.git`, commonGitDir: `/${id}/.git`, createdAt: 0, lastOpenedAt: 0 }) as Repository;
+    const store = useWorkspace.getState();
+    const ids = () => useWorkspace.getState().repositories.map(({ id }) => id);
+    store.initialize([repo('a'), repo('b'), repo('c')], null);
+    store.reorder('a', 'c', 'after');
+    expect(ids()).toEqual(['b', 'c', 'a']);
+    store.reorder('a', 'b', 'before');
+    expect(ids()).toEqual(['a', 'b', 'c']);
+    store.reorder('c', 'b', 'before');
+    expect(ids()).toEqual(['a', 'c', 'b']);
+    const saved = useWorkspace.getState().preferences.projectOrder;
+    expect(saved).toEqual(['a', 'c', 'b']);
+    store.initialize([repo('a'), repo('b'), repo('d'), repo('c')], { projectOrder: saved });
+    expect(ids()).toEqual(['a', 'c', 'b', 'd']);
+    store.initialize([], null);
+  });
 });

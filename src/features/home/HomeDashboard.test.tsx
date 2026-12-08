@@ -35,7 +35,7 @@ const second = repository('second', 'Backend')
 const task = (repo: Repository, id: string, title: string): ManagedTask => ({
   id, title, repositoryId: repo.id, worktreePath: repo.rootPath, status: 'running',
   activeAgent: 'codex', attempts: [], failoverCount: 0, autoFailoverEnabled: true,
-  message: null, createdAt: 1, updatedAt: 1, revision: 1, contextRequiresReview: false,
+  message: null, createdAt: 1, updatedAt: 1, revision: 1,
 })
 
 afterEach(() => {
@@ -121,7 +121,7 @@ it('answers questions and permissions from another project and opens the origina
   await user.type(inbox.getByRole('textbox', { name: '서버 설정 답변' }), '8080 포트를 사용해 주세요.')
   await user.click(inbox.getByRole('button', { name: '답변 보내기' }))
   await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', {
-    repositoryId: second.id, taskId: secondTask.id, launch: { confirmWorktree: false, confirmContext: false },
+    repositoryId: second.id, taskId: secondTask.id, launch: { confirmWorktree: false },
     followup: '8080 포트를 사용해 주세요.',
   }))
   await user.click(await running.findByRole('button', { name: /서버 설정/ }))

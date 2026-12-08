@@ -115,7 +115,6 @@ impl Backend for Fixture {
                 provider,
                 model: _,
                 images,
-                confirm_context: _,
             } => {
                 assert!(images.len() <= 1);
                 assert_eq!(repository_id, "repo");
@@ -128,7 +127,6 @@ impl Backend for Fixture {
                 repository_id,
                 task_id,
                 confirm_worktree,
-                confirm_context: _,
                 prompt,
                 provider: _,
                 model: _,

@@ -68,20 +68,10 @@ impl Manager {
                 let (snapshot, _) = snapshot(&workspace, &task, &path).await?;
                 task = self.prepare(app, &task, &directory, &transcript, &snapshot, false)?;
             }
-            if task.context_requires_review && !launch.confirm_context {
-                self.change(app, &task, |entry| {
-                    entry.status = TaskStatus::AwaitingUser;
-                    entry.message = Some(
-                        "민감정보를 발견했습니다. 마스킹된 인계 기록을 확인한 후 재개하세요."
-                            .into(),
-                    );
-                })?;
-                return Ok(());
-            }
             let mut registration = Some(workspace.registration.lock().await);
             let repository = workspace.repository(&task.repository_id)?;
             let mut git_operation = Some(repository.operation.lock().await);
-            let (git_snapshot, anchor) = snapshot(&workspace, &task, &path).await?;
+            let (_, anchor) = snapshot(&workspace, &task, &path).await?;
             if task.needs_worktree_review(&anchor, launch.confirm_worktree) {
                 self.change(app, &task, |entry| {
                     entry.status = TaskStatus::AwaitingUser;
@@ -89,14 +79,6 @@ impl Manager {
                     entry.message = Some(
                         "브랜치 또는 HEAD가 바뀌었습니다. Git 상태를 확인한 후 재개하세요.".into(),
                     );
-                })?;
-                return Ok(());
-            }
-            if source.is_some() && snapshot_sensitive(&git_snapshot) && !launch.confirm_context {
-                self.change(app, &task, |entry| {
-                    entry.status = TaskStatus::AwaitingUser;
-                    entry.context_requires_review = true;
-                    entry.message = Some("현재 Git 변경에서 민감정보 패턴을 발견했습니다. Git 상태와 인계 기록을 확인한 후 재개하세요.".into());
                 })?;
                 return Ok(());
             }
@@ -183,7 +165,6 @@ impl Manager {
                         entry.process_group = Some(group);
                         entry.anchor = Some(anchor.clone());
                         entry.worktree_review = None;
-                        entry.context_requires_review = false;
                         entry.message = None;
                         entry.failover_count += usize::from(switching);
                         entry.attempts.push(Attempt {
@@ -211,7 +192,7 @@ impl Manager {
                         emit_task(app, &current);
                         Ok(())
                     },
-                    move |session_id, texts, transcript, sensitive, windows, activity, preview| {
+                    move |session_id, texts, transcript, _, windows, activity, preview| {
                         let manager = event_app.state::<Self>();
                         if let Some(preview) = preview {
                             manager.update_live_preview(&event_task.id, &event_id, preview);
@@ -231,15 +212,13 @@ impl Manager {
                             }
                         }
                         if let Ok(known) = manager.get(&event_task.repository_id, &event_task.id) {
-                            if (session_id.is_some()
+                            if session_id.is_some()
                                 && known
                                     .attempts
                                     .last()
-                                    .is_some_and(|attempt| attempt.session_id.is_none()))
-                                || (sensitive && !known.context_requires_review)
+                                    .is_some_and(|attempt| attempt.session_id.is_none())
                             {
                                 let _ = manager.change(&event_app, &event_task, |entry| {
-                                    entry.context_requires_review |= sensitive;
                                     if let Some(attempt) = entry
                                         .attempts
                                         .last_mut()
@@ -348,7 +327,6 @@ impl Manager {
                     TaskStatus::AwaitingUser => Some(observation.failure.unwrap_or(usage::Failure::Permission).message().into()),
                     _ => None,
                 };
-                entry.context_requires_review |= observation.sensitive;
                 if let Some(attempt) = entry.attempts.last_mut() {
                     if let Some(session_id) = observation.session_id { attempt.session_id = Some(session_id); }
                     attempt.ended_at = Some(timestamp());
@@ -447,9 +425,7 @@ impl Manager {
             }
             self.change(app, &task, |entry| {
                 entry.status = if next.is_none() && verified { TaskStatus::WaitingForQuota } else { TaskStatus::AwaitingUser };
-                entry.message = Some(if entry.context_requires_review {
-                    "민감정보를 발견했습니다. 마스킹된 인계 기록을 확인한 후 재개하세요."
-                } else if next.is_none() && verified {
+                entry.message = Some(if next.is_none() && verified {
                     "사용 가능한 Agent가 없습니다. 작업 내역은 로컬에 보존했습니다."
                 } else if settings.mode == Mode::Notify {
                     "사용량 제한이 감지되었습니다. 사용 가능한 Agent는 직접 선택할 수 있습니다."
@@ -499,7 +475,6 @@ impl Manager {
             .rev()
             .find_map(|attempt| attempt.handoff_id.clone());
         let request = store::request_path(directory, last.turn);
-        let sensitive = snapshot_sensitive(snapshot);
         if show
             && matches!(
                 task.status,
@@ -526,7 +501,6 @@ impl Manager {
             if let Some(attempt) = entry.attempts.last_mut() {
                 attempt.handoff_id = Some(id);
             }
-            entry.context_requires_review |= sensitive;
             entry.status = task.status;
         })
     }
@@ -652,20 +626,8 @@ pub(super) fn automatic(
         && settings.mode == Mode::Automatic
         && settings.enabled_for(&task.repository_id)
         && task.auto_failover_enabled
-        && !task.context_requires_review
         && task.failover_count < MAX_SWITCHES
         && task.attempts_toward_limit().count() < MAX_ATTEMPTS
-}
-
-fn snapshot_sensitive(snapshot: &git::HandoffPatches) -> bool {
-    [&snapshot.staged, &snapshot.unstaged]
-        .into_iter()
-        .chain(snapshot.staged_files.iter())
-        .chain(snapshot.unstaged_files.iter())
-        .chain(snapshot.untracked_files.iter())
-        .chain(snapshot.conflict_files.iter())
-        .chain(snapshot.branch.iter())
-        .any(|text| context::redact(text) != *text)
 }
 
 fn load_transcript(directory: &Path, attempt_id: &str) -> String {

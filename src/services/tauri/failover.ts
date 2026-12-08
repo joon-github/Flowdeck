@@ -96,7 +96,6 @@ export interface ManagedTask {
   revision: number
   anchor?: WorktreeRef | null
   worktreeReview?: WorktreeRef
-  contextRequiresReview: boolean
   models?: Partial<Record<Provider, string>>
 }
 
@@ -165,7 +164,6 @@ export interface Launch {
   provider?: Provider
   model?: string
   confirmWorktree?: boolean
-  confirmContext?: boolean
   omitSavedImages?: boolean
 }
 

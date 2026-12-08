@@ -185,6 +185,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .project-tab-select svg { flex-shrink: 0; }
+.project-tabs[data-reorderable] .project-tab-select { touch-action: none; }
+.project-tabs[data-dragging] { cursor: grabbing; user-select: none; }
+.project-tabs[data-dragging] .project-tab { transition: transform 160ms cubic-bezier(0.2, 0, 0, 1); }
+.project-tabs[data-dragging] .project-tab-select { cursor: grabbing; }
+.project-tab[data-dragging] {
+  z-index: 2;
+  background: var(--sidebar);
+  color: var(--text);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.28);
+}
+.project-tabs .project-tab[data-dragging='active'] { transition: none; opacity: 0.92; cursor: grabbing; }
 .project-tab:hover { background: var(--hover); }
 
 .tab-count {

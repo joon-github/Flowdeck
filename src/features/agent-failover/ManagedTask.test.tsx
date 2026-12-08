@@ -61,7 +61,6 @@ const task: ManagedTask = {
   createdAt: 1,
   updatedAt: 1,
   revision: 1,
-  contextRequiresReview: false,
 }
 
 const idleTask: ManagedTask = { ...task, status: 'idle', activeAgent: null, hasPrompt: false }
@@ -149,7 +148,7 @@ it('pastes images, previews the draft and sends an image-only prompt', async () 
   await user.click(screen.getByRole('button', { name: '보내기' }))
   await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', {
     repositoryId, taskId: task.id, followup: '',
-    launch: { provider: undefined, confirmContext: false, confirmWorktree: false },
+    launch: { provider: undefined, confirmWorktree: false },
     images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
   }))
   await waitFor(() => expect(screen.queryByRole('button', { name: 'screenshot.png 제거' })).toBeNull())
@@ -398,7 +397,7 @@ it('resumes a restored paused task in its Auto Agent tab without a new prompt', 
   const resume = panel.getByRole('button', { name: '작업 이어서 진행' })
   await user.click(resume)
   expect(ipc.invoke).toHaveBeenCalledWith('failover_resume', {
-    repositoryId, taskId: paused.id, launch: { provider: undefined, confirmContext: false, confirmWorktree: false },
+    repositoryId, taskId: paused.id, launch: { provider: undefined, confirmWorktree: false },
     followup: '',
   })
   expect((await screen.findByRole('tab', { name: 'Auto · Claude Code' })).id).toBe(before)

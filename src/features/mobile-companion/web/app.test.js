@@ -658,36 +658,6 @@ it('resumes a task stopped on a changed HEAD from the phone after showing the ch
   }))
 })
 
-it('confirms the masked handoff on the phone before continuing, as on the desktop', async () => {
-  const notice = '민감정보를 발견했습니다. 마스킹된 인계 기록을 확인한 후 재개하세요.'
-  const stopped = { ...task, title: '민감정보 작업', status: 'awaiting_user', canFollowup: false, canResume: true, contextReview: true, notice }
-  const submit = vi.fn()
-  open(async (url, options) => {
-    if (url === '/api/overview') return json({ tasks: [stopped], requests: [] })
-    if (url.startsWith('/api/context?')) return json({ text: '요청 [redacted]' })
-    if (url === '/api/prompt') {
-      submit(JSON.parse(options.body))
-      return json({ taskId: stopped.id, repositoryId: stopped.repositoryId })
-    }
-    if (url.startsWith('/api/output?')) return new Promise(() => {})
-    throw new Error(url)
-  })
-
-  fireEvent.click(await screen.findByRole('button', { name: '대화 열기 민감정보 작업' }))
-  const panel = within(await screen.findByRole('region', { name: '확인 필요' }))
-  fireEvent.click(panel.getByRole('button', { name: '작업 이어서 진행' }))
-  expect(await screen.findByText('인계 기록을 확인하고 전달 동의에 체크하세요.')).toBeTruthy()
-  expect(submit).not.toHaveBeenCalled()
-
-  fireEvent.click(panel.getByRole('button', { name: '인계 기록 보기' }))
-  await waitFor(() => expect(document.getElementById('context-text').textContent).toBe('요청 [redacted]'))
-  fireEvent.click(panel.getByRole('checkbox', { name: /전달에 동의합니다/ }))
-  fireEvent.click(panel.getByRole('button', { name: '작업 이어서 진행' }))
-  await waitFor(() => expect(submit).toHaveBeenCalledWith({
-    kind: 'resume', repositoryId: stopped.repositoryId, taskId: stopped.id, confirmWorktree: false, confirmContext: true,
-  }))
-})
-
 it('says why a finished conversation cannot be continued now', async () => {
   const blocked = '이 프로젝트에서 다른 Agent가 작업 중입니다. 그 작업이 끝나면 이어갈 수 있습니다.'
   const done = { ...task, title: '완료 작업', status: 'completed', canFollowup: false, canResume: false, blocked }

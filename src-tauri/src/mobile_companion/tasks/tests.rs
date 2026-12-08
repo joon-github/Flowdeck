@@ -76,9 +76,6 @@ fn workspace_overview_includes_only_registered_tasks_and_summary_fields() {
     assert!(!manager.can_delete(&task));
     assert!(!permits_followup(&task, &repository));
     task.status = TaskStatus::Paused;
-    task.context_requires_review = true;
-    assert!(permits_followup(&task, &repository), "the review is confirmed with the request, as on the desktop");
-    task.context_requires_review = false;
     task.worktree_path = project.join("other-worktree");
     assert!(!permits_followup(&task, &repository));
     assert!(manager.delete("removed", &task.id).is_err());
@@ -265,7 +262,6 @@ fn task_summary(id: String, status: TaskStatus, updated_at: u64) -> TaskSummary 
         notice: None,
         can_resume: false,
         can_stop: false,
-        context_review: false,
         blocked: None,
         worktree_change: None,
         agents: Vec::new(),
@@ -422,9 +418,8 @@ fn a_task_waiting_on_a_changed_head_can_be_resumed_from_the_phone_after_review()
         json!({"before":"main · 11111111","after":"분리된 HEAD · 22222222"})
     );
     let review = to_value(summarize_task(&task(json!({"contextRequiresReview":true})), &repository, &Settings::default(), true, false, true)).unwrap();
-    assert_eq!(review["canResume"], true);
-    assert_eq!(review["contextReview"], true);
-    assert!(summary.get("contextReview").is_none());
+    assert_eq!(review["canResume"], true, "an older saved review flag no longer blocks the task");
+    assert!(review.get("contextReview").is_none());
     assert!(!permits_resume(&task(json!({"status":"running"})), &repository));
     assert!(!permits_resume(&task(json!({"worktreePath":"/elsewhere"})), &repository));
     assert!(check_resume(&task(json!({})), &repository, true, false).is_ok());
@@ -445,12 +440,12 @@ fn a_task_waiting_on_a_changed_head_can_be_resumed_from_the_phone_after_review()
         json!({"kind":"resume","repositoryId":"repo","taskId":"task","confirmWorktree":true}),
     )
     .unwrap();
-    assert!(matches!(request, PromptRequest::Resume { confirm_worktree: true, confirm_context: false, prompt: None, provider: None, .. }));
+    assert!(matches!(request, PromptRequest::Resume { confirm_worktree: true, prompt: None, provider: None, .. }));
     let request: PromptRequest = serde_json::from_value(
-        json!({"kind":"followup","repositoryId":"repo","taskId":"task","prompt":"계속","confirmContext":true}),
+        json!({"kind":"followup","repositoryId":"repo","taskId":"task","prompt":"계속"}),
     )
     .unwrap();
-    assert!(matches!(request, PromptRequest::Followup { confirm_context: true, .. }));
+    assert!(matches!(request, PromptRequest::Followup { .. }));
 }
 
 #[test]

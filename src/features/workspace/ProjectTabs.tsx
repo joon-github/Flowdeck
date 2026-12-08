@@ -5,6 +5,7 @@ import { AlertTriangle, ChevronDown, FolderGit2, FolderOpen, Layers, Pencil, Plu
 import { IconButton } from '../../components/ui/IconButton';
 import { changeCount, useWorkspace } from '../../stores/workspace';
 import type { Repository } from '../../services/tauri/types';
+import { useProjectTabDrag } from './useProjectTabDrag';
 
 interface Props {
   onAdd: (path?: string) => void;
@@ -29,7 +30,7 @@ function ProjectTab({ project, workspaceActive, onRemove, onRename, onOpenFolder
   }, [active]);
   return (
     <Dropdown.Root>
-      <div ref={tab} className="project-tab" data-active={active || undefined}>
+      <div ref={tab} className="project-tab" data-active={active || undefined} data-project-tab-id={project.id}>
         <button type="button" className="project-tab-select" aria-pressed={active} title={project.rootPath} onClick={() => onSelect(project.id)}>
           <FolderGit2 size={15} />
           <span className="truncate">{project.name}</span>
@@ -53,6 +54,7 @@ function ProjectTab({ project, workspaceActive, onRemove, onRename, onOpenFolder
 export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect, homeActive, onHome, waitingCount, globalActions }: Props) {
   const repositories = useWorkspace((state) => state.repositories);
   const recent = useWorkspace((state) => state.preferences.recent);
+  const { ref: tabsRef, handlers } = useProjectTabDrag(repositories.map(({ id }) => id).join('\n'));
   const homeLabel = waitingCount ? `Flowdeck 홈 (응답 대기 ${waitingCount}개)` : 'Flowdeck 홈';
   return (
     <header className="project-strip">
@@ -61,7 +63,7 @@ export function ProjectTabs({ onAdd, onRemove, onRename, onOpenFolder, onSelect,
         <span>Flowdeck</span>
         {waitingCount > 0 && <span className="workspace-brand-count" aria-hidden="true">{waitingCount > 99 ? '99+' : waitingCount}</span>}
       </button>
-      <nav className="project-tabs" aria-label="프로젝트">
+      <nav ref={tabsRef} className="project-tabs" aria-label="프로젝트" data-reorderable={repositories.length > 1 || undefined} {...handlers}>
         {repositories.map((project) => <ProjectTab key={project.id} project={project} workspaceActive={!homeActive}
           onRemove={onRemove} onRename={onRename} onOpenFolder={onOpenFolder} onSelect={onSelect} />)}
       </nav>

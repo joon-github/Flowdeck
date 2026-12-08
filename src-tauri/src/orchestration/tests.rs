@@ -572,7 +572,6 @@ fn task(root: &Path) -> Task {
         anchor: None,
         worktree_review: None,
         process_group: None,
-        context_requires_review: false,
         models: HashMap::new(),
     }
 }
@@ -669,19 +668,16 @@ fn protects_earlier_sources_and_excludes_disabled_and_unavailable_agents() {
 }
 
 #[test]
-fn requires_verified_limits_and_blocks_secret_context_and_unapproved_automation() {
+fn requires_verified_limits_and_blocks_unapproved_automation() {
     let mut settings = Settings {
         enabled: true,
         mode: Mode::Automatic,
         ..Settings::default()
     };
-    let mut task = task(Path::new("/fixture"));
+    let task = task(Path::new("/fixture"));
     assert!(automatic(&settings, &task, true, true));
     assert!(!automatic(&settings, &task, false, true));
     assert!(!automatic(&settings, &task, true, false));
-    task.context_requires_review = true;
-    assert!(!automatic(&settings, &task, true, true));
-    task.context_requires_review = false;
     settings.projects.insert(task.repository_id.clone(), false);
     assert!(!automatic(&settings, &task, true, true));
     settings.projects.clear();

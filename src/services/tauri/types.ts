@@ -162,6 +162,7 @@ export interface Preferences {
   commitAi?: CommitAiSettings;
   projectCommitAi?: Record<string, Partial<CommitAiSettings>>;
   activeId: string | null;
+  projectOrder?: string[];
   projects: Record<string, ProjectUI>;
   recent: Pick<Repository, 'name' | 'rootPath'>[];
 }

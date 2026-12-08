@@ -53,7 +53,7 @@ function HomeReply({ task }: { task: ManagedTask }) {
   )
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const needsReview = task.contextRequiresReview || Boolean(task.worktreeReview)
+  const needsReview = Boolean(task.worktreeReview)
     || task.attempts.at(-1)?.outcome === 'limit_detected'
 
   async function submit() {
@@ -62,7 +62,7 @@ function HomeReply({ task }: { task: ManagedTask }) {
     setError('')
     try {
       const uploads = await Promise.all(images.map(readImage))
-      const result = await failoverApi.resume(repositoryId, id, { confirmWorktree: false, confirmContext: false }, reply, uploads)
+      const result = await failoverApi.resume(repositoryId, id, { confirmWorktree: false }, reply, uploads)
       rememberManagedTask(result)
       setTaskPrompt(id, '', reply)
       updateTaskImages(id, (current) => current.filter((file) => !images.includes(file)))

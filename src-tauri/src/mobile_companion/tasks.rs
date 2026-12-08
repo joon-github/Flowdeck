@@ -118,9 +118,6 @@ struct TaskSummary {
     /// The running Agent can be paused from the phone, as the desktop's pause button does.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     can_stop: bool,
-    /// The masked handoff must be confirmed before the next run, as on the desktop.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    context_review: bool,
     /// Why the phone cannot continue the task now, when it is not running.
     #[serde(skip_serializing_if = "Option::is_none")]
     blocked: Option<String>,
@@ -210,8 +207,6 @@ pub enum PromptRequest {
         model: Option<String>,
         #[serde(default)]
         images: Vec<ImageInput>,
-        #[serde(default)]
-        confirm_context: bool,
     },
     /// Continues a task that stopped for the user, as the desktop's resume button does.
     Resume {
@@ -219,8 +214,6 @@ pub enum PromptRequest {
         task_id: String,
         #[serde(default)]
         confirm_worktree: bool,
-        #[serde(default)]
-        confirm_context: bool,
         #[serde(default)]
         prompt: Option<String>,
         #[serde(default)]
@@ -235,13 +228,6 @@ pub enum PromptRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OutputQuery {
-    pub repository_id: String,
-    pub task_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ContextQuery {
     pub repository_id: String,
     pub task_id: String,
 }
@@ -465,8 +451,7 @@ fn permits_followup(task: &Task, repository: &Repository) -> bool {
         && task.worktree_review.is_none()
 }
 
-// Resuming re-runs the saved request in the task's checkout. A handoff that needs the
-// sensitive-information review is confirmed with the request, as on the desktop.
+// Resuming re-runs the saved request in the task's checkout.
 fn permits_resume(task: &Task, repository: &Repository) -> bool {
     matches!(task.status, TaskStatus::AwaitingUser | TaskStatus::Paused)
         && task.worktree_path == repository.root_path
@@ -596,7 +581,6 @@ fn summarize_task(
             .filter(|message: &String| !message.trim().is_empty()),
         can_resume,
         can_stop: in_progress(task.status),
-        context_review: task.context_requires_review && (can_followup || can_resume),
         blocked: (!can_followup && !can_resume)
             .then(|| blocked_reason(task, repository, enabled, busy))
             .flatten()
@@ -720,7 +704,6 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             provider,
             model,
             images,
-            confirm_context,
         } => {
             let repository = workspace.repository(&repository_id)?.snapshot();
             let task = find_task(&manager, &repository_id, &task_id)?;
@@ -741,7 +724,6 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                     provider,
                     model,
                     manual: true,
-                    confirm_context,
                     mobile_prompt: true,
                     ..Launch::default()
                 },
@@ -753,7 +735,6 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
             repository_id,
             task_id,
             confirm_worktree,
-            confirm_context,
             prompt,
             provider,
             model,
@@ -778,7 +759,6 @@ pub fn submit_prompt(app: &AppHandle, request: PromptRequest) -> Result<String, 
                     model,
                     manual: true,
                     confirm_worktree,
-                    confirm_context,
                     mobile_prompt: prompt.is_some() || !images.is_empty(),
                     ..Launch::default()
                 },
@@ -942,23 +922,6 @@ fn validate_response(
 
 struct Validated {
     session_grantable: bool,
-}
-
-/// The latest masked handoff record, which the desktop shows before the next run.
-pub fn context(app: &AppHandle, query: &ContextQuery) -> Result<String, String> {
-    let manager = app
-        .try_state::<Manager>()
-        .ok_or("Agent 작업을 열 수 없습니다.")?;
-    let repository = app.state::<Workspace>().repository(&query.repository_id)?.snapshot();
-    let task = find_task(&manager, &query.repository_id, &query.task_id)?;
-    let handoff = task
-        .attempts
-        .iter()
-        .rev()
-        .find_map(|attempt| attempt.handoff_id.as_deref())
-        .ok_or("이 작업에는 인계 기록이 없습니다.")?;
-    let text = manager.context(&query.repository_id, &query.task_id, handoff)?;
-    Ok(visible_text(&text, &private_paths(&repository, &task.worktree_path)))
 }
 
 pub fn attachment(app: &AppHandle, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {

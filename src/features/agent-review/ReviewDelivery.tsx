@@ -25,8 +25,8 @@ type Choice = { key: string; label: string; target: ReviewDeliveryTarget | { typ
 const readyStatuses: readonly ManagedTask['status'][] = ['idle', 'awaiting_user', 'paused', 'completed', 'failed']
 
 function managedChoice(task: ManagedTask, provider: Provider, blocked: boolean): Choice {
-  const help = task.contextRequiresReview || task.worktreeReview
-    ? 'Agent 탭에서 Worktree 또는 인계 컨텍스트를 확인한 후 프롬프트를 붙여 넣고 보내세요.'
+  const help = task.worktreeReview
+    ? 'Agent 탭에서 Worktree 변경을 확인한 후 프롬프트를 붙여 넣고 보내세요.'
     : blocked || !readyStatuses.includes(task.status)
       ? 'Agent 탭에서 입력할 수 있을 때 프롬프트를 붙여 넣고 보내세요.'
       : undefined

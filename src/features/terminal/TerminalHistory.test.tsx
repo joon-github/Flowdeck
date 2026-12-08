@@ -16,7 +16,6 @@ function task(id: string, title: string, updatedAt: number, status: TaskStatus =
   return {
     id, repositoryId: 'repo', worktreePath: '/repo', title, status, activeAgent: null, attempts: [],
     failoverCount: 0, autoFailoverEnabled: true, message: null, createdAt: updatedAt, updatedAt, revision: 1,
-    contextRequiresReview: false,
   }
 }
 

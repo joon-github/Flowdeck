@@ -553,7 +553,6 @@ impl Manager {
                 anchor: None,
                 worktree_review: None,
                 process_group: None,
-                context_requires_review: false,
                 models: HashMap::new(),
             };
             data.tasks.push(task.clone());
@@ -703,9 +702,6 @@ impl Manager {
         if !next_turn && task.attempts_toward_limit().count() >= MAX_ATTEMPTS {
             return Err("이 요청에서 허용된 실행 횟수를 모두 사용했습니다.".into());
         }
-        if task.context_requires_review && !launch.confirm_context {
-            return Err("민감정보를 가린 컨텍스트를 확인하고 전송을 승인하세요.".into());
-        }
         if let Some(model) = launch.model.as_deref() {
             choose_model(task, launch.provider, model)?;
         }
@@ -815,8 +811,7 @@ impl Manager {
         if !matches!(
             task.status,
             TaskStatus::Idle | TaskStatus::AwaitingUser | TaskStatus::Paused | TaskStatus::Completed | TaskStatus::Failed
-        ) || task.context_requires_review
-            || task.worktree_review.is_some()
+        ) || task.worktree_review.is_some()
         {
             return Err("Agent 세션에서 사용자 확인을 마치고 입력할 수 있을 때 다시 시도하세요.".into());
         }

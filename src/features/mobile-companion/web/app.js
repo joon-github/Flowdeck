@@ -55,9 +55,6 @@
   const deleteSubmit = byId('delete-submit')
   const deleteError = byId('delete-error')
   const messageSheet = byId('message-sheet')
-  const contextSheet = byId('context-sheet')
-  const contextConfirm = byId('context-confirm')
-  let contextConfirmedFor = null
   const messageEdit = byId('message-edit')
   const messageStatus = byId('message-sheet-status')
   const messageEntries = new WeakMap()
@@ -529,11 +526,7 @@
     resume.hidden = !task?.canResume
     resume.disabled = sendingPrompt
     resume.textContent = change ? '변경 확인 후 재개' : '작업 이어서 진행'
-    const review = Boolean(task?.contextReview)
-    byId('chat-context').hidden = !review
-    if (contextConfirmedFor !== promptKey(promptTarget)) contextConfirm.checked = false
-    contextConfirm.disabled = sendingPrompt
-    byId('chat-attention').hidden = !task?.notice && !task?.canResume && !review
+    byId('chat-attention').hidden = !task?.notice && !task?.canResume
   }
 
   function renderPreview(text) {
@@ -1431,23 +1424,6 @@
     if (!press?.fired) cancelPress()
     if (nearLatest()) chatLatest.hidden = true
   })
-  contextConfirm.addEventListener('change', () => {
-    contextConfirmedFor = contextConfirm.checked ? promptKey(promptTarget) : null
-    if (contextConfirm.checked) setMessage(promptError, '')
-  })
-  byId('context-open').addEventListener('click', async () => {
-    const target = promptTarget
-    if (!target) return
-    const query = new URLSearchParams({ repositoryId: target.repositoryId, taskId: target.id })
-    try {
-      const data = await api(`/api/context?${query}`)
-      byId('context-text').textContent = data.text
-      contextSheet.showModal()
-    } catch (error) {
-      setMessage(promptError, error.message)
-    }
-  })
-  byId('context-close').addEventListener('click', () => contextSheet.close())
   byId('chat-resume').addEventListener('click', () => { void sendPrompt(promptText.value.trim(), true) })
   // Pauses rather than cancels, so the conversation can be resumed from the phone afterwards.
   promptStop.addEventListener('click', async () => {
@@ -1600,14 +1576,13 @@
     const provider = chosenAgent()
     const model = chosenModel(task)
     const choice = { ...(provider && { provider }), ...(model !== undefined && { model }) }
-    const review = task?.contextReview ? { confirmContext: contextConfirm.checked } : {}
     if (resume || (!task?.canFollowup && task?.canResume)) {
       return {
         kind: 'resume', repositoryId: target.repositoryId, taskId: target.id,
-        confirmWorktree: Boolean(task?.worktreeChange), ...review, ...(prompt && { prompt }), ...choice,
+        confirmWorktree: Boolean(task?.worktreeChange), ...(prompt && { prompt }), ...choice,
       }
     }
-    return { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt, ...review, ...choice }
+    return { kind: 'followup', repositoryId: target.repositoryId, taskId: target.id, prompt, ...choice }
   }
 
   async function sendPrompt(prompt, resume = false) {
@@ -1618,10 +1593,6 @@
     }
     const target = promptTarget
     const request = promptRequest(prompt, resume)
-    if (request.confirmContext === false) {
-      setMessage(promptError, '인계 기록을 확인하고 전달 동의에 체크하세요.')
-      return
-    }
     if (request.isolate && !window.confirm('이 프로젝트에서 다른 Agent가 작업 중입니다.\n\n새 Worktree와 브랜치를 만들어 동시에 실행할까요? 커밋하지 않은 변경은 포함되지 않습니다.')) return
     const sent = attachments
     const before = session

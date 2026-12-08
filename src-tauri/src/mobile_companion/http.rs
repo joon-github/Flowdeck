@@ -4,7 +4,7 @@ use super::{
     preview::Previews,
     push::{Message, Sender, Subscription},
     tasks::{
-        self, AttachmentQuery, ContextQuery, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest,
+        self, AttachmentQuery, DeleteTaskRequest, OutputQuery, PromptRequest, ResponseRequest,
         StopTaskRequest,
     },
     terminal::{
@@ -126,9 +126,6 @@ pub trait Backend: Send + Sync + 'static {
     fn attachment(&self, _query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
         Err("첨부 파일을 찾을 수 없습니다.".into())
     }
-    fn context(&self, _query: &ContextQuery) -> Result<String, String> {
-        Err("인계 기록을 읽을 수 없습니다.".into())
-    }
     fn models<'a>(
         &'a self,
         _provider: crate::context::AgentProvider,
@@ -202,10 +199,6 @@ impl Backend for AppHandle {
 
     fn attachment(&self, query: &AttachmentQuery) -> Result<(String, Vec<u8>), String> {
         tasks::attachment(self, query)
-    }
-
-    fn context(&self, query: &ContextQuery) -> Result<String, String> {
-        tasks::context(self, query)
     }
 
     fn isolate_project<'a>(
@@ -457,11 +450,6 @@ async fn route(
                 header::HeaderValue::from_static("private, max-age=86400, immutable"),
             );
             Ok(image)
-        }
-        (&Method::GET, "/api/context") => {
-            let query = context_query(parts.uri.query())?;
-            let text = backend.context(&query).map_err(agent_error)?;
-            Ok(json_response(StatusCode::OK, json!({ "text": text })))
         }
         (&Method::GET, "/api/models") => {
             let mut url = Url::parse("http://127.0.0.1/").expect("localhost URL");
@@ -919,14 +907,6 @@ fn output_revision(value: &Value) -> String {
     let mut hash = DefaultHasher::new();
     value.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
-}
-
-fn context_query(raw: Option<&str>) -> WebResult<ContextQuery> {
-    let (query, cursor) = output_query(raw)?;
-    if cursor.since.is_some() || cursor.history.is_some() {
-        return Err(WebError::new(StatusCode::BAD_REQUEST, "프로젝트와 Agent 작업을 선택하세요."));
-    }
-    Ok(ContextQuery { repository_id: query.repository_id, task_id: query.task_id })
 }
 
 fn output_query(raw: Option<&str>) -> WebResult<(OutputQuery, OutputCursor)> {

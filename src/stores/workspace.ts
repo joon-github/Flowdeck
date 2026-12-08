@@ -69,6 +69,15 @@ function recentProjects(recent: Preferences['recent'], repo: Repository): Prefer
   ].slice(0, 12);
 }
 
+function ordered(repositories: Repository[], order: string[] | undefined) {
+  if (!order?.length) return repositories;
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return repositories
+    .map((repo, index) => ({ repo, rank: rank.get(repo.id) ?? order.length + index }))
+    .sort((left, right) => left.rank - right.rank)
+    .map(({ repo }) => repo);
+}
+
 interface State {
   ready: boolean;
   repositories: Repository[];
@@ -82,6 +91,7 @@ interface State {
   /** Shows repositories added elsewhere, such as from the phone, without switching to them. */
   include: (repositories: Repository[]) => void;
   rename: (repo: Repository) => void;
+  reorder: (id: string, targetId: string, side: 'before' | 'after') => void;
   remove: (id: string) => void;
   putStatus: (status: GitStatus) => void;
   setBusy: (id: string, busy: boolean) => void;
@@ -108,7 +118,7 @@ export const useWorkspace = create<State>()((set, get) => ({
       ? preferences.activeId
       : repositories[0]?.id ?? null;
     preferences.projects = Object.fromEntries(repositories.map(({ id }) => [id, projectState(preferences.projects[id])]));
-    return { repositories, preferences, ready: true };
+    return { repositories: ordered(repositories, preferences.projectOrder), preferences, ready: true };
   }),
   select: (activeId) => set((state) => {
     const repo = state.repositories.find(({ id }) => id === activeId);
@@ -143,6 +153,18 @@ export const useWorkspace = create<State>()((set, get) => ({
     repositories: state.repositories.map((item) => item.id === repo.id ? repo : item),
     preferences: { ...state.preferences, recent: recentProjects(state.preferences.recent, repo) },
   })),
+  reorder: (id, targetId, side) => set((state) => {
+    const from = state.repositories.findIndex((repo) => repo.id === id);
+    const target = state.repositories.findIndex((repo) => repo.id === targetId);
+    if (from < 0 || target < 0) return state;
+    const boundary = side === 'after' ? target + 1 : target;
+    const to = from < boundary ? boundary - 1 : boundary;
+    if (from === to) return state;
+    const repositories = [...state.repositories];
+    const [moved] = repositories.splice(from, 1);
+    repositories.splice(to, 0, moved);
+    return { repositories, preferences: { ...state.preferences, projectOrder: repositories.map((repo) => repo.id) } };
+  }),
   remove: (id) => set((state) => {
     const oldIndex = state.repositories.findIndex((item) => item.id === id);
     if (oldIndex < 0) return state;
