@@ -111,11 +111,6 @@ pub fn requirements(
     if input.is_empty() || input.len() > 12_000 || input.contains('\0') {
         return Err("작업 요청을 12KB 이내로 입력하세요.".into());
     }
-    if crate::context::redact(input) != input {
-        return Err(
-            "작업 요청에서 민감정보를 발견했습니다. 민감정보를 지운 뒤 다시 시도하세요.".into(),
-        );
-    }
     let dir = task_dir(directory, id)?;
     private_dir(&dir)?;
     let file = request_path(&dir, turn);

@@ -1,4 +1,4 @@
-use super::approval::display;
+use super::approval::exact;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -40,7 +40,7 @@ pub(super) struct Questions {
 
 impl Questions {
     pub fn parse(data: &Value, claude: bool) -> Option<Self> {
-        display(Some(data))?;
+        exact(Some(data))?;
         let entries = data["questions"].as_array()?;
         if entries.is_empty() || entries.len() > 8 {
             return None;
@@ -48,7 +48,7 @@ impl Questions {
         let mut unique = HashSet::new();
         let mut prompts = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
-            let prompt = display(entry.get("question"))?.trim().to_owned();
+            let prompt = exact(entry.get("question"))?.trim().to_owned();
             let id = if claude {
                 index.to_string()
             } else {
@@ -70,7 +70,7 @@ impl Questions {
                     let mut seen = HashSet::new();
                     let mut options = Vec::new();
                     for row in rows {
-                        let label = display(row.get("label"))?;
+                        let label = exact(row.get("label"))?;
                         if !seen.insert(label.clone()) {
                             return None;
                         }
@@ -80,7 +80,7 @@ impl Questions {
                                 .get("description")
                                 .and_then(Value::as_str)
                                 .filter(|value| !value.trim().is_empty())
-                                .and_then(|_| display(row.get("description")))
+                                .and_then(|_| exact(row.get("description")))
                                 .unwrap_or_default(),
                         });
                     }
@@ -93,7 +93,7 @@ impl Questions {
                 header: entry
                     .get("header")
                     .filter(|value| value.is_string())
-                    .and_then(|value| display(Some(value)))
+                    .and_then(|value| exact(Some(value)))
                     .unwrap_or_default(),
                 prompt,
                 multiple: claude && entry["multiSelect"] == true,

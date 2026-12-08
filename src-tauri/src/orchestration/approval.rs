@@ -90,7 +90,13 @@ const PREVIEW_TEXT: usize = 2_000;
 const PREVIEW_ITEMS: usize = 40;
 const PREVIEW_TOTAL: usize = 12_000;
 
+/// The exact text, or `None` when it holds a secret so the caller shows the masked `preview`.
 pub(super) fn display(action: Option<&Value>) -> Option<String> {
+    exact(action).filter(|detail| redact(detail) == *detail)
+}
+
+/// The exact text when it is short and has no hidden characters, secrets included.
+pub(super) fn exact(action: Option<&Value>) -> Option<String> {
     let action = action?;
     if action.is_null() {
         return None;
@@ -101,7 +107,6 @@ pub(super) fn display(action: Option<&Value>) -> Option<String> {
     };
     (!detail.trim().is_empty()
         && detail.len() <= 12_000
-        && redact(&detail) == detail
         && !detail.chars().any(|ch| {
             (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
                 || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -288,7 +293,7 @@ fn claude_group(tool: &str) -> Option<Group> {
 }
 
 fn safe_rule_text(text: &str) -> bool {
-    !text.trim().is_empty() && text.len() <= 1000 && display(Some(&json!(text))).as_deref() == Some(text)
+    !text.trim().is_empty() && text.len() <= 1000 && exact(Some(&json!(text))).as_deref() == Some(text)
 }
 
 pub(super) fn claude_request(event: &Value) -> Option<Request> {

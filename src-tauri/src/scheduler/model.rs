@@ -1,6 +1,6 @@
 use super::timing::resolve;
 use crate::{
-    context::{AgentProvider as Provider, redact},
+    context::AgentProvider as Provider,
     orchestration::prompt_title,
 };
 use serde::{Deserialize, Serialize};
@@ -194,9 +194,6 @@ pub fn validate_input(input: &mut ScheduleInput) -> Result<(), String> {
     }
     if prompt.contains('\0') {
         return Err("프롬프트에 사용할 수 없는 문자가 있습니다.".into());
-    }
-    if redact(prompt) != prompt {
-        return Err("프롬프트에 비밀 값이 포함되어 있습니다.".into());
     }
     let title = input
         .title

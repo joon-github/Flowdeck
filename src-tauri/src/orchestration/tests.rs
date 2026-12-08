@@ -832,7 +832,7 @@ fn journal_recovers_an_interrupted_task_without_sending_its_request_again() {
     task.active_agent = Some(Provider::Claude);
     store::requirements(dir.path(), &task_id, 0, "첫 번째 사용자 요청", false).unwrap();
     store::requirements(dir.path(), &task_id, 0, "추가 요구사항", true).unwrap();
-    assert!(store::requirements(dir.path(), &task_id, 0, "token=sensitive-value", true).is_err());
+    store::requirements(dir.path(), &task_id, 0, "token=sensitive-value", true).unwrap();
     store::save(
         dir.path(),
         &store::Journal {
@@ -1425,6 +1425,21 @@ fn cursor_permission_uses_the_input_of_a_tool_call_with_a_multiline_id() {
     let approval = update.approval.expect("permission request");
     assert!(approval.allowed.is_some());
     assert!(approval.detail.contains("ls -la"));
+}
+
+#[test]
+fn questions_that_mention_secrets_are_still_asked() {
+    let request = approval::claude_request(&json!({
+        "type":"control_request","request_id":"ask-2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"header":"인증","question":"Authorization: Bearer abcdef123456 값을 그대로 쓸까요?",
+                "options":[{"label":"token=abcdef123456 사용"},{"label":"새로 발급"}]}]}}
+    })).unwrap();
+    let prompts = request.questions.unwrap();
+    let reply = prompts.reply(&request.wire_id, [("0".into(), vec!["token=abcdef123456 사용".into()])].into()).unwrap();
+    assert_eq!(
+        reply["response"]["response"]["updatedInput"]["answers"]["Authorization: Bearer abcdef123456 값을 그대로 쓸까요?"],
+        "token=abcdef123456 사용"
+    );
 }
 
 #[test]

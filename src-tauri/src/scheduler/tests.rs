@@ -287,8 +287,8 @@ fn input(prompt: &str) -> ScheduleInput {
 }
 
 #[test]
-fn input_rejects_secret_or_oversized_prompt() {
-    assert!(validate_input(&mut input("deploy with token=abcdef123456")).is_err());
+fn input_accepts_secret_but_rejects_oversized_prompt() {
+    assert!(validate_input(&mut input("deploy with token=abcdef123456")).is_ok());
     assert!(validate_input(&mut input(&"a".repeat(12_001))).is_err());
     assert!(validate_input(&mut input("   \n ")).is_err());
     assert!(validate_input(&mut input("bad\0prompt")).is_err());
