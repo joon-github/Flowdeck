@@ -22,22 +22,20 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn load(file: Option<PathBuf>) -> Self {
-        let mut current = file
+        let saved = file
             .as_ref()
             .and_then(|file| std::fs::read(file).ok())
-            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
-            .unwrap_or_default();
+            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok());
+        // The build's default address applies until the person saves settings of their own,
+        // so clearing the address on purpose is kept.
+        let mut current = saved.unwrap_or_else(|| Settings {
+            web: option_env!("FLOWDECK_MOBILE_WEB").and_then(|web| web_origin(web).ok()),
+            ..Settings::default()
+        });
         if current.web.as_deref().is_some_and(|web| web_origin(web).is_err()) {
             current.web = None;
         }
-        Self { file, current: Self::with_default(current) }
-    }
-
-    fn with_default(mut settings: Settings) -> Settings {
-        if settings.web.is_none() {
-            settings.web = option_env!("FLOWDECK_MOBILE_WEB").and_then(|web| web_origin(web).ok());
-        }
-        settings
+        Self { file, current }
     }
 
     pub fn get(&self) -> &Settings {

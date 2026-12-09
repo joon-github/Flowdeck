@@ -21,9 +21,21 @@ use webrtc::{
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const WAIT: Duration = Duration::from_secs(15);
 
-#[derive(Default)]
 struct Fixture {
     answers: AtomicUsize,
+    terminals: crate::mobile_companion::MobileTerminals,
+}
+
+impl Default for Fixture {
+    fn default() -> Self {
+        Self {
+            answers: AtomicUsize::new(0),
+            terminals: crate::mobile_companion::MobileTerminals::with_program(crate::terminal::CommandConfiguration {
+                command: "/bin/sh".into(),
+                args: vec!["-i".into()],
+            }),
+        }
+    }
 }
 
 impl Backend for Fixture {
@@ -49,6 +61,17 @@ impl Backend for Fixture {
     fn stop_task(&self, _request: StopTaskRequest) -> Result<(), String> {
         Ok(())
     }
+    fn terminals(&self) -> Option<&crate::mobile_companion::MobileTerminals> {
+        Some(&self.terminals)
+    }
+    fn terminal_place(&self, id: &str) -> Result<crate::mobile_companion::terminal::Place, String> {
+        Ok(crate::mobile_companion::terminal::Place {
+            id: id.into(),
+            name: "홈".into(),
+            cwd: std::env::temp_dir().canonicalize().unwrap(),
+            path_env: "/usr/bin:/bin".into(),
+        })
+    }
 }
 
 struct Mac {
@@ -59,6 +82,10 @@ struct Mac {
 }
 
 async fn mac(direct_only: bool) -> Mac {
+    mac_with(direct_only, None).await
+}
+
+async fn mac_with(direct_only: bool, on_pending: Option<OnPending>) -> Mac {
     let relay = flowdeck_relay::start(flowdeck_relay::Config {
         signal: Some("127.0.0.1:0".parse().unwrap()),
         stun_urls: vec!["stun:stun.invalid:3478".into()],
@@ -81,6 +108,8 @@ async fn mac(direct_only: bool) -> Mac {
         previews: Arc::new(Previews::new(Default::default(), access.clone(), 0)),
         backend: backend.clone(),
         log_file: None,
+        mac_name: "Test Mac".into(),
+        on_pending,
     });
     let deadline = Instant::now() + WAIT;
     while rtc.status().relay != RelayState::Online {
@@ -205,6 +234,7 @@ impl Channel {
 struct Connected {
     _connection: Box<dyn PeerConnection>,
     control: Channel,
+    terminal: Channel,
 }
 
 /// Runs the signed session handshake. `tamper` changes the offer signature to prove the Mac refuses it.
@@ -226,7 +256,7 @@ async fn session(phone: &mut Phone, mac: &Mac, device: &str, tamper: bool) -> Re
         .await
         .unwrap();
     let control = connection.create_data_channel("control", None).await.unwrap();
-    let _terminal = connection.create_data_channel("terminal", None).await.unwrap();
+    let terminal = Channel { channel: connection.create_data_channel("terminal", None).await.unwrap() };
     let offer = connection.create_offer(None).await.unwrap();
     connection.set_local_description(offer).await.unwrap();
     let offer = connection.local_description().await.unwrap().sdp;
@@ -276,7 +306,7 @@ async fn session(phone: &mut Phone, mac: &Mac, device: &str, tamper: bool) -> Re
         }
     };
     tokio::time::timeout(WAIT, opened).await.expect("DataChannel open");
-    Ok(Connected { _connection: Box::new(connection), control })
+    Ok(Connected { _connection: Box::new(connection), control, terminal })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -407,6 +437,8 @@ async fn previews_reach_the_local_proxy_through_the_relay_tunnel() {
         previews: previews.clone(),
         backend: Arc::new(Fixture::default()),
         log_file: None,
+        mac_name: "Test Mac".into(),
+        on_pending: None,
     });
     let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = local.local_addr().unwrap().port();
@@ -475,6 +507,8 @@ async fn browser_harness() {
             previews: Arc::new(Previews::new(Default::default(), access, 0)),
             backend: Arc::new(Fixture::default()),
             log_file: None,
+            mac_name: "Test Mac".into(),
+            on_pending: None,
         })
     };
     let mut rtc = launch();
@@ -501,4 +535,55 @@ async fn browser_harness() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_output_is_pushed_until_the_permission_is_turned_off() {
+    let mac = mac(false).await;
+    let mut phone = Phone::connect(&mac).await;
+    let device = phone.pair(&mac).await;
+    let connected = session(&mut phone, &mac, &device, false).await.unwrap();
+    connected.control.send(json!({"t": "resume", "run": null, "seq": 0})).await;
+    let welcome = connected.control.next().await;
+    assert_eq!(welcome["macName"], "Test Mac");
+    mac.access.lock().unwrap().set_terminal(true).unwrap();
+    let terminal = &connected.terminal;
+    let opened = terminal.request("o1", "POST", "/api/terminal/open", json!({"place": "home", "cols": 80, "rows": 24})).await;
+    assert_eq!(opened["status"], 200, "{opened}");
+    let id = opened["body"]["id"].as_str().unwrap().to_owned();
+    terminal.send(json!({"t": "watch", "id": "w1", "terminal": id, "offset": 0})).await;
+    let typed = terminal.request("i1", "POST", "/api/terminal/input", json!({"id": id, "data": "echo flow$((1+1))deck\n"})).await;
+    assert_eq!(typed["status"], 200);
+    let mut seen = String::new();
+    let deadline = Instant::now() + WAIT;
+    while !seen.contains("flow2deck") {
+        assert!(Instant::now() < deadline, "no pushed output: {seen}");
+        let frame = terminal.next().await;
+        if frame["t"] == "output" {
+            assert_eq!(frame["id"], "w1");
+            let data = frame["chunk"]["data"].as_str().unwrap_or_default();
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data).unwrap_or_else(|_| data.as_bytes().to_vec());
+            seen.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    mac.access.lock().unwrap().set_terminal(false).unwrap();
+    loop {
+        let frame = terminal.next().await;
+        if frame["t"] == "output" && frame.get("error").is_some() {
+            assert_eq!(frame["error"]["status"], 403);
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_the_mac_when_a_phone_waits_for_approval() {
+    let pending = Arc::new(Mutex::new(None));
+    let seen = pending.clone();
+    let mac = mac_with(false, Some(Arc::new(move |view: &PendingView| *seen.lock().unwrap() = Some(view.clone())))).await;
+    let mut phone = Phone::connect(&mac).await;
+    phone.pair(&mac).await;
+    let view = pending.lock().unwrap().clone().expect("the Mac was told about the waiting phone");
+    assert_eq!(view.name, "Test Phone");
+    assert_eq!(view.code.len(), 6);
 }

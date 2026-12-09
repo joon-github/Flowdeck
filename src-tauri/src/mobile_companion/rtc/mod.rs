@@ -90,6 +90,7 @@ pub struct InviteView {
 pub struct DeviceView {
     id: String,
     name: String,
+    push: bool,
     added_at: u64,
     last_seen_at: Option<u64>,
     connected: bool,
@@ -123,8 +124,12 @@ struct State {
     log: ConnectionLog,
 }
 
+pub type OnPending = Arc<dyn Fn(&PendingView) + Send + Sync>;
+
 pub struct Inner {
     identity: Arc<Identity>,
+    mac_name: String,
+    on_pending: Option<OnPending>,
     web: String,
     direct_only: bool,
     preview_relay: bool,
@@ -162,6 +167,9 @@ pub struct Start {
     pub previews: Arc<Previews>,
     pub backend: Arc<dyn Backend>,
     pub log_file: Option<PathBuf>,
+    pub mac_name: String,
+    /// Called when a phone proved it scanned the QR and waits for the person to approve it.
+    pub on_pending: Option<OnPending>,
 }
 
 impl Rtc {
@@ -169,6 +177,8 @@ impl Rtc {
         let preview_relay = !start.direct_only && start.config.tunnel.is_some() && start.config.preview_domain.is_some();
         let inner = Arc::new(Inner {
             identity: start.identity,
+            mac_name: start.mac_name,
+            on_pending: start.on_pending,
             web: start.web,
             direct_only: start.direct_only,
             preview_relay,
@@ -255,6 +265,7 @@ impl Inner {
                     DeviceView {
                         connected: session.is_some(),
                         path: session.and_then(|session| session.path()),
+                        push: device.push.is_some(),
                         id: device.id,
                         name: device.name,
                         added_at: device.added_at,
@@ -484,6 +495,11 @@ impl Inner {
             data["sig"].as_str().unwrap_or_default(),
             data["name"].as_str().unwrap_or_default(),
         );
+        let pending = invite.claim().filter(|_| result.is_ok()).map(|claim| claim.view.clone());
+        drop(state);
+        if let (Some(pending), Some(on_pending)) = (pending, &self.on_pending) {
+            on_pending(&pending);
+        }
         Some(result.unwrap_or_else(PairError::message))
     }
 
@@ -669,11 +685,21 @@ impl Inner {
                 "device": session.device_id,
                 "permissions": permissions,
                 "previewRelay": self.preview_relay,
+                "macName": self.mac_name,
             })
             .to_string(),
         ];
         frames.extend(missed.unwrap_or_default());
         frames
+    }
+
+    /// The terminal permission generation for this device, or the HTTP status and message to stop with.
+    fn terminal_epoch(&self, device: &str) -> Result<u64, (u16, &'static str)> {
+        let access = self.access.lock().unwrap();
+        if !access.allows(&super::access::Caller::Device { id: device.to_owned() }) {
+            return Err((401, "Flowdeck에 표시한 QR로 기기를 연결하세요."));
+        }
+        access.terminal_epoch().ok_or((403, "PC의 모바일 연결 창에서 휴대폰 터미널 사용을 허용하세요."))
     }
 
     fn begin_request(&self, id: &str) -> frames::Seen {

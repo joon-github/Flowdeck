@@ -164,6 +164,26 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
 .pair-code::placeholder, .answer-text::placeholder { color: var(--muted); opacity: 1; }
 .pair-qr { display: grid; gap: 12px; margin-top: 7px; }
 .pair-qr .intro { margin-top: 0; }
+.pair-name { display: grid; gap: 10px; }
+.pair-name label { font-size: .9rem; font-weight: 650; }
+.pair-name-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--terminal);
+  font-size: 1rem;
+}
+.mac-picker {
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: .8rem;
+}
 .pair-confirm {
   display: grid;
   justify-items: center;
@@ -179,7 +199,7 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
 .pair-confirm-code { font-family: var(--mono); font-size: 2rem; font-variant-numeric: tabular-nums; letter-spacing: .2em; }
 
 /* The data channel can drop while the phone sleeps or changes networks; the badge says so over any screen. */
-.rtc-mode .connection:is([data-state="connecting"], [data-state="reconnecting"], [data-state="waiting-mac"], [data-state="failed"]) {
+.rtc-mode .connection:is([data-state="connecting"], [data-state="reconnecting"], [data-state="waiting-mac"], [data-state="stalled"], [data-state="failed"]) {
   position: fixed;
   top: max(8px, env(safe-area-inset-top));
   left: 50%;
@@ -214,7 +234,7 @@ main { padding-top: clamp(24px, 7vw, 48px); padding-bottom: max(24px, env(safe-a
 .home-status[data-state="connected"] .status-dot { background: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb, var(--positive) 22%, transparent); }
 .home-status[data-state="offline"] .status-dot { background: var(--negative); }
 .home-status:is([data-state="direct"], [data-state="relay"]) .status-dot { background: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb, var(--positive) 22%, transparent); }
-.home-status:is([data-state="connecting"], [data-state="reconnecting"], [data-state="waiting-mac"]) .status-dot { background: var(--warning); }
+.home-status:is([data-state="connecting"], [data-state="reconnecting"], [data-state="waiting-mac"], [data-state="stalled"]) .status-dot { background: var(--warning); }
 .home-status[data-state="failed"] .status-dot { background: var(--negative); }
 .home-header .primary { min-height: 40px; padding-inline: 14px; border-radius: 20px; }
 

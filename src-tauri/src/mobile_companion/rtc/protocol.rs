@@ -101,6 +101,11 @@ pub fn fingerprint(sdp: &str) -> Option<String> {
     })
 }
 
+/// Compares secrets without stopping at the first difference.
+pub fn same(left: &str, right: &str) -> bool {
+    left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

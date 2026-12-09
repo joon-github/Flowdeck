@@ -69,6 +69,14 @@ impl Chunk {
     pub fn is_empty(&self) -> bool {
         self.data.is_empty() && !self.reset && self.status == Status::Running
     }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn running(&self) -> bool {
+        self.status == Status::Running
+    }
 }
 
 #[derive(Deserialize)]

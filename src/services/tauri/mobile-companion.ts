@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 export interface MobileCompanionStatus {
   running: boolean
@@ -28,6 +29,7 @@ export interface MobileConnectionSettings {
 export interface MobileRtcDevice {
   id: string
   name: string
+  push: boolean
   addedAt: number
   lastSeenAt?: number | null
   connected: boolean
@@ -67,5 +69,8 @@ export const mobileCompanionApi = {
   setDirectOnly: (directOnly: boolean) => invoke<MobileCompanionStatus>('mobile_companion_set_direct_only', { directOnly }),
   invite: () => invoke<MobileCompanionStatus>('mobile_companion_invite'),
   decide: (approve: boolean) => invoke<MobileCompanionStatus>('mobile_companion_decide', { approve }),
+  renameDevice: (id: string, name: string) => invoke<MobileCompanionStatus>('mobile_companion_rename_device', { id, name }),
+  onPending: (receive: (pending: { name: string; code: string }) => void) =>
+    listen<{ name: string; code: string }>('mobile-companion:pending', ({ payload }) => receive(payload)),
   removeDevice: (id: string) => invoke<MobileCompanionStatus>('mobile_companion_remove_device', { id }),
 }

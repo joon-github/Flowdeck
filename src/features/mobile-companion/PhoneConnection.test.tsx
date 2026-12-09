@@ -4,8 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PhoneConnection } from './PhoneConnection'
 import type { MobileCompanionStatus } from '../../services/tauri/mobile-companion'
 
-const native = vi.hoisted(() => ({ invoke: vi.fn(), copyText: vi.fn() }))
+const native = vi.hoisted(() => ({ invoke: vi.fn(), copyText: vi.fn(), listeners: new Map<string, (event: { payload: unknown }) => void>() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, isTauri: () => true }))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    native.listeners.set(name, handler)
+    return () => native.listeners.delete(name)
+  },
+}))
 vi.mock('../source-control/clipboard', () => ({ copyText: native.copyText }))
 
 const localUrl = 'http://127.0.0.1:37652'
@@ -181,7 +187,7 @@ describe('WebRTC connection', () => {
           return status = { ...status, rtc: { ...rtc, invite: { link: 'https://m.example.com/#pair=abc', expiresAt: Date.now() + 300_000 } } }
         case 'mobile_companion_decide':
           expect(args?.approve).toBe(true)
-          return status = { ...status, paired: true, rtc: { ...rtc, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: true, path: 'relay' }] } }
+          return status = { ...status, paired: true, rtc: { ...rtc, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: true, path: 'relay', push: true }] } }
         case 'mobile_companion_remove_device':
           expect(args?.id).toBe('d1')
           return status = { ...status, paired: false, rtc }
@@ -195,7 +201,18 @@ describe('WebRTC connection', () => {
     status = { ...status, rtc: { ...rtc, pending: { name: 'iPhone', code: '123456' } } }
     expect(await dialog.findByText('123 456', {}, { timeout: 3_000 })).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '승인' }))
-    expect(await dialog.findByText(/연결됨 · TURN 중계/)).toBeTruthy()
+    expect(await dialog.findByText(/연결됨 · TURN 중계 · 알림 켜짐/)).toBeTruthy()
+
+    native.invoke.mockImplementationOnce(async (command: string, args?: { id?: string; name?: string }) => {
+      expect([command, args]).toEqual(['mobile_companion_rename_device', { id: 'd1', name: '회사 iPhone' }])
+      return status = { ...status, rtc: { ...rtc, devices: [{ id: 'd1', name: '회사 iPhone', addedAt: 1, connected: true, path: 'relay', push: true }] } }
+    })
+    await user.click(dialog.getByRole('button', { name: '이름 변경' }))
+    const name = dialog.getByRole('textbox', { name: '기기 이름' })
+    await user.clear(name)
+    await user.type(name, '  회사 iPhone ')
+    await user.click(within(name.closest('form')!).getByRole('button', { name: '저장' }))
+    expect(await dialog.findByText('회사 iPhone')).toBeTruthy()
 
     await user.click(dialog.getByRole('button', { name: '제거' }))
     expect(native.invoke).not.toHaveBeenCalledWith('mobile_companion_remove_device', expect.anything())
@@ -204,14 +221,22 @@ describe('WebRTC connection', () => {
   })
 
   it('explains that previews pass through the relay and turns them off in direct-only mode', async () => {
-    serve({ ...base, paired: true, rtc: { ...rtc, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: false }] } })
+    serve({ ...base, paired: true, rtc: { ...rtc, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: false, push: false }] } })
     const { dialog } = await openConnection()
     expect(await dialog.findByText(/운영 서버가 내용을 볼 수 있습니다/)).toBeTruthy()
     cleanup()
-    serve({ ...base, paired: true, rtc: { ...rtc, directOnly: true, previewRelay: false, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: false }] } })
+    serve({ ...base, paired: true, rtc: { ...rtc, directOnly: true, previewRelay: false, devices: [{ id: 'd1', name: 'iPhone', addedAt: 1, connected: false, push: false }] } })
     const second = await openConnection()
     const preview = await second.dialog.findByRole('checkbox', { name: /개발 서버 미리보기/ })
     expect((preview as HTMLInputElement).disabled).toBe(true)
   })
-})
 
+  it('opens the connection window when a phone waits for approval', async () => {
+    serve({ ...base, rtc: { ...rtc, pending: { name: 'iPhone', code: '654321' } } })
+    render(<PhoneConnection />)
+    await vi.waitFor(() => expect(native.listeners.has('mobile-companion:pending')).toBe(true))
+    act(() => native.listeners.get('mobile-companion:pending')?.({ payload: { name: 'iPhone', code: '654321' } }))
+    const dialog = within(await screen.findByRole('dialog', { name: '모바일 연결' }))
+    expect(await dialog.findByText('654 321')).toBeTruthy()
+  })
+})

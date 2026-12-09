@@ -124,6 +124,7 @@ pub fn run() {
             mobile_companion::mobile_companion_invite,
             mobile_companion::mobile_companion_decide,
             mobile_companion::mobile_companion_remove_device,
+            mobile_companion::mobile_companion_rename_device,
             commands::agent_review::agent_review_load,
             commands::agent_review::agent_review_save,
             commands::agent_review::agent_review_renames,

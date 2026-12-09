@@ -229,7 +229,7 @@ it('goes back inside the preview and stays on its first page instead of leaving 
   expect(history.state?.previewViewer).toBe(true)
 })
 
-function openExternal(relayAvailable) {
+function openExternal(relayAvailable, secret) {
   const markup = new DOMParser().parseFromString(readFileSync(resolve(assets, 'index.html'), 'utf8'), 'text/html')
   document.body.replaceChildren(...markup.body.childNodes)
   document.getElementById('dashboard').hidden = false
@@ -237,7 +237,7 @@ function openExternal(relayAvailable) {
   window.eval(readFileSync(resolve(assets, 'preview.js'), 'utf8'))
   const api = vi.fn(async () => ({
     available: true, allowed: true,
-    servers: [{ port: 5173, name: 'web', command: 'node', url: 'https://abc.preview.test', entry: 'https://abc.preview.test/__flowdeck/enter?code=x' }],
+    servers: [{ port: 5173, name: 'web', command: 'node', url: 'https://abc.preview.test', entry: 'https://abc.preview.test/__flowdeck/enter?code=x', ...(secret && { secret }) }],
   }))
   const preview = window.FlowdeckPreview.create({ api, onUnauthorized: vi.fn(), external: () => true, relayAvailable: () => relayAvailable })
   preview.show()
@@ -250,7 +250,7 @@ it('opens relay previews in a new tab instead of the in-app frame', async () => 
   const api = openExternal(true)
   const link = await screen.findByRole('link', { name: 'web 미리보기 열기' })
   fireEvent.click(link)
-  expect(openWindow).toHaveBeenCalledWith('https://abc.preview.test/__flowdeck/enter?code=x', '_blank', 'noopener')
+  expect(openWindow).toHaveBeenCalledWith('https://abc.preview.test/__flowdeck/enter?code=x', '_blank')
   expect(document.querySelector('.viewer-frame')).toBeNull()
   expect(document.getElementById('preview-viewer').hidden).toBe(true)
   expect(api).toHaveBeenCalledWith('/api/previews')
@@ -262,4 +262,48 @@ it('says previews are unavailable when the relay has no preview domain', async (
   expect(document.getElementById('preview-unavailable').hidden).toBe(false)
   expect(document.getElementById('preview-content').hidden).toBe(true)
   expect(api).not.toHaveBeenCalled()
+})
+
+function ready(source, origin = 'https://abc.preview.test', data = { type: 'flowdeck-preview-ready' }) {
+  const event = new MessageEvent('message', { data, origin })
+  Object.defineProperty(event, 'source', { value: source })
+  window.dispatchEvent(event)
+}
+
+it('hands the entry secret only to the tab it opened, from its origin, once', async () => {
+  const tab = { postMessage: vi.fn() }
+  const openWindow = vi.fn(() => tab)
+  vi.stubGlobal('open', openWindow)
+  openExternal(true, 'c2VjcmV0LXZhbHVl')
+  fireEvent.click(await screen.findByRole('link', { name: 'web 미리보기 열기' }))
+  const [url, target, features] = openWindow.mock.calls[0]
+  expect(target).toBe('_blank')
+  expect(features).toBeUndefined()
+  expect(url).not.toContain('c2VjcmV0LXZhbHVl')
+
+  ready({ postMessage: vi.fn() })
+  ready(tab, 'https://evil.preview.test')
+  ready(tab, 'https://abc.preview.test', { type: 'other' })
+  expect(tab.postMessage).not.toHaveBeenCalled()
+
+  ready(tab)
+  expect(tab.postMessage).toHaveBeenCalledWith({ type: 'flowdeck-preview-secret', secret: 'c2VjcmV0LXZhbHVl' }, 'https://abc.preview.test')
+  ready(tab)
+  expect(tab.postMessage).toHaveBeenCalledTimes(1)
+})
+
+it('stops waiting for the preview tab after 30 seconds', async () => {
+  const tab = { postMessage: vi.fn() }
+  vi.stubGlobal('open', vi.fn(() => tab))
+  openExternal(true, 'c2VjcmV0')
+  const link = await screen.findByRole('link', { name: 'web 미리보기 열기' })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.click(link)
+    vi.advanceTimersByTime(30_000)
+    ready(tab)
+    expect(tab.postMessage).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })

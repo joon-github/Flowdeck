@@ -12,11 +12,14 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 use hyper::{Method, header};
 use serde_json::{Value, json};
-use std::sync::{
-    Arc, Mutex, Weak,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinHandle};
 use webrtc::{
     data_channel::{DataChannel, DataChannelEvent},
     peer_connection::{
@@ -49,6 +52,7 @@ pub struct Session {
     was_connected: AtomicBool,
     closed: AtomicBool,
     in_flight: AtomicUsize,
+    watches: Mutex<HashMap<String, (String, JoinHandle<()>)>>,
 }
 
 impl Session {
@@ -72,6 +76,7 @@ impl Session {
             was_connected: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             in_flight: AtomicUsize::new(0),
+            watches: Mutex::default(),
         }
     }
 
@@ -212,6 +217,9 @@ impl Session {
         }
         self.connected.store(false, Ordering::SeqCst);
         self.control.lock().unwrap().take();
+        for (_, (_, watch)) in self.watches.lock().unwrap().drain() {
+            watch.abort();
+        }
         if let Some(connection) = self.connection.lock().unwrap().take() {
             tokio::spawn(async move {
                 let _ = connection.close().await;
@@ -292,6 +300,30 @@ impl Session {
                     inner.path_reported(self);
                 }
             }
+            ("terminal", Some("watch")) => {
+                let valid = |value: &str| !value.is_empty() && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+                let (Some(id), Some(terminal), Some(offset)) = (
+                    frame["id"].as_str().filter(|id| valid(id)),
+                    frame["terminal"].as_str().filter(|terminal| valid(terminal)),
+                    frame["offset"].as_u64(),
+                ) else {
+                    return;
+                };
+                let task = tokio::spawn(watch(inner, self.device_id.clone(), id.to_owned(), terminal.to_owned(), offset, reply.clone()));
+                if let Some((_, previous)) = self.watches.lock().unwrap().insert(terminal.to_owned(), (id.to_owned(), task)) {
+                    previous.abort();
+                }
+            }
+            ("terminal", Some("unwatch")) => {
+                let id = frame["id"].as_str().unwrap_or_default();
+                self.watches.lock().unwrap().retain(|_, (watching, task)| {
+                    let keep = watching != id;
+                    if !keep {
+                        task.abort();
+                    }
+                    keep
+                });
+            }
             (_, Some("req")) => {
                 if self.in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
                     self.in_flight.fetch_sub(1, Ordering::SeqCst);
@@ -371,6 +403,41 @@ impl Session {
             inner.finish_request(&key, reply.clone());
         }
         Some((reply, path == "/api/disconnect" && status == 200))
+    }
+}
+
+/// Pushes a terminal's output as it arrives, rechecking the permission at least every second.
+async fn watch(inner: Arc<Inner>, device: String, id: String, terminal: String, mut offset: u64, reply: mpsc::UnboundedSender<String>) {
+    loop {
+        let epoch = match inner.terminal_epoch(&device) {
+            Ok(epoch) => epoch,
+            Err((status, message)) => {
+                let _ = reply.send(json!({"t": "output", "id": id, "error": {"status": status, "message": message}}).to_string());
+                return;
+            }
+        };
+        let Some(terminals) = inner.backend.terminals() else {
+            return;
+        };
+        let (chunk, mut updates) = match terminals.read(epoch, &terminal, offset) {
+            Ok(read) => read,
+            Err(message) => {
+                let _ = reply.send(json!({"t": "output", "id": id, "error": {"status": 409, "message": message}}).to_string());
+                return;
+            }
+        };
+        if !chunk.is_empty() {
+            offset = chunk.offset();
+            let running = chunk.running();
+            if reply.send(json!({"t": "output", "id": id, "chunk": chunk}).to_string()).is_err() || !running {
+                return;
+            }
+            continue;
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), updates.changed()).await;
+        if reply.is_closed() {
+            return;
+        }
     }
 }
 

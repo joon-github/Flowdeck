@@ -91,17 +91,17 @@ fn paired_previews() -> (Arc<Previews>, Arc<Mutex<Access>>) {
 #[test]
 fn entry_codes_work_once_for_their_own_preview() {
     let (previews, _) = paired_previews();
-    let entry = previews.entry(5173, "https://mac.example.ts.net:15173");
+    let entry = previews.entry(5173, "https://mac.example.ts.net:15173", false).0;
     let code = entry.rsplit_once("code=").unwrap().1.to_owned();
     assert!(entry.starts_with(&format!("https://mac.example.ts.net:15173{ENTER_PATH}?code=")));
-    assert!(!previews.redeem(3000, &code), "not for another preview");
-    let newer = previews.entry(5173, "https://mac.example.ts.net:15173");
-    assert!(previews.redeem(5173, &code), "a link issued earlier still works while the phone opens it");
-    assert!(!previews.redeem(5173, &code), "single use");
+    assert!(!previews.redeem(3000, &code, None), "not for another preview");
+    let newer = previews.entry(5173, "https://mac.example.ts.net:15173", false).0;
+    assert!(previews.redeem(5173, &code, None), "a link issued earlier still works while the phone opens it");
+    assert!(!previews.redeem(5173, &code, None), "single use");
     let newer = newer.rsplit_once("code=").unwrap().1.to_owned();
-    assert!(previews.redeem(5173, &newer));
+    assert!(previews.redeem(5173, &newer, None));
     for _ in 0..MAX_CODES + 5 {
-        previews.entry(5173, "https://mac.example.ts.net:15173");
+        previews.entry(5173, "https://mac.example.ts.net:15173", false);
     }
     assert_eq!(previews.codes.lock().unwrap().len(), MAX_CODES, "outstanding codes are capped");
 }
@@ -176,11 +176,11 @@ async fn proxies_the_paired_phone_to_the_dev_server_including_websockets() {
     let blocked = request(proxy_port, format!("GET / HTTP/1.1\r\n{identity}Connection: close\r\n\r\n")).await;
     assert!(blocked.starts_with("HTTP/1.1 403"), "{blocked}");
 
-    let entry = previews.entry(port, "https://mac.example.ts.net:15173");
+    let entry = previews.entry(port, "https://mac.example.ts.net:15173", false).0;
     let path = &entry["https://mac.example.ts.net:15173".len()..];
     let stranger = request(proxy_port, format!("GET {path} HTTP/1.1\r\nHost: x\r\nTailscale-User-Login: other@example.com\r\nConnection: close\r\n\r\n")).await;
     assert!(stranger.starts_with("HTTP/1.1 403"), "another Tailscale user cannot redeem the code: {stranger}");
-    let entry = previews.entry(port, "https://mac.example.ts.net:15173");
+    let entry = previews.entry(port, "https://mac.example.ts.net:15173", false).0;
     let path = &entry["https://mac.example.ts.net:15173".len()..];
     let entered = request(proxy_port, format!("GET {path} HTTP/1.1\r\n{identity}Connection: close\r\n\r\n")).await;
     assert!(entered.starts_with("HTTP/1.1 303"), "{entered}");
@@ -201,7 +201,7 @@ async fn proxies_the_paired_phone_to_the_dev_server_including_websockets() {
         ("https%3A%2F%2Fevil.example%2F", "/"),
         ("%2F%5Cevil.example", "/"),
     ] {
-        let entry = previews.entry(port, "https://mac.example.ts.net:15173");
+        let entry = previews.entry(port, "https://mac.example.ts.net:15173", false).0;
         let path = &entry["https://mac.example.ts.net:15173".len()..];
         let landed = request(proxy_port, format!("GET {path}&next={next} HTTP/1.1\r\n{identity}Cookie: {cookie}\r\nConnection: close\r\n\r\n")).await;
         assert!(landed.contains(&format!("location: {landing}\r\n")), "{next}: {landed}");
@@ -287,4 +287,76 @@ async fn stops_the_listed_web_server_but_never_flowdeck_itself() {
     });
     let refused = previews.stop(own_port).await.unwrap_err();
     assert!(refused.contains("Flowdeck"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_relayed_preview_admits_only_the_tab_holding_the_secret() {
+    let (previews, access) = paired_previews();
+    access.lock().unwrap().set_web(Some("https://m.example.com".into()));
+    let dev = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = dev.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = dev.accept().await else { return };
+            tokio::spawn(async move {
+                let mut buffer = [0; 2048];
+                let _ = socket.read(&mut buffer).await;
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\napp").await;
+            });
+        }
+    });
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy_port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(proxy(listener, Arc::downgrade(&previews), port, IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    let (tunnel, tunnel_task) = crate::mobile_companion::rtc::tunnel::Tunnel::start(
+        "ws://127.0.0.1:9/tunnel".into(),
+        "preview.test".into(),
+        Arc::new(crate::mobile_companion::rtc::Identity::ephemeral()),
+    );
+    tunnel_task.abort();
+    let url = "https://abc.preview.test";
+    previews.open.lock().unwrap().insert(port, Open {
+        url: url.into(),
+        address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        command: "node".into(),
+        name: "web".into(),
+        _serve: None,
+        relay: Some((tunnel, "abc".into())),
+        proxy: task,
+    });
+    let host = "Host: abc.preview.test\r\n";
+    let (entry, secret) = previews.entry(port, url, true);
+    let secret = secret.unwrap();
+    assert!(!entry.contains(&secret), "the secret never travels in the link");
+    let code = entry.rsplit_once("code=").unwrap().1.to_owned();
+    let path = &entry[url.len()..];
+
+    let page = request(proxy_port, format!("GET {path} HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(!page.contains("set-cookie"), "opening the link alone signs nobody in: {page}");
+    assert!(page.contains("data-web=\"https://m.example.com\"") && page.contains(ENTER_SCRIPT));
+    let script = request(proxy_port, format!("GET {ENTER_SCRIPT} HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).await;
+    assert!(script.contains("flowdeck-preview-ready") && script.contains("window.opener = null"));
+
+    let post = |body: String| request(proxy_port, format!(
+        "POST {ENTER_PATH} HTTP/1.1\r\n{host}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    let wrong = post(format!(r#"{{"code":"{code}","secret":"nope"}}"#)).await;
+    assert!(wrong.starts_with("HTTP/1.1 403"), "{wrong}");
+    let (entry, secret) = previews.entry(port, url, true);
+    let code = entry.rsplit_once("code=").unwrap().1.to_owned();
+    let missing = request(proxy_port, format!("GET {} HTTP/1.1\r\n{host}Connection: close\r\n\r\n", &entry[url.len()..])).await;
+    assert!(!missing.contains("set-cookie"), "the GET link without the secret never redeems");
+    let entered = post(format!(r#"{{"code":"{code}","secret":"{}","next":"/admin"}}"#, secret.as_ref().unwrap())).await;
+    assert!(entered.starts_with("HTTP/1.1 200"), "{entered}");
+    assert!(entered.contains(r#"{"next":"/admin"}"#));
+    let cookie = entered.lines().find_map(|line| line.strip_prefix("set-cookie: ")).and_then(|value| value.split(';').next()).unwrap().to_owned();
+    let again = post(format!(r#"{{"code":"{code}","secret":"{}"}}"#, secret.unwrap())).await;
+    assert!(again.starts_with("HTTP/1.1 403"), "single use: {again}");
+
+    let blocked = request(proxy_port, format!("GET / HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).await;
+    assert!(blocked.starts_with("HTTP/1.1 403"), "{blocked}");
+    let app = request(proxy_port, format!("GET / HTTP/1.1\r\n{host}Cookie: {cookie}\r\nConnection: close\r\n\r\n")).await;
+    assert!(app.starts_with("HTTP/1.1 200") && app.ends_with("app"), "{app}");
 }

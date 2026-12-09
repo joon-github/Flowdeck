@@ -8,6 +8,7 @@
   // Entry codes last two minutes; the new-tab link gets a fresh one before that.
   const ENTRY_REFRESH_MS = 90_000
   const DRAG_THRESHOLD = 6
+  const SECRET_WAIT_MS = 30_000
   const FRAME_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads'
 
   function readJson(storage, key) {
@@ -45,6 +46,27 @@
     } catch {
       return ''
     }
+  }
+
+  // The relay's entry page asks its opener for the secret, so a copied entry link alone cannot sign in.
+  function handOver(tab, entry, secret) {
+    let origin
+    try {
+      origin = new URL(entry).origin
+    } catch {
+      return
+    }
+    const finish = () => {
+      removeEventListener('message', receive)
+      clearTimeout(timer)
+    }
+    const receive = (event) => {
+      if (event.source !== tab || event.origin !== origin || event.data?.type !== 'flowdeck-preview-ready') return
+      finish()
+      tab.postMessage({ type: 'flowdeck-preview-secret', secret }, origin)
+    }
+    addEventListener('message', receive)
+    const timer = setTimeout(finish, SECRET_WAIT_MS)
   }
 
   function create({
@@ -131,7 +153,8 @@
         link.addEventListener('click', (event) => {
           event.preventDefault()
           if (external()) {
-            window.open(link.href, '_blank', 'noopener')
+            const tab = window.open(link.href, '_blank')
+            if (tab && typeof server.secret === 'string') handOver(tab, link.href, server.secret)
             setTimeout(() => void load(), 800)
           } else if (current?.port === server.port && frame) expand()
           else openViewer(server, link.href)

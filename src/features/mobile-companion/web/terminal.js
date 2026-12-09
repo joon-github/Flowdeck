@@ -26,7 +26,7 @@
     signal?.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
   })
 
-  function create({ api, onUnauthorized }) {
+  function create({ api, onUnauthorized, canWatch = () => false, watch }) {
     const byId = (id) => document.getElementById(id)
     const tabs = byId('terminal-tabs')
     const newButton = byId('terminal-new')
@@ -279,31 +279,60 @@
       void follow(id)
     }
 
+    function applyChunk(chunk) {
+      setError('')
+      if (chunk.reset) term?.reset()
+      if (chunk.data) term?.write(decode(chunk.data))
+      offset = chunk.offset
+      const session = current()
+      if (session && (session.status !== chunk.status || session.title !== chunk.title)) {
+        Object.assign(session, { status: chunk.status, title: chunk.title })
+        renderTabs()
+      }
+      if (chunk.status === 'running') return true
+      endedText.textContent = chunk.status === 'exited'
+        ? `셸이 종료되었습니다. 종료 코드 ${chunk.code ?? 0}`
+        : chunk.message || '셸 연결이 끊어졌습니다.'
+      ended.hidden = false
+      keyBar.hidden = true
+      return false
+    }
+
+    // Over WebRTC the Mac pushes output; the watch settles when the shell ends, fails or is stopped.
+    function stream(id, signal) {
+      return new Promise((resolve) => {
+        let stop
+        const finish = (result) => {
+          signal.removeEventListener('abort', aborted)
+          stop?.()
+          resolve(result)
+        }
+        const aborted = () => finish({})
+        signal.addEventListener('abort', aborted, { once: true })
+        stop = watch(id, offset, {
+          onChunk: (chunk) => {
+            if (signal.aborted || id !== activeId) return
+            if (!applyChunk(chunk)) finish({})
+          },
+          onError: (reason) => finish({ reason }),
+        })
+      })
+    }
+
     async function follow(id) {
       const controller = new AbortController()
       poll = controller
       while (!controller.signal.aborted && visible && id === activeId) {
         try {
+          if (canWatch()) {
+            const { reason } = await stream(id, controller.signal)
+            if (reason) throw reason
+            return
+          }
           const query = new URLSearchParams({ id, offset: String(offset) })
           const chunk = await api(`/api/terminal/output?${query}`, undefined, controller.signal)
           if (controller.signal.aborted || id !== activeId) return
-          setError('')
-          if (chunk.reset) term?.reset()
-          if (chunk.data) term?.write(decode(chunk.data))
-          offset = chunk.offset
-          const session = current()
-          if (session && (session.status !== chunk.status || session.title !== chunk.title)) {
-            Object.assign(session, { status: chunk.status, title: chunk.title })
-            renderTabs()
-          }
-          if (chunk.status !== 'running') {
-            endedText.textContent = chunk.status === 'exited'
-              ? `셸이 종료되었습니다. 종료 코드 ${chunk.code ?? 0}`
-              : chunk.message || '셸 연결이 끊어졌습니다.'
-            ended.hidden = false
-            keyBar.hidden = true
-            return
-          }
+          if (!applyChunk(chunk)) return
         } catch (reason) {
           if (controller.signal.aborted) return
           if (reason.status === 409) {

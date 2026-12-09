@@ -10,6 +10,9 @@
   const pairError = byId('pair-error')
   const pairButton = pairForm.querySelector('button')
   const dashboard = byId('dashboard')
+  const macPicker = byId('mac-picker')
+  const pairNameForm = byId('pair-name-form')
+  const pairName = byId('pair-name')
   const refreshButton = byId('refresh')
   const disconnectButton = byId('disconnect')
   const requestList = byId('requests')
@@ -60,7 +63,12 @@
   const messageEntries = new WeakMap()
   const viewer = byId('image-viewer')
   const viewerImage = byId('image-viewer-image')
-  const terminal = window.FlowdeckTerminal?.create({ api, onUnauthorized: () => sessionExpired() })
+  const terminal = window.FlowdeckTerminal?.create({
+    api,
+    onUnauthorized: () => sessionExpired(),
+    canWatch: () => Boolean(rtc),
+    watch: (...args) => rtc.watch(...args),
+  })
   const git = window.FlowdeckGit?.create({ api, onUnauthorized: () => sessionExpired() })
   const gitView = byId('git-view')
   const push = window.FlowdeckPush?.create({ api, onUnauthorized: () => sessionExpired() })
@@ -80,6 +88,7 @@
   const rtcLabels = new Map([
     ['idle', 'Mac 확인 중'], ['connecting', 'Mac 연결 중'], ['direct', '직접 연결'], ['relay', 'TURN 중계'],
     ['reconnecting', '재연결 중'], ['waiting-mac', 'Mac 연결 대기'], ['failed', '연결 실패'], ['unpaired', '연결되지 않음'],
+    ['stalled', 'Mac 응답 없음'],
   ])
   const attachmentTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
   const attachmentUrls = new Map()
@@ -242,11 +251,41 @@
 
   const rtcNotices = new Map([
     ['waiting-mac', 'Mac의 Flowdeck이 꺼져 있거나 모바일 연결이 중지되어 있습니다. Mac이 다시 연결되면 자동으로 이어집니다.'],
+    ['stalled', 'Mac이 잠자기 상태이거나 네트워크가 끊겼을 수 있습니다. Mac을 깨우면 자동으로 다시 연결합니다.'],
     ['failed', 'Mac과 직접 연결할 경로를 찾지 못했습니다. 같은 네트워크에 연결하거나 Mac의 모바일 연결 설정에서 중계 사용을 허용하세요.'],
   ])
 
+  let stallTimer
+  let stalled = false
+  const settling = (state) => state === 'connecting' || state === 'reconnecting'
+
+  // Signaling reaches the Mac but its peer connection never comes up, as when the Mac sleeps.
+  function watchStall(state) {
+    if (!settling(state)) {
+      clearTimeout(stallTimer)
+      stallTimer = undefined
+      stalled = false
+      return
+    }
+    if (stallTimer || stalled) return
+    const check = () => {
+      stallTimer = undefined
+      if (!settling(rtc.state())) return
+      if (!rtc.macOnline()) {
+        stallTimer = setTimeout(check, 5000)
+        return
+      }
+      stalled = true
+      renderRtcState()
+    }
+    stallTimer = setTimeout(check, 20_000)
+  }
+
   function renderRtcState(state = rtc.state()) {
+    watchStall(state)
+    if (stalled) state = 'stalled'
     setConnection(state, rtcLabels.get(state) ?? rtcLabels.get('idle'))
+    renderMacPicker()
     renderChecked()
     if (!pairing.hidden) return
     if (rtcNotices.has(state)) setMessage(notice, rtcNotices.get(state))
@@ -263,8 +302,8 @@
   const requestKey = (request) => JSON.stringify([request.repositoryId, request.taskId, request.id])
   const usesDesktop = (request) => request.desktopOnly || request.questions?.some((question) => question.secret)
 
-  function showPairing(message = '') {
-    const wasConnected = !dashboard.hidden
+  // Drops everything learned from the current Mac; pairing and switching Macs both start here.
+  function resetSession() {
     session += 1
     currentOverview = { tasks: [], requests: [] }
     deletedChatKeys.clear()
@@ -301,14 +340,19 @@
     promptAgent.value = ''
     setMessage(promptError, '')
     renderComposer()
+    checkedAt = null
+    setMessage(lastUpdated, '')
+  }
+
+  function showPairing(message = '') {
+    const wasConnected = !dashboard.hidden
+    resetSession()
     dashboard.hidden = true
     pairing.hidden = false
     pairCode.value = linkedCode ?? ''
     linkedCode = null
     setMessage(pairError, '')
     setMessage(notice, message)
-    checkedAt = null
-    setMessage(lastUpdated, '')
     setConnection('unpaired', '연결되지 않음')
     byId('pair-intro').hidden = Boolean(rtc)
     pairForm.hidden = Boolean(rtc)
@@ -322,12 +366,46 @@
       showPairing('PC 연결이 만료되었습니다. 새 연결 코드를 입력하세요.')
       return
     }
-    if (rtc.state() !== 'unpaired') void rtc.forget()
-    showPairing('Mac 연결이 해제되었습니다. 모바일 연결 QR을 다시 스캔하세요.')
+    const message = 'Mac 연결이 해제되었습니다. 모바일 연결 QR을 다시 스캔하세요.'
+    if (rtc.state() === 'unpaired') showPairing(message)
+    else void rtc.forget().then(() => leaveMac(message))
+  }
+
+  const macLabel = (mac) => mac.macName || `Mac (${mac.macId.slice(0, 6)})`
+
+  function renderMacPicker() {
+    const list = rtc?.macs() ?? []
+    const selected = rtc?.registration()?.macId ?? ''
+    macPicker.hidden = list.length < 2
+    const key = JSON.stringify([list, selected])
+    if (macPicker.dataset.key === key) return
+    macPicker.dataset.key = key
+    macPicker.replaceChildren(...list.map((mac) => new Option(macLabel(mac), mac.macId)))
+    macPicker.value = selected
+  }
+
+  async function switchMac(macId, message = '') {
+    resetSession()
+    previewRelay = true
+    setMessage(notice, message)
+    if (!(await rtc.start(macId))) {
+      showPairing(message)
+      return
+    }
+    renderMacPicker()
+    await overviewPromise?.catch(() => {})
+    await refresh()
+  }
+
+  // After one Mac's registration is gone, another registered Mac takes over if there is one.
+  async function leaveMac(message = '') {
+    if (rtc.macs().length) await switchMac(undefined, message)
+    else showPairing(message)
   }
 
   function showPairStep(step, text = '') {
     byId('pair-guide').hidden = step !== 'guide' && step !== 'error'
+    pairNameForm.hidden = step !== 'name'
     byId('pair-confirm').hidden = step !== 'code'
     setMessage(byId('pair-status'), step === 'status' ? text : '')
     setMessage(byId('pair-qr-error'), step === 'error' ? text : '')
@@ -1806,6 +1884,15 @@
     }
   })
 
+  async function disconnected() {
+    if (!rtc) {
+      showPairing()
+      return
+    }
+    await rtc.forget()
+    await leaveMac()
+  }
+
   pairCode.addEventListener('input', () => setMessage(pairError, ''))
   refreshButton.addEventListener('click', () => { void refresh() })
   disconnectButton.addEventListener('click', async () => {
@@ -1815,13 +1902,10 @@
     setMessage(notice, '')
     try {
       await api('/api/disconnect', {})
-      await rtc?.forget()
-      showPairing()
+      await disconnected()
     } catch (reason) {
-      if (reason.status === 401) {
-        await rtc?.forget()
-        showPairing()
-      } else setMessage(notice, reason.message)
+      if (reason.status === 401) await disconnected()
+      else setMessage(notice, reason.message)
     } finally {
       disconnectButton.disabled = false
       refreshButton.disabled = false
@@ -1901,12 +1985,41 @@
     void push?.sync()
   }
 
+  let nameRequest = null
+  pairNameForm.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const answer = nameRequest
+    nameRequest = null
+    answer?.(window.FlowdeckRtc.cleanName(pairName.value) || window.FlowdeckRtc.guessName())
+  })
+  byId('pair-name-cancel').addEventListener('click', () => {
+    const answer = nameRequest
+    nameRequest = null
+    answer?.(null)
+  })
+  macPicker.addEventListener('change', () => {
+    if (macPicker.value && macPicker.value !== rtc?.registration()?.macId) void switchMac(macPicker.value)
+  })
+
+  function askDeviceName() {
+    showPairStep('name')
+    pairName.value = window.FlowdeckRtc.guessName()
+    byId('pair-name-cancel').hidden = !rtc.macs().length
+    return new Promise((resolve) => { nameRequest = resolve })
+  }
+
   async function pairWithMac(link) {
     showPairing()
+    const name = await askDeviceName()
+    if (name === null) {
+      await connectRegistered()
+      return
+    }
     showPairStep('status', 'Mac에 연결하는 중…')
     setConnection('connecting', 'Mac 연결 중')
     try {
       await rtc.pair(link, {
+        name,
         onCode: (code) => showPairStep('code', code),
         onStatus: (status) => {
           if (status === 'waiting-mac') showPairStep('status', 'Mac의 Flowdeck이 모바일 연결을 켜기를 기다리는 중…')
@@ -1915,7 +2028,7 @@
     } catch (reason) {
       showPairStep('error', reason.message)
       setConnection('unpaired', '연결되지 않음')
-      if (rtc.registration()) await connectRegistered()
+      if (rtc.macs().length) await connectRegistered()
       return
     }
     showPairStep('status', '연결했습니다. Mac 정보를 불러오는 중…')
@@ -1957,13 +2070,15 @@
         view?.show()
       }
     })
-    rtc.on('unpaired', (reason) => showPairing(reason === 'revoked'
-      ? '이 휴대폰의 연결이 Mac에서 해제되었습니다. 모바일 연결 QR을 다시 스캔하세요.'
-      : 'Mac에서 이 휴대폰의 등록 정보를 찾지 못했습니다. 모바일 연결 QR을 다시 스캔하세요.'))
+    rtc.on('unpaired', (reason) => void leaveMac(reason === 'revoked'
+      ? '이 휴대폰의 연결이 Mac에서 해제되었습니다. 다시 연결하려면 모바일 연결 QR을 스캔하세요.'
+      : 'Mac에서 이 휴대폰의 등록 정보를 찾지 못했습니다. 다시 연결하려면 모바일 연결 QR을 스캔하세요.'))
+    rtc.on('macs', renderMacPicker)
     addEventListener('online', () => rtc.wake('online'))
     renderRtcState()
     const link = pairLink
     pairLink = null
+    await rtc.loadMacs()
     if (link) await pairWithMac(link)
     else await connectRegistered()
   }

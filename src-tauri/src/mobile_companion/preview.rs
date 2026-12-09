@@ -69,6 +69,16 @@ pub struct ServerView {
     /// Signs the phone in to the preview; single use and short-lived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+    /// Relayed previews only: what the phone hands the entry tab by `postMessage`, never in a URL,
+    /// so the link alone does not admit another browser.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+struct Code {
+    port: u16,
+    issued: Instant,
+    secret: Option<String>,
 }
 
 struct Open {
@@ -96,7 +106,7 @@ pub struct Previews {
     /// Ports of Flowdeck's own servers, which are never offered as previews.
     own: Mutex<Vec<u16>>,
     open: Mutex<HashMap<u16, Open>>,
-    codes: Mutex<HashMap<String, (u16, Instant)>>,
+    codes: Mutex<HashMap<String, Code>>,
     opening: tokio::sync::Mutex<()>,
     /// While set, previews are published through the relay for WebRTC phones instead of Tailscale.
     relay: Mutex<Option<Arc<Tunnel>>>,
@@ -157,7 +167,7 @@ impl Previews {
 
     pub fn close(&self, port: u16) {
         self.open.lock().unwrap().remove(&port);
-        self.codes.lock().unwrap().retain(|_, (code_port, _)| *code_port != port);
+        self.codes.lock().unwrap().retain(|_, code| code.port != port);
     }
 
     /// The servers the phone may open, with the ones already open first.
@@ -185,12 +195,16 @@ impl Previews {
         let open = self.open.lock().unwrap();
         let mut views: Vec<ServerView> = open
             .iter()
-            .map(|(port, preview)| ServerView {
-                port: *port,
-                name: preview.name.clone(),
-                command: preview.command.clone(),
-                url: Some(preview.url.clone()),
-                entry: Some(self.entry(*port, &preview.url)),
+            .map(|(port, preview)| {
+                let (entry, secret) = self.entry(*port, &preview.url, preview.relay.is_some());
+                ServerView {
+                    port: *port,
+                    name: preview.name.clone(),
+                    command: preview.command.clone(),
+                    url: Some(preview.url.clone()),
+                    entry: Some(entry),
+                    secret,
+                }
             })
             .collect();
         views.sort_by_key(|view| view.port);
@@ -206,6 +220,7 @@ impl Previews {
                     command: server.command,
                     url: None,
                     entry: None,
+                    secret: None,
                 }),
         );
         views
@@ -213,24 +228,32 @@ impl Previews {
 
     // Codes stay valid for their whole lifetime even after the list issues newer ones:
     // the phone may still be opening the window for an earlier link.
-    fn entry(&self, port: u16, url: &str) -> String {
+    fn entry(&self, port: u16, url: &str, relayed: bool) -> (String, Option<String>) {
         let code = Uuid::new_v4().simple().to_string();
+        let secret = relayed.then(|| super::rtc::protocol::b64u(&super::rtc::protocol::random_bytes::<32>()));
         let mut codes = self.codes.lock().unwrap();
         let now = Instant::now();
-        codes.retain(|_, (_, issued)| now.duration_since(*issued) < CODE_TTL);
+        codes.retain(|_, code| now.duration_since(code.issued) < CODE_TTL);
         while codes.len() >= MAX_CODES {
-            let oldest = codes.iter().min_by_key(|(_, (_, issued))| *issued).map(|(code, _)| code.clone());
+            let oldest = codes.iter().min_by_key(|(_, code)| code.issued).map(|(code, _)| code.clone());
             codes.remove(&oldest.expect("codes is not empty"));
         }
-        codes.insert(code.clone(), (port, now));
-        format!("{url}{ENTER_PATH}?code={code}")
+        codes.insert(code.clone(), Code { port, issued: now, secret: secret.clone() });
+        (format!("{url}{ENTER_PATH}?code={code}"), secret)
     }
 
-    fn redeem(&self, port: u16, code: &str) -> bool {
+    /// A relayed code also needs the secret the phone passed to the entry tab.
+    fn redeem(&self, port: u16, code: &str, secret: Option<&str>) -> bool {
         let mut codes = self.codes.lock().unwrap();
-        let valid = codes
-            .get(code)
-            .is_some_and(|(code_port, issued)| *code_port == port && issued.elapsed() < CODE_TTL);
+        let valid = codes.get(code).is_some_and(|known| {
+            known.port == port
+                && known.issued.elapsed() < CODE_TTL
+                && match (&known.secret, secret) {
+                    (None, _) => true,
+                    (Some(expected), Some(given)) => super::rtc::protocol::same(expected, given),
+                    (Some(_), None) => false,
+                }
+        });
         if valid {
             codes.remove(code);
         }
@@ -244,12 +267,14 @@ impl Previews {
             return Err("Mac에서 휴대폰 미리보기를 허용하세요.".into());
         }
         if let Some(preview) = self.open.lock().unwrap().get(&port) {
+            let (entry, secret) = self.entry(port, &preview.url, preview.relay.is_some());
             return Ok(ServerView {
                 port,
                 name: preview.name.clone(),
                 command: preview.command.clone(),
                 url: Some(preview.url.clone()),
-                entry: Some(self.entry(port, &preview.url)),
+                entry: Some(entry),
+                secret,
             });
         }
         if self.open.lock().unwrap().len() >= MAX_OPEN {
@@ -300,9 +325,9 @@ impl Previews {
             relay,
             proxy,
         };
-        let entry = self.entry(port, &url);
+        let (entry, secret) = self.entry(port, &url, preview.relay.is_some());
         self.open.lock().unwrap().insert(port, preview);
-        Ok(ServerView { port, name, command: server.command, url: Some(url), entry: Some(entry) })
+        Ok(ServerView { port, name, command: server.command, url: Some(url), entry: Some(entry), secret })
     }
 
     /// Ends the web server the phone's list shows on `port`, closing its preview. Only the
@@ -578,6 +603,131 @@ async fn proxy(listener: TcpListener, previews: std::sync::Weak<Previews>, port:
     }
 }
 
+const ENTER_SCRIPT: &str = "/__flowdeck/enter.js";
+
+fn set_cookie(response: &mut Response<ProxyBody>, token: &str) {
+    let value = format!("{COOKIE}={token}; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=Lax");
+    if let Ok(value) = HeaderValue::from_str(&value) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn with_policy(mut response: Response<ProxyBody>, policy: &'static str) -> Response<ProxyBody> {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    response
+}
+
+/// Waits for the Flowdeck tab that opened it to hand over the entry secret; a copied link opened
+/// anywhere else has no such tab and stops here.
+fn entry_page(web: &str, code: &str, next: &str) -> Response<ProxyBody> {
+    let html = format!(
+        "<!doctype html><html lang=ko data-web=\"{}\" data-code=\"{}\" data-next=\"{}\"><meta charset=utf-8>\
+         <meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=color-scheme content=\"dark light\">\
+         <title>Flowdeck 미리보기</title><body style=\"margin:0;min-height:100vh;display:grid;place-items:center;\
+         font:16px/1.6 -apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo',sans-serif\">\
+         <p id=status style=\"max-width:420px;padding:28px\">미리보기를 여는 중입니다…</p>\
+         <script src=\"{ENTER_SCRIPT}\"></script>",
+        escape(web),
+        escape(code),
+        escape(next)
+    );
+    let mut response = Response::new(Full::new(Bytes::from(html)).map_err(|never| match never {}).boxed());
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    with_policy(response, "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+}
+
+fn script() -> Response<ProxyBody> {
+    const SCRIPT: &str = r#"(() => {
+  'use strict'
+  const { web, code, next } = document.documentElement.dataset
+  const status = document.getElementById('status')
+  const opener = window.opener
+  if (!opener) {
+    status.textContent = 'Flowdeck 앱의 미리보기에서 다시 여세요.'
+    return
+  }
+  const timer = setTimeout(() => { status.textContent = '미리보기 링크가 만료되었습니다. Flowdeck 앱의 미리보기에서 다시 여세요.' }, 30000)
+  window.addEventListener('message', async (event) => {
+    if (event.origin !== web || event.source !== opener || event.data?.type !== 'flowdeck-preview-secret') return
+    clearTimeout(timer)
+    const response = await fetch('/__flowdeck/enter', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, secret: String(event.data.secret), next }),
+    }).catch(() => null)
+    const data = await response?.json().catch(() => null)
+    if (!response?.ok || typeof data?.next !== 'string') {
+      status.textContent = data?.error || '미리보기 링크가 만료되었습니다. Flowdeck 앱의 미리보기에서 다시 여세요.'
+      return
+    }
+    window.opener = null
+    location.replace(data.next)
+  })
+  opener.postMessage({ type: 'flowdeck-preview-ready' }, web)
+})()
+"#;
+    let mut response = Response::new(Full::new(Bytes::from_static(SCRIPT.as_bytes())).map_err(|never| match never {}).boxed());
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
+    with_policy(response, "default-src 'none'")
+}
+
+fn json_reply(status: StatusCode, body: serde_json::Value) -> Response<ProxyBody> {
+    let mut response = Response::new(Full::new(Bytes::from(body.to_string())).map_err(|never| match never {}).boxed());
+    *response.status_mut() = status;
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    with_policy(response, "default-src 'none'")
+}
+
+async fn enter(request: Request<Incoming>, previews: &Previews, port: u16) -> Response<ProxyBody> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {
+        code: String,
+        secret: String,
+        next: Option<String>,
+    }
+    let expired = || json_reply(StatusCode::FORBIDDEN, serde_json::json!({"error": "미리보기 링크가 만료되었습니다. Flowdeck 앱의 미리보기에서 다시 여세요."}));
+    let json = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if !json {
+        return expired();
+    }
+    let body = timeout(Duration::from_secs(5), http_body_util::Limited::new(request.into_body(), 4096).collect()).await;
+    let Some(entry) = body
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|body| serde_json::from_slice::<Entry>(&body.to_bytes()).ok())
+    else {
+        return expired();
+    };
+    let next = entry.next.filter(|next| landing_path(next)).unwrap_or_else(|| "/".into());
+    let token = {
+        let mut access = previews.access.lock().unwrap();
+        if !previews.redeem(port, &entry.code, Some(&entry.secret)) {
+            return expired();
+        }
+        access.issue_preview_cookie()
+    };
+    let Some(token) = token else {
+        return expired();
+    };
+    let mut response = json_reply(StatusCode::OK, serde_json::json!({"next": next}));
+    set_cookie(&mut response, &token);
+    response
+}
+
 async fn handle(
     mut request: Request<Incoming>,
     previews: std::sync::Weak<Previews>,
@@ -595,6 +745,12 @@ async fn handle(
     let relayed = previews.open.lock().unwrap().get(&port).is_some_and(|preview| preview.relay.is_some());
     let identified = |access: &Access| relayed || access.preview_login(login(headers));
     let admitted = |access: &Access| identified(access) && access.preview_cookie(cookie(headers));
+    if relayed && request.uri().path() == ENTER_SCRIPT && request.method() == hyper::Method::GET {
+        return script();
+    }
+    if relayed && request.uri().path() == ENTER_PATH && request.method() == hyper::Method::POST {
+        return enter(request, &previews, port).await;
+    }
     if request.uri().path() == ENTER_PATH {
         let mut url = tauri::Url::parse("http://localhost/").expect("localhost URL");
         url.set_query(request.uri().query());
@@ -606,7 +762,14 @@ async fn handle(
             let mut access = previews.access.lock().unwrap();
             if admitted(&access) {
                 Some(None)
-            } else if identified(&access) && previews.redeem(port, code) {
+            } else if relayed {
+                let web = access.web().map(str::to_owned);
+                drop(access);
+                return match web {
+                    Some(web) => entry_page(&web, code, next.as_deref().unwrap_or("/")),
+                    None => page(StatusCode::FORBIDDEN, "미리보기 링크가 만료되었습니다."),
+                };
+            } else if identified(&access) && previews.redeem(port, code, None) {
                 access.issue_preview_cookie().map(Some)
             } else {
                 None
@@ -623,10 +786,7 @@ async fn handle(
         response.headers_mut().insert(header::LOCATION, location);
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if let Some(token) = issued {
-            let value = format!("{COOKIE}={token}; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=Lax");
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                response.headers_mut().insert(header::SET_COOKIE, value);
-            }
+            set_cookie(&mut response, &token);
         }
         return response;
     }

@@ -125,8 +125,27 @@ fn settings(app: &AppHandle) -> SettingsStore {
     SettingsStore::load(store_folder(app).map(|folder| folder.join("settings.json")))
 }
 
+// A development build keeps its own key, phones and settings, so restarting it while coding never
+// disturbs the installed app's connection, and the phone sees it as a separate Mac.
+#[cfg(debug_assertions)]
+const STORE: &str = "mobile-companion-dev";
+#[cfg(not(debug_assertions))]
+const STORE: &str = "mobile-companion";
+
 fn store_folder(app: &AppHandle) -> Option<std::path::PathBuf> {
-    app.path().app_data_dir().ok().map(|dir| dir.join("mobile-companion"))
+    app.path().app_data_dir().ok().map(|dir| dir.join(STORE))
+}
+
+fn mac_name() -> String {
+    let name = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|name| name.trim().chars().take(40).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Mac".to_owned());
+    if cfg!(debug_assertions) { format!("{name} (개발)") } else { name }
 }
 
 fn status(current: Option<&Running>, settings: Settings) -> MobileStatus {
@@ -137,10 +156,10 @@ fn status(current: Option<&Running>, settings: Settings) -> MobileStatus {
                 running: true,
                 local_url: Some(format!("http://127.0.0.1:{}", current.port)),
                 origin: access.origin().map(str::to_owned),
-                paired: access.paired(),
+                paired: if current.rtc.is_some() { access.paired() } else { access.session_paired() },
                 terminal: access.terminal(),
                 preview: access.preview(),
-                push: access.push().is_some(),
+                push: access.push().is_some() || access.devices().list().iter().any(|device| device.push.is_some()),
                 pairing: access.pairing().cloned(),
                 network: Some(current.network.lock().unwrap().clone()),
                 retry_available: current.serve.as_ref().is_none_or(JoinHandle::is_finished),
@@ -313,7 +332,25 @@ async fn start_rtc(app: &AppHandle, companion: &MobileCompanion, web: String, di
         previews: service.previews.clone(),
         backend: Arc::new(app.clone()),
         log_file: Some(folder.join("connections.json")),
+        mac_name: mac_name(),
+        on_pending: Some(pending_notice(app.clone())),
     }))
+}
+
+/// Opens the connection window and, when Flowdeck is in the background, notifies the person
+/// that a phone waits for approval.
+fn pending_notice(app: AppHandle) -> rtc::OnPending {
+    Arc::new(move |pending| {
+        use tauri::Emitter;
+        let _ = app.emit("mobile-companion:pending", pending);
+        let focused = app.webview_windows().values().any(|window| window.is_focused().unwrap_or(false));
+        if !focused {
+            let body = format!("{}의 연결을 승인하려면 확인 코드 {}를 확인하세요.", pending.name, pending.code);
+            if let Err(error) = crate::orchestration::show_notification(&app, "새 휴대폰 연결 요청", &body) {
+                tracing::warn!(%error, "mobile pending notification");
+            }
+        }
+    })
 }
 
 /// Restarts the WebRTC side with new settings; registered phones stay registered.
@@ -354,7 +391,7 @@ fn start_listener(app: &AppHandle) -> Result<Running, String> {
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
     let listener = TcpListener::from_std(listener).map_err(|error| error.to_string())?;
-    let store = app.path().app_data_dir().ok().map(|dir| dir.join("mobile-companion"));
+    let store = store_folder(app);
     let access = match &store {
         Some(store) => Access::with_store(port, store.join("session.json")),
         None => Access::new(port),
@@ -429,6 +466,18 @@ pub fn mobile_companion_decide(
 ) -> Result<MobileStatus, String> {
     companion.rtc(|rtc| rtc.decide(approve).map(drop))?;
     Ok(companion.status(&app))
+}
+
+#[tauri::command]
+pub fn mobile_companion_rename_device(
+    app: AppHandle,
+    companion: State<'_, MobileCompanion>,
+    id: String,
+    name: String,
+) -> Result<MobileStatus, String> {
+    let mut outcome = Ok(());
+    let status = companion.update(&app, |access| outcome = access.devices_mut().rename(&id, &name))?;
+    outcome.map(|()| status)
 }
 
 #[tauri::command]

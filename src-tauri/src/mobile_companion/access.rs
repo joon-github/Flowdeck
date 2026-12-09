@@ -279,12 +279,21 @@ impl Access {
                 .is_some_and(|session| Instant::now() < session.deadline)
     }
 
+    /// Only the Tailscale browser session, for the screens of that connection.
+    pub fn session_paired(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| Instant::now() < session.deadline)
+    }
+
     pub fn devices(&self) -> &Devices {
         &self.devices
     }
 
     pub fn devices_mut(&mut self) -> &mut Devices {
         &mut self.devices
+    }
+
+    pub fn web(&self) -> Option<&str> {
+        self.web.as_deref()
     }
 
     pub fn set_web(&mut self, web: Option<String>) {

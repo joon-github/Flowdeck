@@ -91,6 +91,20 @@ impl Devices {
         self.save(&[])
     }
 
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<(), String> {
+        let name: String = name.chars().filter(|char| !char.is_control()).take(40).collect();
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("기기 이름을 입력하세요.".into());
+        }
+        let mut next = self.list.clone();
+        let device = next.iter_mut().find(|device| device.id == id).ok_or("등록된 기기를 찾을 수 없습니다.")?;
+        device.name = name.to_owned();
+        self.save(&next)?;
+        self.list = next;
+        Ok(())
+    }
+
     pub fn seen(&mut self, id: &str, at: u64) {
         if let Some(device) = self.list.iter_mut().find(|device| device.id == id) {
             device.last_seen_at = Some(at);
@@ -177,6 +191,16 @@ mod tests {
             devices.add(device(&index.to_string())).unwrap();
         }
         assert!(devices.add(device("extra")).is_err());
+    }
+
+    #[test]
+    fn renames_a_device_with_a_trimmed_name() {
+        let mut devices = Devices::default();
+        devices.add(device("a")).unwrap();
+        devices.rename("a", "  회사 iPhone\n ").unwrap();
+        assert_eq!(devices.get("a").unwrap().name, "회사 iPhone");
+        assert!(devices.rename("a", "   ").is_err());
+        assert!(devices.rename("missing", "x").is_err());
     }
 
     #[test]

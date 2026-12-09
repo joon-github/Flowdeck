@@ -175,12 +175,39 @@ Mac → `{"t":"event","run":runId,"seq":n,"kind":"chat"|"permissions"|"revoked",
 - `mobile-companion/connections.json`: 최근 100개 연결 기록 `{at,device,path,result}`.
 - 실행 ID는 앱 실행마다 새로 만든다. 터미널 쓰기와 미리보기 허용은 실행마다 꺼진 상태로 시작한다.
 
+### 터미널 출력 구독
+
+롱폴(`/api/terminal/output`) 대신 `terminal` 채널에서 출력을 밀어 받는다.
+
+- P→M `{"t":"watch","id":"<구독 ID>","terminal":"<터미널 ID>","offset":<n>}` 터미널마다 구독 하나. 같은 터미널을 다시 구독하면 이전 구독을 끝낸다.
+- M→P `{"t":"output","id":…,"chunk":{…}}` `chunk`는 `/api/terminal/output` 응답과 같은 모양이다. 출력이 생길 때마다 보내고, `status`가 `running`이 아니면 마지막으로 보낸 뒤 구독을 끝낸다.
+- M→P `{"t":"output","id":…,"error":{"status":<HTTP 상태>,"message":…}}` 권한이 꺼졌거나 터미널이 없으면 보내고 구독을 끝낸다.
+- P→M `{"t":"unwatch","id":…}`
+- Mac은 최소 1초마다 터미널 권한 세대를 다시 확인한다. 채널이 닫히면 모든 구독을 끝낸다.
+
+### 미리보기 입장 (중계 모드)
+
+입장 링크만 다른 브라우저로 넘어가도 쓸 수 없도록, 링크에 없는 비밀을 연 탭에만 건넨다.
+
+1. `/api/previews` 목록과 `/api/previews/open` 응답의 열린 서버에 `entry`(코드가 든 링크)와 함께 `secret`(b64u 32바이트)을 준다. `secret`은 DataChannel로만 전달된다.
+2. 휴대폰은 `const tab = window.open(entry, '_blank')`로 연다(`noopener` 없이).
+3. 입장 페이지(`/__flowdeck/enter?code=…&next=…`, Mac 로컬 프록시가 제공)는 `window.opener`에 `{"type":"flowdeck-preview-ready"}`를 모바일 웹 출처로만 보낸다. opener가 없으면 "Flowdeck 앱의 미리보기에서 다시 여세요"를 표시한다.
+4. 휴대폰은 `event.source === tab`이고 `event.origin`이 entry의 출처일 때만 `tab.postMessage({"type":"flowdeck-preview-secret","secret":…}, entry 출처)`로 답한다. 30초 안에 오지 않으면 그만 기다린다.
+5. 입장 페이지는 모바일 웹 출처에서 온 메시지만 받아 `POST /__flowdeck/enter`(`{"code":…,"secret":…}`, JSON)를 보낸다. Mac은 코드(1회용, 2분)와 비밀이 맞을 때 미리보기 쿠키를 설정하고 `{"next":"<경로>"}`를 준다.
+6. 입장 페이지는 `window.opener = null`로 연결을 끊은 뒤 `location.replace(next)`로 이동한다.
+
+Tailscale 모드는 기존대로 Tailscale 로그인과 코드로 입장한다.
+
+### 여러 Mac
+
+휴대폰은 등록을 `macId`별로 저장하고 마지막으로 쓴 Mac을 기억한다. 새 QR로 페어링하면 등록을 덮어쓰지 않고 추가하며 그 Mac으로 바꾼다. 개발 빌드는 `mobile-companion-dev` 폴더를 따로 써서 키·기기·설정이 설치본과 섞이지 않으므로, 휴대폰에서는 별도의 Mac으로 보인다.
+
 ## 구현에서 정한 세부 사항
 
 - **추가 오류 코드.**
   - 시그널링: `too-many-phones`(휴대폰 상한, 이후 1008), `turn-limited`(TURN 요청 상한, 연결 유지), `bad-request`(형식 오류. 인증 전이면 1008로 닫는다).
   - 터널: `preview-taken`(다른 Mac이 쓰는 previewId), `expose-limit`.
-- **CSP.** `--preview-domain`이 있으면 웹 CSP에 `frame-src https://*.<previewDomain>`를 더한다. 휴대폰은 WebRTC 모드에서 미리보기를 새 탭(`window.open(entry, '_blank', 'noopener')`)으로 연다.
+- **CSP.** `--preview-domain`이 있으면 웹 CSP에 `frame-src https://*.<previewDomain>`를 더한다. 휴대폰은 WebRTC 모드에서 미리보기를 새 탭으로 연다(아래 "미리보기 입장" 참고).
 - **터널.**
   - 인증이 끝나면 `ready`를 보낸다.
   - 같은 `macId`로 새 터널이 오면 이전 터널을 4001로 닫는다.
@@ -214,4 +241,7 @@ Mac의 **모바일 연결 → 연결 서버 설정**에 모바일 웹 주소를 
 | Mac ↔ 중계 ↔ webrtc-rs 휴대폰 | `rtc::tests` 페어링, DataChannel `/api`, 중복 요청 ID, 위조 offer, 철회, directOnly | 통과 |
 | 미리보기 터널 | `rtc::tests` 중계 서버를 거친 HTTP 왕복과 unexpose 후 차단 | 통과 |
 | 실제 브라우저 | Chromium(Playwright)에서 QR 링크 → 확인 코드 → 승인 → 대시보드, 직접 경로. Mac 서비스를 재시작한 뒤 같은 탭이 재페어링 없이 복구됨(`rtc::tests::browser_harness`) | 통과 |
-| TURN 경로, iPhone Safari·Android Chrome 실기기, 셀룰러, 운영 배포, Vite·Next.js HMR | — | **미검증**. 실기기와 배포 환경이 필요하다 |
+| 터미널 출력 구독 | `rtc::tests` 셸 출력 푸시, 터미널 권한을 끄면 403으로 종료. 휴대폰 쪽은 `terminal.test.js` | 통과 |
+| 미리보기 입장 비밀 | `preview::tests`: 링크만으로 쿠키가 발급되지 않음, 잘못된 비밀 거부, 1회용. 휴대폰 쪽 postMessage 출처 확인은 `preview.test.js` | 통과 |
+| 기기 이름·승인 알림·여러 Mac | 실제 브라우저에서 입력한 이름이 Mac에 등록됨, Mac 테스트에서 승인 대기 콜백 확인. 여러 Mac은 단위 테스트로만 확인 | 통과 |
+| TURN 경로, iPhone Safari·Android Chrome 실기기, 셀룰러, 운영 배포, Vite·Next.js HMR, 실제 브라우저에서 미리보기 입장 탭 간 postMessage, 실제 브라우저 터미널 화면 | — | **미검증**. 실기기와 배포 환경이 필요하다 |

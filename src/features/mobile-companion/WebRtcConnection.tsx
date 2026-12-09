@@ -72,6 +72,7 @@ export function WebRtcConnection({ status, rtc, now, pending, change, copy }: {
   copy: (value: string, message: string) => void
 }) {
   const [removing, setRemoving] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const { terminal, preview, push } = status
   const invite = rtc.invite && rtc.invite.expiresAt > now ? rtc.invite : null
   const remaining = invite ? Math.ceil((invite.expiresAt - now) / 1000) : 0
@@ -83,6 +84,9 @@ export function WebRtcConnection({ status, rtc, now, pending, change, copy }: {
         {relayLabel} · <code>{rtc.web}</code>{rtc.directOnly && ' · 직접 연결만'}
       </p>
       {rtc.relay.state === 'error' && <p className="negative">{rtc.relay.message}</p>}
+      {!paired && (
+        <p className="muted">처음 연결할 때 macOS가 키체인 접근이나 들어오는 네트워크 연결 허용을 물을 수 있습니다. 허용해야 휴대폰이 Mac에 직접 연결됩니다.</p>
+      )}
       {rtc.pending && (
         <section className="phone-connection-device phone-connection-approval" aria-labelledby="phone-connection-approval-heading">
           <h3 id="phone-connection-approval-heading">새 기기 승인</h3>
@@ -100,20 +104,38 @@ export function WebRtcConnection({ status, rtc, now, pending, change, copy }: {
           <ul className="phone-connection-devices">
             {rtc.devices.map((device) => (
               <li key={device.id}>
-                <span>
-                  <strong>{device.name}</strong>
-                  <span className="muted">
-                    {device.connected ? `연결됨${device.path ? ` · ${paths[device.path]}` : ''}` : device.lastSeenAt ? `마지막 연결 ${time(device.lastSeenAt)}` : '아직 연결하지 않음'}
+                {renaming?.id === device.id ? (
+                  <form className="phone-connection-input" onSubmit={(event) => {
+                    event.preventDefault()
+                    const name = renaming.name.trim()
+                    setRenaming(null)
+                    void change(() => mobileCompanionApi.renameDevice(device.id, name), '기기 이름을 바꿨습니다.')
+                  }}>
+                    <input aria-label="기기 이름" value={renaming.name} maxLength={40} autoFocus disabled={pending}
+                      onChange={(event) => setRenaming({ id: device.id, name: event.currentTarget.value })} />
+                    <button type="submit" className="normal-button" disabled={pending || !renaming.name.trim()}>저장</button>
+                    <button type="button" className="normal-button" onClick={() => setRenaming(null)}>취소</button>
+                  </form>
+                ) : (
+                  <span>
+                    <strong>{device.name}</strong>
+                    <span className="muted">
+                      {device.connected ? `연결됨${device.path ? ` · ${paths[device.path]}` : ''}` : device.lastSeenAt ? `마지막 연결 ${time(device.lastSeenAt)}` : '아직 연결하지 않음'}
+                      {device.push && ' · 알림 켜짐'}
+                    </span>
                   </span>
-                </span>
-                {removing === device.id ? (
+                )}
+                {renaming?.id === device.id ? null : removing === device.id ? (
                   <span className="phone-connection-actions">
                     <button type="button" className="normal-button negative" disabled={pending}
                       onClick={() => { setRemoving(null); void change(() => mobileCompanionApi.removeDevice(device.id), `${device.name}을(를) 제거했습니다.`) }}>제거 확인</button>
                     <button type="button" className="normal-button" onClick={() => setRemoving(null)}>취소</button>
                   </span>
                 ) : (
-                  <button type="button" className="normal-button" disabled={pending} onClick={() => setRemoving(device.id)}>제거</button>
+                  <span className="phone-connection-actions">
+                    <button type="button" className="normal-button" disabled={pending} onClick={() => setRenaming({ id: device.id, name: device.name })}>이름 변경</button>
+                    <button type="button" className="normal-button" disabled={pending} onClick={() => setRemoving(device.id)}>제거</button>
+                  </span>
                 )}
               </li>
             ))}
@@ -166,7 +188,7 @@ export function WebRtcConnection({ status, rtc, now, pending, change, copy }: {
             </span>
           </label>
           <p className="phone-connection-push muted">
-            {push ? '휴대폰 알림 켜짐 · 설정의 알림 항목이 휴대폰에도 적용됩니다.' : '휴대폰 알림 꺼짐 · 휴대폰의 Flowdeck 홈 화면에서 알림을 켤 수 있습니다.'}
+            {push ? '알림을 켠 휴대폰이 있습니다 · 설정의 알림 항목이 휴대폰에도 적용됩니다.' : '휴대폰 알림 꺼짐 · 휴대폰의 Flowdeck 홈 화면에서 알림을 켤 수 있습니다.'}
           </p>
           <RepositoryFolders />
         </section>

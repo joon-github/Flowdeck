@@ -305,7 +305,12 @@ export function PhoneConnection() {
   useEffect(() => {
     const show = () => setOpen(true)
     window.addEventListener(openEvent, show)
-    return () => window.removeEventListener(openEvent, show)
+    // A phone that scanned the QR waits for approval here, so the window comes to it.
+    const pending = nativeAvailable ? mobileCompanionApi.onPending(show) : undefined
+    return () => {
+      window.removeEventListener(openEvent, show)
+      void pending?.then((stop) => stop())
+    }
   }, [])
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>

@@ -39,6 +39,14 @@
         </form>
         <div id="pair-qr" class="pair-qr" hidden>
           <p id="pair-guide" class="intro">Mac의 Flowdeck에서 모바일 연결 QR을 휴대폰 카메라로 스캔하세요.</p>
+          <form id="pair-name-form" class="pair-name" hidden>
+            <label for="pair-name">이 기기 이름</label>
+            <input id="pair-name" class="pair-name-input" type="text" maxlength="40" autocomplete="off"
+              spellcheck="false" enterkeyhint="go" required>
+            <p class="meta">Mac의 연결 기기 목록에 이 이름으로 표시됩니다.</p>
+            <button class="primary" type="submit">연결</button>
+            <button id="pair-name-cancel" class="quiet" type="button" hidden>취소</button>
+          </form>
           <p id="pair-status" class="meta pair-status" role="status" hidden></p>
           <div id="pair-confirm" class="pair-confirm" hidden>
             <span class="pair-confirm-label">확인 코드</span>
@@ -55,6 +63,7 @@
             <div class="home-heading">
               <h1 id="dashboard-title" tabindex="-1">Flowdeck</h1>
               <p class="home-status"><span class="status-dot" aria-hidden="true"></span><span id="last-updated"></span></p>
+              <select id="mac-picker" class="mac-picker" aria-label="연결할 Mac" hidden></select>
             </div>
             <button id="home-new" class="primary" type="button"><span aria-hidden="true">+</span> 새 작업</button>
           </header>

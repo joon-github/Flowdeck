@@ -985,7 +985,7 @@ it('keeps as many photos as the Agent APIs accept', async () => {
   fireEvent.change(document.getElementById('prompt-file'), { target: { files: photos } })
   expect(await screen.findByText('이미지를 최대 100장 첨부할 수 있습니다.')).toBeTruthy()
   expect(within(screen.getByRole('list', { name: '첨부 이미지' })).getAllByRole('img')).toHaveLength(100)
-  expect(screen.getByRole('button', { name: '이미지 첨부' }).disabled).toBe(true)
+  await waitFor(() => expect(screen.getByRole('button', { name: '이미지 첨부' }).disabled).toBe(true))
 })
 
 it('shows the photos of earlier messages above their bubble and names those that do not load', async () => {

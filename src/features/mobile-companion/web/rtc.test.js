@@ -352,7 +352,7 @@ describe('pairing', () => {
     expect(onCode).toHaveBeenCalledWith(fake.seen.code)
     expect(record).toMatchObject({ macId: mac.id, macKey: mac.pub, deviceId: 'device-1', name: 'iPhone' })
     expect(record.keyPair.privateKey.extractable).toBe(false)
-    await expect(store.get()).resolves.toBe(record)
+    await expect(store.load()).resolves.toEqual({ last: mac.id, registrations: [record] })
     expect(env.sockets[0].closed).toBe(true)
     expect(env.errors).toEqual([])
   })
@@ -368,7 +368,7 @@ describe('pairing', () => {
       const rtc = Rtc.create({ config: { signal: 'wss://relay.test/signal' }, WebSocket: env.Socket, RTCPeerConnection: env.Peer, store, resumeStore: memoryResume(), setTimeout: env.setTimeout, clearTimeout: env.clearTimeout })
       await expect(rtc.pair(qr.fragment)).rejects.toThrow('Mac을 확인하지 못했습니다')
       expect(fake.seen.proof).toBeUndefined()
-      await expect(store.get()).resolves.toBeNull()
+      await expect(store.load()).resolves.toEqual({ last: null, registrations: [] })
     }
   })
 
@@ -607,7 +607,7 @@ describe('session', () => {
     next.channel.control.receive({ t: 'event', run: 'run-2', seq: 1, kind: 'revoked' })
     await vi.waitFor(() => expect(unpaired).toHaveBeenCalledWith('revoked'))
     expect(context.rtc.state()).toBe('unpaired')
-    await expect(context.store.get()).resolves.toBeNull()
+    await expect(context.store.load()).resolves.toEqual({ last: null, registrations: [] })
     await expect(context.rtc.request('GET', '/api/overview')).rejects.toMatchObject({ status: 401 })
   })
 
@@ -625,7 +625,7 @@ describe('session', () => {
     unknown.rtc.on('unpaired', unpaired)
     await unknown.rtc.start()
     await vi.waitFor(() => expect(unpaired).toHaveBeenCalledWith('unknown-device'))
-    await expect(unknown.store.get()).resolves.toBeNull()
+    await expect(unknown.store.load()).resolves.toEqual({ last: null, registrations: [] })
   })
 
   it('reconnects the signaling socket with backoff', async () => {
@@ -641,6 +641,116 @@ describe('session', () => {
   })
 })
 
+describe('terminal watch', () => {
+  it('subscribes on the terminal channel, dispatches output and unwatches on stop', async () => {
+    const context = await connectedSession()
+    await context.rtc.start()
+    const queuedChunk = vi.fn()
+    const queued = context.rtc.watch('t0', 0, { onChunk: queuedChunk })
+    const peer = await establish(context)
+    const { terminal, control } = peer.channel
+    const watchFrames = () => terminal.frames().filter((frame) => frame.t === 'watch')
+    await vi.waitFor(() => expect(watchFrames()).toHaveLength(1))
+    queued()
+
+    const onChunk = vi.fn()
+    const onError = vi.fn()
+    const stop = context.rtc.watch('t1', 5, { onChunk, onError })
+    await vi.waitFor(() => expect(watchFrames()).toHaveLength(2))
+    const { id } = watchFrames()[1]
+    expect(watchFrames()[1]).toEqual({ t: 'watch', id, terminal: 't1', offset: 5 })
+    expect(control.frames().some((frame) => frame.t === 'watch')).toBe(false)
+
+    terminal.receive({ t: 'output', id, chunk: { offset: 9, status: 'running', data: 'aGk=' } })
+    terminal.receive({ t: 'output', id: 'other', chunk: { offset: 1, status: 'running' } })
+    expect(onChunk).toHaveBeenCalledTimes(1)
+    expect(onChunk).toHaveBeenCalledWith({ offset: 9, status: 'running', data: 'aGk=' })
+    stop()
+    await vi.waitFor(() => expect(terminal.frames()).toContainEqual({ t: 'unwatch', id }))
+    terminal.receive({ t: 'output', id, chunk: { offset: 10, status: 'running' } })
+    expect(onChunk).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+
+    const ended = vi.fn()
+    context.rtc.watch('t2', 0, { onChunk: ended, onError })
+    await vi.waitFor(() => expect(watchFrames()).toHaveLength(3))
+    const second = watchFrames()[2].id
+    terminal.receive({ t: 'output', id: second, chunk: { offset: 2, status: 'exited', code: 0 } })
+    terminal.receive({ t: 'output', id: second, chunk: { offset: 3, status: 'running' } })
+    expect(ended).toHaveBeenCalledTimes(1)
+
+    const denied = vi.fn()
+    context.rtc.watch('t3', 0, { onError: denied })
+    await vi.waitFor(() => expect(watchFrames()).toHaveLength(4))
+    terminal.receive({ t: 'output', id: watchFrames()[3].id, error: { status: 403, message: '터미널 사용이 꺼져 있습니다.' } })
+    expect(denied).toHaveBeenCalledWith(expect.objectContaining({ status: 403, message: '터미널 사용이 꺼져 있습니다.' }))
+
+    const lost = vi.fn()
+    context.rtc.watch('t4', 0, { onError: lost })
+    await vi.waitFor(() => expect(watchFrames()).toHaveLength(5))
+    terminal.close()
+    expect(lost).toHaveBeenCalledWith(expect.objectContaining({ message: Rtc.connectionError }))
+    expect(lost.mock.calls[0][0].status).toBeUndefined()
+    expect(onError).not.toHaveBeenCalled()
+  })
+})
+
+describe('several Macs', () => {
+  async function record(name) {
+    const mac = await makeMac()
+    const keyPair = await crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify'])
+    return { mac, record: { macId: mac.id, macKey: mac.pub, deviceId: `device-${name}`, name: 'iPhone', keyPair } }
+  }
+
+  it('moves the single-Mac record into the per-Mac registry', async () => {
+    const { record: legacy } = await record('a')
+    const store = Rtc.memoryStore({ current: legacy })
+    await expect(store.load()).resolves.toEqual({ last: legacy.macId, registrations: [legacy] })
+    expect([...store.entries.keys()].sort()).toEqual(['last', `mac:${legacy.macId}`])
+    await expect(store.load()).resolves.toEqual({ last: legacy.macId, registrations: [legacy] })
+  })
+
+  it('adds a paired Mac next to the existing one and switches to it', async () => {
+    const { record: first } = await record('a')
+    const mac = await makeMac()
+    const qr = invite(mac)
+    const fake = pairingMac(mac, qr.data)
+    const env = environment((data, reply) => fake.handle(data, reply))
+    const store = Rtc.memoryStore(first)
+    const rtc = Rtc.create({ config: { signal: 'wss://relay.test/signal' }, WebSocket: env.Socket, RTCPeerConnection: env.Peer, store, resumeStore: memoryResume(), setTimeout: env.setTimeout, clearTimeout: env.clearTimeout })
+    const paired = await rtc.pair(qr.fragment, { name: '  작업용 폰  ' })
+    expect(fake.seen.proof.name).toBe('작업용 폰')
+    const { last, registrations } = await store.load()
+    expect(last).toBe(mac.id)
+    expect(registrations).toEqual([first, paired])
+    expect(rtc.macs().map((item) => item.macId)).toEqual([first.macId, mac.id])
+  })
+
+  it('connects to the chosen Mac, keeps its name from welcome and forgets only that Mac', async () => {
+    const context = await connectedSession()
+    const { record: other } = await record('b')
+    await context.store.update(other)
+    await context.rtc.start()
+    await establish(context, { macName: 'Studio' })
+    expect(context.rtc.macs()).toEqual([
+      { macId: context.mac.id, macName: 'Studio' }, { macId: other.macId, macName: null },
+    ])
+    expect((await context.store.load()).registrations[0].macName).toBe('Studio')
+
+    const lost = context.rtc.request('GET', '/api/overview')
+    await context.rtc.start(other.macId)
+    await expect(lost).rejects.toThrow(Rtc.connectionError)
+    await vi.waitFor(() => expect(context.env.sockets.at(-1).sent[0]).toEqual({ t: 'phone-hello', mac: other.macId }))
+    expect((await context.store.load()).last).toBe(other.macId)
+
+    await context.rtc.forget()
+    const { last, registrations } = await context.store.load()
+    expect(registrations.map((item) => item.macId)).toEqual([context.mac.id])
+    expect(last).toBe(context.mac.id)
+    expect(context.rtc.macs()).toEqual([{ macId: context.mac.id, macName: 'Studio' }])
+  })
+})
+
 describe('app in WebRTC mode', () => {
   const task = {
     id: 'review', repositoryId: 'workspace', repositoryName: 'Flowdeck', title: '작업 검토',
@@ -648,9 +758,11 @@ describe('app in WebRTC mode', () => {
   }
   const overview = { tasks: [task], requests: [], projects: [{ id: 'workspace', name: 'Flowdeck' }], enabledProviders: ['codex'] }
 
-  function fakeRtc({ registered = true, respond }) {
+  function fakeRtc({ registered = true, respond, macs = [{ macId: 'mac-1', macName: null }] }) {
     const listeners = new Map()
     let state = 'idle'
+    let list = registered ? [...macs] : []
+    let selected = list[0]?.macId ?? null
     const rtc = {
       on: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
       emit: (type, value) => listeners.get(type)?.forEach((listener) => listener(value)),
@@ -658,15 +770,26 @@ describe('app in WebRTC mode', () => {
         state = next
         rtc.emit('state', next)
       },
-      start: vi.fn(async () => {
-        rtc.setState(registered ? 'direct' : 'unpaired')
-        return registered
+      start: vi.fn(async (macId) => {
+        if (macId) selected = macId
+        if (!list.some((mac) => mac.macId === selected)) selected = list[0]?.macId ?? null
+        rtc.emit('macs')
+        rtc.setState(selected ? 'direct' : 'unpaired')
+        return Boolean(selected)
       }),
       request: vi.fn(async (method, path, body) => respond(method, path, body)),
       state: () => state,
       wake: vi.fn(),
-      forget: vi.fn(async () => { state = 'unpaired' }),
-      registration: () => (registered ? {} : null),
+      forget: vi.fn(async () => {
+        list = list.filter((mac) => mac.macId !== selected)
+        selected = null
+        state = 'unpaired'
+      }),
+      registration: () => (selected ? { macId: selected } : null),
+      macs: () => list,
+      loadMacs: async () => list,
+      macOnline: vi.fn(() => true),
+      watch: vi.fn(() => () => {}),
       pair: vi.fn(),
     }
     return rtc
@@ -760,7 +883,17 @@ describe('app in WebRTC mode', () => {
     })
     await openApp(paired)
     expect(location.hash).toBe('')
-    await vi.waitFor(() => expect(paired.pair).toHaveBeenCalledWith('eyJ2IjoxfQ', expect.any(Object)))
+    const nameInput = await vi.waitFor(() => {
+      expect(document.getElementById('pair-name-form').hidden).toBe(false)
+      return document.getElementById('pair-name')
+    })
+    expect(nameInput.value).toBe('Mobile browser')
+    expect(document.getElementById('pair-name-cancel').hidden).toBe(true)
+    expect(paired.pair).not.toHaveBeenCalled()
+    nameInput.value = '  민지의 아이폰 📱  '
+    document.getElementById('pair-name-form').requestSubmit()
+    await vi.waitFor(() => expect(paired.pair).toHaveBeenCalledWith('eyJ2IjoxfQ', expect.objectContaining({ name: '민지의 아이폰 📱' })))
+    expect(document.getElementById('pair-name-form').hidden).toBe(true)
     expect(document.getElementById('pair-confirm-code').textContent).toBe('042137')
     expect(document.getElementById('pair-confirm').hidden).toBe(false)
     expect(document.getElementById('pair-confirm').textContent).toContain('Mac 화면의 확인 코드와 같은지 확인한 뒤 Mac에서 승인하세요.')
@@ -830,5 +963,71 @@ describe('app in WebRTC mode', () => {
     document.getElementById('nav-home').click()
     document.getElementById('home-new').click()
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:flowdeck/1')
+  })
+
+  it('lists several Macs, switches between them and falls back to another Mac on disconnect', async () => {
+    const rtc = fakeRtc({
+      respond: respondWith(),
+      macs: [{ macId: 'abcdef123456', macName: 'Studio' }, { macId: 'zyxwvu987654', macName: null }],
+    })
+    await openApp(rtc)
+    await vi.waitFor(() => expect(document.getElementById('dashboard').hidden).toBe(false))
+    const picker = document.getElementById('mac-picker')
+    expect(picker.hidden).toBe(false)
+    expect([...picker.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['abcdef123456', 'Studio'], ['zyxwvu987654', 'Mac (zyxwvu)'],
+    ])
+    expect(picker.value).toBe('abcdef123456')
+
+    const overviews = () => rtc.request.mock.calls.filter(([, path]) => path === '/api/overview').length
+    const before = overviews()
+    picker.value = 'zyxwvu987654'
+    picker.dispatchEvent(new Event('change'))
+    await vi.waitFor(() => expect(rtc.start).toHaveBeenLastCalledWith('zyxwvu987654'))
+    await vi.waitFor(() => expect(overviews()).toBe(before + 1))
+    expect(document.getElementById('dashboard').hidden).toBe(false)
+    expect(document.getElementById('pairing').hidden).toBe(true)
+
+    document.getElementById('disconnect').click()
+    await vi.waitFor(() => expect(rtc.forget).toHaveBeenCalled())
+    await vi.waitFor(() => expect(rtc.start).toHaveBeenCalledTimes(3))
+    expect(rtc.registration()).toEqual({ macId: 'abcdef123456' })
+    expect(document.getElementById('pairing').hidden).toBe(true)
+    await vi.waitFor(() => expect(picker.hidden).toBe(true))
+  })
+
+  it('says the Mac is not answering when it stays unreachable while signaling sees it', async () => {
+    const rtc = fakeRtc({ respond: respondWith() })
+    await openApp(rtc)
+    await vi.waitFor(() => expect(document.getElementById('dashboard').hidden).toBe(false))
+    const badge = document.getElementById('connection')
+    const notice = document.getElementById('notice')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      rtc.setState('reconnecting')
+      vi.advanceTimersByTime(10_000)
+      rtc.setState('connecting')
+      vi.advanceTimersByTime(9_000)
+      expect(badge.textContent).toBe('Mac 연결 중')
+      vi.advanceTimersByTime(1_000)
+      expect(badge.textContent).toBe('Mac 응답 없음')
+      expect(badge.dataset.state).toBe('stalled')
+      expect(notice.textContent).toBe('Mac이 잠자기 상태이거나 네트워크가 끊겼을 수 있습니다. Mac을 깨우면 자동으로 다시 연결합니다.')
+      rtc.setState('reconnecting')
+      expect(badge.textContent).toBe('Mac 응답 없음')
+      rtc.setState('direct')
+      expect(badge.textContent).toBe('직접 연결')
+      expect(notice.hidden).toBe(true)
+
+      rtc.macOnline.mockReturnValue(false)
+      rtc.setState('reconnecting')
+      vi.advanceTimersByTime(30_000)
+      expect(badge.textContent).toBe('재연결 중')
+      rtc.macOnline.mockReturnValue(true)
+      vi.advanceTimersByTime(5_000)
+      expect(badge.textContent).toBe('Mac 응답 없음')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

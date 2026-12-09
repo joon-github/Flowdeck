@@ -253,12 +253,56 @@
     return { channel, send, clear: () => assembler.clear() }
   }
 
-  function memoryStore(initial = null) {
-    let value = initial
+  const validRecord = (value) => Boolean(value?.keyPair?.privateKey && typeof value.macId === 'string'
+    && typeof value.macKey === 'string' && typeof value.deviceId === 'string')
+
+  // Registrations live under "mac:<macId>" with "last" naming the Mac to reconnect to.
+  // A record saved by the single-Mac version under "current" is moved over on first load.
+  function registry(backend) {
     return {
-      get: async () => value,
-      set: async (next) => { value = next },
-      delete: async () => { value = null },
+      async load() {
+        const entries = await backend.read()
+        const registrations = new Map()
+        for (const [key, value] of entries) {
+          if (typeof key === 'string' && key.startsWith('mac:') && validRecord(value)) registrations.set(value.macId, value)
+        }
+        let last = typeof entries.get('last') === 'string' ? entries.get('last') : null
+        const legacy = entries.get('current')
+        if (entries.has('current')) {
+          const puts = []
+          if (validRecord(legacy)) {
+            if (!registrations.has(legacy.macId)) {
+              registrations.set(legacy.macId, legacy)
+              puts.push([`mac:${legacy.macId}`, legacy])
+            }
+            last ??= legacy.macId
+            puts.push(['last', last])
+          }
+          await backend.write(puts, ['current'])
+        }
+        if (!registrations.has(last)) last = registrations.keys().next().value ?? null
+        return { last, registrations: [...registrations.values()] }
+      },
+      save: (record) => backend.write([[`mac:${record.macId}`, record], ['last', record.macId]], []),
+      update: (record) => backend.write([[`mac:${record.macId}`, record]], []),
+      select: (macId) => backend.write([['last', macId]], []),
+      remove: (macId) => backend.write([], [`mac:${macId}`]),
+    }
+  }
+
+  function memoryStore(initial = null) {
+    const entries = new Map(validRecord(initial)
+      ? [[`mac:${initial.macId}`, initial], ['last', initial.macId]]
+      : Object.entries(initial ?? {}))
+    return {
+      ...registry({
+        read: async () => new Map(entries),
+        write: async (puts, deletes) => {
+          for (const key of deletes) entries.delete(key)
+          for (const [key, value] of puts) entries.set(key, value)
+        },
+      }),
+      entries,
     }
   }
 
@@ -275,8 +319,8 @@
       try {
         return await new Promise((resolve, reject) => {
           const transaction = db.transaction('registration', mode)
-          const request = action(transaction.objectStore('registration'))
-          transaction.oncomplete = () => resolve(request.result)
+          const result = action(transaction.objectStore('registration'))
+          transaction.oncomplete = () => resolve(result())
           transaction.onerror = () => reject(transaction.error)
           transaction.onabort = () => reject(transaction.error)
         })
@@ -284,11 +328,18 @@
         db.close()
       }
     }
-    return {
-      get: async () => (await run('readonly', (store) => store.get('current'))) ?? null,
-      set: (value) => run('readwrite', (store) => store.put(value, 'current')),
-      delete: () => run('readwrite', (store) => store.delete('current')),
-    }
+    return registry({
+      read: () => run('readonly', (store) => {
+        const keys = store.getAllKeys()
+        const values = store.getAll()
+        return () => new Map(keys.result.map((key, index) => [key, values.result[index]]))
+      }),
+      write: (puts, deletes) => run('readwrite', (store) => {
+        for (const key of deletes) store.delete(key)
+        for (const [key, value] of puts) store.put(value, key)
+        return () => undefined
+      }),
+    })
   }
 
   function sessionResumeStore() {
@@ -322,6 +373,8 @@
     return 'Mobile browser'
   }
 
+  const cleanName = (value) => (typeof value === 'string' ? Array.from(value.trim()).slice(0, 40).join('').trim() : '')
+
   const parse = (text) => {
     try { return JSON.parse(text) } catch { return null }
   }
@@ -340,6 +393,8 @@
   } = {}) {
     const listeners = new Map()
     const pending = new Map()
+    const watches = new Map()
+    let macs = []
     let state = 'idle'
     let registration = null
     let macKey = null
@@ -358,7 +413,7 @@
 
     function readResume() {
       const saved = parse(resumeStore.get?.() ?? 'null')
-      return typeof saved?.run === 'string' && Number.isInteger(saved.seq) ? saved : { run: null, seq: 0 }
+      return typeof saved?.run === 'string' && Number.isInteger(saved.seq) ? saved : { macId: null, run: null, seq: 0 }
     }
 
     function saveResume() {
@@ -710,6 +765,10 @@
         onResponse(frame)
         return
       }
+      if (frame.t === 'output') {
+        onOutput(frame)
+        return
+      }
       if (lane !== 'control') return
       if (frame.t === 'welcome') onWelcome(session, frame)
       else if (frame.t === 'event') onEvent(frame)
@@ -722,9 +781,10 @@
       session.ready = true
       attempt = 0
       const resumed = frame.resumed === true && frame.run === resume.run
-      resume = { run: frame.run, seq: resumed ? resume.seq : frame.seq }
+      resume = { macId: registration.macId, run: frame.run, seq: resumed ? resume.seq : frame.seq }
       saveResume()
       welcome = frame
+      rememberMacName(frame.macName)
       emit('welcome', frame)
       if (!resumed && welcomed) emit('reset', frame)
       welcomed = true
@@ -735,7 +795,7 @@
     function onEvent(frame) {
       if (typeof frame.run !== 'string' || !Number.isInteger(frame.seq)) return
       if (frame.run === resume.run && frame.seq <= resume.seq) return
-      resume = { run: frame.run, seq: frame.seq }
+      resume = { macId: registration.macId, run: frame.run, seq: frame.seq }
       saveResume()
       if (frame.kind === 'revoked') {
         void unpair('revoked')
@@ -743,6 +803,80 @@
       }
       emit('event', frame)
       if (frame.kind === 'chat' || frame.kind === 'permissions') emit(frame.kind, frame.data ?? null)
+    }
+
+    function rememberMacName(value) {
+      const macName = typeof value === 'string' ? value.trim().slice(0, 80) : ''
+      if (!macName || registration.macName === macName) return
+      registration = { ...registration, macName }
+      macs = macs.map((record) => (record.macId === registration.macId ? registration : record))
+      store.update(registration).catch(() => {})
+      emit('macs', listMacs())
+    }
+
+    const listMacs = () => macs.map((record) => ({ macId: record.macId, macName: record.macName ?? null }))
+
+    async function loadRegistry() {
+      try {
+        const data = await store.load()
+        macs = data.registrations
+        return data
+      } catch {
+        macs = []
+        return { last: null, registrations: [] }
+      }
+    }
+
+    function endWatch(watch, error) {
+      if (watches.get(watch.id) !== watch) return
+      watches.delete(watch.id)
+      clearTimer(watch.timer)
+      if (error) watch.onError?.(error)
+    }
+
+    function trySendWatch(watch) {
+      const session = current
+      const lane = session?.ready ? session.channels.terminal : null
+      if (!lane || lane.channel.readyState !== 'open') return
+      watch.sent = true
+      watch.session = session
+      clearTimer(watch.timer)
+      lane.send({ t: 'watch', id: watch.id, terminal: watch.terminal, offset: watch.offset }).catch(() => {
+        if (watch.session === session) endWatch(watch, new Error(connectionError))
+      })
+    }
+
+    function onOutput(frame) {
+      const watch = watches.get(frame.id)
+      if (!watch?.sent) return
+      if (frame.error && typeof frame.error === 'object') {
+        const { status, message } = frame.error
+        endWatch(watch, Object.assign(new Error(typeof message === 'string' && message ? message : connectionError),
+          Number.isInteger(status) ? { status } : {}))
+        return
+      }
+      const chunk = frame.chunk
+      if (!chunk || typeof chunk !== 'object') return
+      if (chunk.status !== 'running') endWatch(watch)
+      watch.onChunk?.(chunk)
+    }
+
+    // Output is pushed on the terminal channel; a lost channel ends the watch and the caller watches again.
+    function watch(terminal, offset, { onChunk, onError } = {}) {
+      const id = uuid()
+      const entry = { id, terminal, offset, onChunk, onError, sent: false }
+      watches.set(id, entry)
+      if (!registration || state === 'unpaired') {
+        queueMicrotask(() => endWatch(entry, Object.assign(new Error(connectionError), { status: 401 })))
+      } else {
+        entry.timer = setTimer(() => { if (!entry.sent) endWatch(entry, new Error(connectionError)) }, QUEUE_MS)
+        trySendWatch(entry)
+      }
+      return () => {
+        if (watches.get(id) !== entry) return
+        endWatch(entry)
+        if (entry.sent && entry.session === current) entry.session.channels.terminal.send({ t: 'unwatch', id }).catch(() => {})
+      }
     }
 
     function settle(entry, error, value) {
@@ -782,6 +916,7 @@
 
     function flushQueue() {
       for (const entry of [...pending.values()]) if (!entry.sent) trySend(entry)
+      for (const entry of [...watches.values()]) if (!entry.sent) trySendWatch(entry)
     }
 
     function request(method, path, body = null, signal) {
@@ -816,6 +951,7 @@
         if (session.sid) signal({ t: 'bye', session: session.sid })
       }
       for (const entry of [...pending.values()]) if (entry.sent) settle(entry, lostError(entry))
+      for (const entry of [...watches.values()]) if (entry.sent) endWatch(entry, new Error(connectionError))
     }
 
     function stop() {
@@ -831,17 +967,25 @@
       try { socket?.close() } catch { /* already closed */ }
     }
 
+    // Only the Mac in use is removed; registrations for other Macs stay.
     async function forget() {
+      const macId = registration?.macId
       stop()
       registration = null
       macKey = null
       welcome = null
       welcomed = false
-      resume = { run: null, seq: 0 }
+      resume = { macId: null, run: null, seq: 0 }
       saveResume()
-      for (const entry of [...pending.values()]) settle(entry, Object.assign(new Error(connectionError), { status: 401 }))
+      const unauthorized = () => Object.assign(new Error(connectionError), { status: 401 })
+      for (const entry of [...pending.values()]) settle(entry, unauthorized())
+      for (const entry of [...watches.values()]) endWatch(entry, unauthorized())
       setState('unpaired')
-      try { await store.delete() } catch { /* nothing left to use */ }
+      if (macId) {
+        try { await store.remove(macId) } catch { /* nothing left to use */ }
+      }
+      await loadRegistry()
+      emit('macs', listMacs())
     }
 
     async function unpair(reason) {
@@ -849,19 +993,28 @@
       emit('unpaired', reason)
     }
 
-    async function start() {
+    async function start(macId) {
       stop()
-      let saved = null
-      try { saved = await store.get() } catch { /* treated as not paired */ }
-      if (!saved?.keyPair?.privateKey || typeof saved.macId !== 'string' || typeof saved.macKey !== 'string'
-        || typeof saved.deviceId !== 'string') {
+      const { last, registrations } = await loadRegistry()
+      const saved = registrations.find((record) => record.macId === (macId ?? last)) ?? null
+      emit('macs', listMacs())
+      if (!saved) {
         registration = null
         setState('unpaired')
         return false
       }
+      if (saved.macId !== last) store.select(saved.macId).catch(() => {})
+      if (registration && registration.macId !== saved.macId) {
+        for (const entry of [...pending.values()]) settle(entry, new Error(connectionError))
+        for (const entry of [...watches.values()]) endWatch(entry, new Error(connectionError))
+      }
       if (registration?.macKey !== saved.macKey) {
         macKey = null
         welcomed = false
+        welcome = null
+      }
+      if (resume.macId !== saved.macId) {
+        resume = { macId: saved.macId, run: resume.macId ? null : resume.run, seq: resume.macId ? 0 : resume.seq }
       }
       registration = saved
       stopped = false
@@ -888,7 +1041,7 @@
       if (reason === 'online' || !channelAlive()) recover(reason)
     }
 
-    function pair(fragment, { onCode, onStatus } = {}) {
+    function pair(fragment, { onCode, onStatus, name: chosenName } = {}) {
       let invite
       try {
         invite = parseInvite(fragment)
@@ -902,7 +1055,7 @@
         let chain = Promise.resolve()
         let keyPair, devicePublic, macPublic, nM, code
         const nP = randomB64u(32)
-        const name = deviceName.slice(0, 40)
+        const name = cleanName(chosenName) || cleanName(deviceName) || 'Mobile browser'
         const finish = (error, value) => {
           if (done) return
           done = true
@@ -957,7 +1110,8 @@
             if (!valid) throw new Error(macError)
             const record = { macId: invite.mac, macKey: macPublic, deviceId: data.deviceId, name, keyPair }
             try {
-              await store.set(record)
+              await store.save(record)
+              await loadRegistry()
             } catch {
               throw new Error('이 브라우저에 연결 정보를 저장하지 못했습니다. 개인 정보 보호 모드를 끄고 다시 시도하세요.')
             }
@@ -988,6 +1142,13 @@
       pair,
       request,
       wake,
+      watch,
+      macs: listMacs,
+      loadMacs: async () => {
+        await loadRegistry()
+        return listMacs()
+      },
+      macOnline: () => Boolean(ws && wsReady && macOnline),
       state: () => state,
       welcome: () => welcome,
       registration: () => registration,
@@ -997,6 +1158,8 @@
   window.FlowdeckRtc = {
     create,
     loadConfig,
+    guessName,
+    cleanName,
     memoryStore,
     indexedStore,
     connectionError,
