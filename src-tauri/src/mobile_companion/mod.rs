@@ -391,10 +391,12 @@ fn start_listener(app: &AppHandle) -> Result<Running, String> {
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
     let listener = TcpListener::from_std(listener).map_err(|error| error.to_string())?;
-    let store = store_folder(app);
-    let access = match &store {
-        Some(store) => Access::with_store(port, store.join("session.json")),
-        None => Access::new(port),
+    // The Tailscale session and push key stay where earlier versions kept them for every build;
+    // only the WebRTC data is split between development and installed builds.
+    let store = app.path().app_data_dir().ok().map(|dir| dir.join("mobile-companion"));
+    let access = match (&store, store_folder(app)) {
+        (Some(store), Some(rtc)) => Access::with_store(port, store.join("session.json")).with_devices(rtc.join("devices.json")),
+        _ => Access::new(port),
     };
     let push = store.and_then(|store| {
         Sender::load(&store.join("push-key"))

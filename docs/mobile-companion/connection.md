@@ -11,7 +11,7 @@
 
 ## WebRTC 연결 (연결 서버 사용 시)
 
-프로토콜은 [webrtc.md](webrtc.md)를 따른다. 앱 데이터의 `mobile-companion/`(개발 빌드는 `mobile-companion-dev/`)에 다음을 둔다.
+프로토콜은 [webrtc.md](webrtc.md)를 따른다. 앱 데이터의 `mobile-companion/`(개발 빌드는 `mobile-companion-dev/`)에 다음을 둔다. Tailscale 세션(`session.json`)과 알림 키(`push-key`)는 빌드와 관계없이 `mobile-companion/`에 남는다.
 
 - **`settings.json`**: 켜짐 여부, 모바일 웹 주소, 직접 연결 전용 여부. **모바일 연결 중지**를 누르면 꺼짐을 먼저 저장하므로, 앱을 다시 켜도 꺼진 상태를 유지한다. 켜 둔 상태로 앱이 다시 시작되면 자동으로 연결 서버에 다시 등록한다.
 - **`devices.json`**: 승인한 휴대폰의 공개키, 이름, 알림 구독. 원자적으로 쓴다. Mac에서 제거하면 바로 지우고 열린 연결을 닫는다.

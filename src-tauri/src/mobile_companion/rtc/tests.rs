@@ -496,7 +496,7 @@ async fn browser_harness() {
     .unwrap();
     let identity = Arc::new(Identity::load_file(&dir.join("mac-key")).unwrap());
     let launch = || {
-        let access = Arc::new(Mutex::new(Access::with_store(0, dir.join("session.json"))));
+        let access = Arc::new(Mutex::new(Access::with_store(0, dir.join("session.json")).with_devices(dir.join("devices.json"))));
         Rtc::start(Start {
             identity: identity.clone(),
             web: format!("http://{web}"),

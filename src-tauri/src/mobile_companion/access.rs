@@ -138,10 +138,14 @@ impl Access {
 
     pub fn with_store(port: u16, file: PathBuf) -> Self {
         Self {
-            devices: Devices::load(file.with_file_name("devices.json")),
             store: Some(file),
             ..Self::new(port)
         }
+    }
+
+    pub fn with_devices(mut self, file: PathBuf) -> Self {
+        self.devices = Devices::load(file);
+        self
     }
 
     pub fn origin(&self) -> Option<&str> {
